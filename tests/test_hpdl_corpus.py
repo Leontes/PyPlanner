@@ -10,7 +10,6 @@ Después cada problema pasa por la fase 2. Los que todavía no cargan se esperan
 (:data:`KNOWN`), para que el test avise cuando dejen de fallar.
 """
 
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,7 @@ import pytest
 from pyplanner.errors import PDDLError, UndeclaredRequirementError, UnsupportedFeatureError
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
-from tests.catalog import catalog, htn_instances
+from tests.catalog import htn_instances, translated_htn, translated_htn_problems
 
 #: Lo que todavía no carga en la fase 2, por colección: el error y un trozo de su mensaje.
 #:
@@ -49,26 +48,9 @@ KNOWN: dict[str, tuple[type[PDDLError], str]] = {
 
 
 @pytest.fixture(scope="module")
-def translated() -> list[tuple[str, str, str]]:
+def translated() -> tuple[tuple[str, str, str], ...]:
     """Los ficheros HPDL traducidos: (colección, nombre del fichero, texto)."""
-    catalog()  # importa pddldomains del submódulo
-    from pddldomains.hpdl import translate_files
-
-    by_collection: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
-    for instance in htn_instances():
-        by_collection[instance.collection].append(
-            (
-                instance.problem.stem,
-                instance.domain.name,
-                instance.domain.read_text(encoding="utf-8"),
-                instance.problem.read_text(encoding="utf-8"),
-            )
-        )
-    files: list[tuple[str, str, str]] = []
-    for collection, problems in sorted(by_collection.items()):
-        translation = translate_files(problems, collection=collection)
-        files.extend((collection, name, text) for name, text in sorted(translation.files.items()))
-    return files
+    return translated_htn()
 
 
 def shape(node: dict[str, Any]) -> str:
@@ -85,13 +67,13 @@ def reference_shape(node: Any) -> str:
     return kind + "(" + "".join(reference_shape(child) for child in node.children) + ")"
 
 
-def test_every_collection_is_translated(translated: list[tuple[str, str, str]]) -> None:
+def test_every_collection_is_translated(translated: tuple[tuple[str, str, str], ...]) -> None:
     collections = {collection for collection, _, _ in translated}
     assert len(collections) == len({i.collection for i in htn_instances()}) == 40
     assert sum(1 for _, name, _ in translated if name.startswith("domain")) >= 40
 
 
-def test_same_structure_as_the_catalog_reader(translated: list[tuple[str, str, str]]) -> None:
+def test_same_structure_as_the_catalog_reader(translated: tuple[tuple[str, str, str], ...]) -> None:
     from pddldomains.hpdl import read_hpdl_domain, read_hpdl_problem
 
     for collection, name, text in translated:
@@ -115,7 +97,7 @@ def test_same_structure_as_the_catalog_reader(translated: list[tuple[str, str, s
             )
 
 
-def test_names_keep_the_hddl_spelling(translated: list[tuple[str, str, str]]) -> None:
+def test_names_keep_the_hddl_spelling(translated: tuple[tuple[str, str, str], ...]) -> None:
     # Los dominios de las IPC tienen nombres con mayúsculas (ultralight-cockpit, entre otros):
     # su grafía tiene que llegar al documento para escribir los planes como en el HDDL.
     spelled = [
@@ -128,7 +110,7 @@ def test_names_keep_the_hddl_spelling(translated: list[tuple[str, str, str]]) ->
         assert all(key == value.lower() for key, value in spelling.items())
 
 
-def test_files_are_utf8(translated: list[tuple[str, str, str]], tmp_path: Path) -> None:
+def test_files_are_utf8(translated: tuple[tuple[str, str, str], ...], tmp_path: Path) -> None:
     from pyplanner.hpdl.parser import parse_hpdl_file
 
     collection, name, text = translated[0]
@@ -137,7 +119,7 @@ def test_files_are_utf8(translated: list[tuple[str, str, str]], tmp_path: Path) 
     assert parse_hpdl_file(path)["kind"] in ("domain", "problem"), collection
 
 
-def test_documents_follow_the_schema(translated: list[tuple[str, str, str]]) -> None:
+def test_documents_follow_the_schema(translated: tuple[tuple[str, str, str], ...]) -> None:
     from pyplanner.schema import validate_document
 
     for collection, name, text in translated:
@@ -150,18 +132,10 @@ def load_pair(domain_text: str, problem_text: str, where: str) -> tuple[Any, Any
     return domain, load_problem(parse_hpdl(problem_text, where), domain)
 
 
-def test_phase_two(translated: list[tuple[str, str, str]]) -> None:
-    files = {(collection, name): text for collection, name, text in translated}
+def test_phase_two(translated: tuple[tuple[str, str, str], ...]) -> None:
     loaded = 0
-    for collection, name, text in translated:
-        if name.startswith("domain"):
-            continue
-        stem = name.removesuffix(".hpdl")
-        domain_name = f"domain-{stem}.hpdl"
-        if (collection, domain_name) not in files:
-            domain_name = "domain.hpdl"
+    for collection, name, domain_text, text in translated_htn_problems(translated):
         where = f"{collection}/{name}"
-        domain_text = files[(collection, domain_name)]
         if collection in KNOWN:
             error, message = KNOWN[collection]
             with pytest.raises(error, match=message):

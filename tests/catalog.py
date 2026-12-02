@@ -127,3 +127,45 @@ def htn_instances(dataset: str = "htn-smoke-test") -> list[HTNInstance]:
             collection = str(problem.parent.relative_to(CATALOG_REPO / "dominios"))
             found.append(HTNInstance(collection, entry.task.domain, problem))
     return sorted(found, key=lambda i: (i.collection, i.problem.stem))
+
+
+@cache
+def translated_htn(dataset: str = "htn-smoke-test") -> tuple[tuple[str, str, str], ...]:
+    """Los problemas jerárquicos de un dataset traducidos a HPDL con el traductor del catálogo:
+    (colección, nombre del fichero, texto), dominios y problemas."""
+    catalog()  # importa pddldomains del submódulo
+    from pddldomains.hpdl import translate_files
+
+    by_collection: dict[str, list[tuple[str, str, str, str]]] = {}
+    for instance in htn_instances(dataset):
+        by_collection.setdefault(instance.collection, []).append(
+            (
+                instance.problem.stem,
+                instance.domain.name,
+                instance.domain.read_text(encoding="utf-8"),
+                instance.problem.read_text(encoding="utf-8"),
+            )
+        )
+    files: list[tuple[str, str, str]] = []
+    for collection, problems in sorted(by_collection.items()):
+        translation = translate_files(problems, collection=collection)
+        files.extend((collection, name, text) for name, text in sorted(translation.files.items()))
+    return tuple(files)
+
+
+def translated_htn_problems(
+    files: tuple[tuple[str, str, str], ...],
+) -> list[tuple[str, str, str, str]]:
+    """Cada problema traducido con su dominio: (colección, nombre del problema, texto del
+    dominio, texto del problema). Un problema usa ``domain-<problema>.hpdl`` si lo hay y, si
+    no, el ``domain.hpdl`` de su colección."""
+    texts = {(collection, name): text for collection, name, text in files}
+    pairs = []
+    for collection, name, text in files:
+        if name.startswith("domain"):
+            continue
+        domain = f"domain-{name}"
+        if (collection, domain) not in texts:
+            domain = "domain.hpdl"
+        pairs.append((collection, name, texts[(collection, domain)], text))
+    return pairs

@@ -183,6 +183,151 @@ def ground(domain: Domain, problem: Problem, delta: float | None = None) -> Grou
     return ground_with_context(domain, problem)[0]
 
 
+class _Setup(NamedTuple):
+    """Lo que necesitan el punto fijo y la construcción de la tarea."""
+
+    universe: "_TypedUniverse"
+    fluent_predicates: frozenset[str]
+    init: set[Fact]
+    targeted: frozenset[str]
+    initial_values: dict[Fact, float]
+    normalizer: Normalizer
+
+
+def _prepare(domain: Domain, problem: Problem, extra_targeted: frozenset[str]) -> _Setup:
+    declarations = {o.name: o.types for o in (*domain.constants, *problem.objects)}
+    universe = _TypedUniverse(domain, declarations)
+    fluent_predicates = domain.derived_predicates | frozenset(
+        predicate for action in domain.actions for predicate in _modified(action.effect)
+    )
+    static_predicates = frozenset(p.name for p in domain.predicates) - fluent_predicates
+    init_facts = {(a.predicate, _args(a)) for a in problem.init}
+    targeted = extra_targeted | frozenset(
+        effect.fluent.function
+        for action in domain.actions
+        for effect in _numeric_effects(action.effect)
+    )
+    static_functions = frozenset(f.name for f in domain.functions) - targeted
+    initial_values = {(t.function, _args(t)): v for t, v in problem.values}
+    normalizer = Normalizer(
+        universe.objects_of,
+        static_predicates,
+        frozenset(f for f in init_facts if f[0] in static_predicates),
+        static_functions,
+        {k: v for k, v in initial_values.items() if k[0] in static_functions},
+    )
+    return _Setup(universe, fluent_predicates, init_facts, targeted, initial_values, normalizer)
+
+
+def _schemas(domain: Domain) -> list["_Schema"]:
+    schemas = [_Schema(action) for action in domain.actions]
+    # Cada regla de un predicado derivado, como un esquema que "añade" su cabeza. Los
+    # nombres no chocan con los de las acciones porque empiezan por ':'.
+    schemas += [
+        _Schema(
+            Action(
+                f":derived{i}",
+                rule.parameters,
+                rule.condition,
+                Atom(rule.predicate, tuple(p.variable for p in rule.parameters)),
+            )
+        )
+        for i, rule in enumerate(domain.derived)
+    ]
+    return schemas
+
+
+def _relaxed_fixpoint(
+    schemas: Sequence["_Schema"],
+    normalizer: Normalizer,
+    universe: "_TypedUniverse",
+    init_facts: Iterable[Fact],
+) -> tuple[
+    dict[tuple[str, tuple[str, ...]], "_Instance"], set[Fact], dict[str, set[tuple[str, ...]]]
+]:
+    """Las instancias candidatas de los esquemas y los hechos alcanzables en la relajación.
+
+    Punto fijo semi-ingenuo: cada esquema solo busca las asignaciones que usan algún hecho
+    llegado desde la vez anterior (``arrived`` desde ``seen``). Las instancias que aún
+    pueden añadir hechos (por condiciones que no son necesarias o efectos condicionales)
+    se vuelven a mirar en cada vuelta hasta que ya no les queda nada por añadir.
+    """
+    reachable: dict[str, set[tuple[str, ...]]] = {}
+    reached: set[Fact] = set()
+    # Los hechos de cada predicado en el orden en que llegan.
+    arrived: dict[str, list[tuple[str, ...]]] = {}
+    for predicate, args in init_facts:
+        if (predicate, args) not in reached:
+            reachable.setdefault(predicate, set()).add(args)
+            reached.add((predicate, args))
+            arrived.setdefault(predicate, []).append(args)
+    instances: dict[tuple[str, tuple[str, ...]], _Instance] = {}
+    # Cuántos hechos de cada uno de sus predicados había la última vez que se miró cada
+    # esquema (solo los de sus átomos necesarios: el join no mira los demás).
+    seen: dict[str, dict[str, int] | None] = dict.fromkeys((s.name for s in schemas), None)
+    pending: list[_Instance] = []
+
+    def fire(instance: _Instance) -> bool:
+        """Añade los hechos nuevos de ``instance``; ``True`` si añade alguno."""
+        new = list(instance.newly_reachable(reached))
+        for fact in new:
+            reached.add(fact)
+            reachable.setdefault(fact[0], set()).add(fact[1])
+            arrived.setdefault(fact[0], []).append(fact[1])
+        return bool(new)
+
+    changed = True
+    while changed:
+        changed = False
+        for schema in schemas:
+            marks = seen[schema.name]
+            seen[schema.name] = {p: len(arrived.get(p, ())) for p in schema.predicates}
+            delta: dict[str, set[tuple[str, ...]]] | None = None
+            if marks is not None:
+                delta = {}
+                for predicate, start in marks.items():
+                    facts = arrived.get(predicate, ())
+                    if len(facts) > start:
+                        delta[predicate] = set(facts[start:])
+                if not delta:
+                    continue
+            # Se materializan antes de añadir hechos: el join recorre ``reachable``.
+            for binding in list(schema.bindings(reachable, universe, delta)):
+                key = (schema.name, tuple(binding[p] for p in schema.parameters))
+                if key in instances:
+                    continue
+                instance = instances[key] = _normalize(normalizer, schema, binding)
+                changed |= fire(instance)
+                if not instance.exhausted(reached):
+                    pending.append(instance)
+        still = []
+        for instance in pending:
+            changed |= fire(instance)
+            if not instance.exhausted(reached):
+                still.append(instance)
+        pending = still
+    return instances, reached, reachable
+
+
+def relaxed_instances(domain: Domain, problem: Problem) -> set[tuple[str, tuple[str, ...]]]:
+    """Las instancias de las acciones alcanzables en la relajación (nombre y argumentos), sin
+    construir la tarea.
+
+    Es para los análisis que solo necesitan saber qué instancias hay (como la composición
+    relajada de las tareas HPDL), con muchos hechos auxiliares: construir sus acciones
+    instanciadas costaría mucha más memoria.
+    """
+    setup = _prepare(domain, problem, frozenset())
+    instances, reached, _ = _relaxed_fixpoint(
+        _schemas(domain), setup.normalizer, setup.universe, setup.init
+    )
+    return {
+        key
+        for key, instance in instances.items()
+        if not key[0].startswith(":") and instance.reachable_clauses(reached)
+    }
+
+
 def _has_continuous(effect: object) -> bool:
     """``True`` si el efecto de una acción durativa tiene algún efecto continuo."""
     if isinstance(effect, ContinuousEffect):
@@ -256,6 +401,7 @@ def ground_with_context(
     extra_reads: Mapping[str, tuple[Expression, ...]] | None = None,
     extra_targeted: frozenset[str] = frozenset(),
     time_markers: Mapping[float, str] | None = None,
+    keep: frozenset[str] = frozenset(),
 ) -> tuple[GroundTask, GroundingContext]:
     """Como :func:`ground`, para un dominio sin acciones durativas, pero devuelve también
     el contexto de grounding.
@@ -269,101 +415,20 @@ def ground_with_context(
         time_markers: en una tarea temporal, el hecho que marca que ha pasado cada instante
             de las restricciones con tiempo (un TIL sin literales). Sin él, la tarea es
             clásica y el instante de un estado es su número de pasos.
+        keep: esquemas cuyas instancias se conservan aunque no cambien el estado (los
+            métodos de HPDL, que la búsqueda jerárquica aplica como pasos).
     """
     extra_reads = extra_reads or {}
-    declarations = {o.name: o.types for o in (*domain.constants, *problem.objects)}
-    universe = _TypedUniverse(domain, declarations)
-    fluent_predicates = domain.derived_predicates | frozenset(
-        predicate for action in domain.actions for predicate in _modified(action.effect)
-    )
-    static_predicates = frozenset(p.name for p in domain.predicates) - fluent_predicates
-    init_facts = {(a.predicate, _args(a)) for a in problem.init}
-    targeted = extra_targeted | frozenset(
-        effect.fluent.function
-        for action in domain.actions
-        for effect in _numeric_effects(action.effect)
-    )
-    static_functions = frozenset(f.name for f in domain.functions) - targeted
+    setup = _prepare(domain, problem, extra_targeted)
+    universe, fluent_predicates, init_facts = setup.universe, setup.fluent_predicates, setup.init
+    targeted, initial_values, normalizer = setup.targeted, setup.initial_values, setup.normalizer
     constraints = [c for c in (domain.constraints, problem.constraints) if c is not None]
     relevant = _relevant_functions(domain, problem, targeted, extra_reads, constraints)
-    initial_values = {(t.function, _args(t)): v for t, v in problem.values}
-    normalizer = Normalizer(
-        universe.objects_of,
-        static_predicates,
-        frozenset(f for f in init_facts if f[0] in static_predicates),
-        static_functions,
-        {k: v for k, v in initial_values.items() if k[0] in static_functions},
-    )
     metric = _MetricModel(problem, normalizer, initial_values, temporal=time_markers is not None)
     goal_formula, goal_sites = split_preferences(problem.goal)
-    schemas = [_Schema(action) for action in domain.actions]
-    # Cada regla de un predicado derivado, como un esquema que "añade" su cabeza. Los
-    # nombres no chocan con los de las acciones porque empiezan por ':'.
-    schemas += [
-        _Schema(
-            Action(
-                f":derived{i}",
-                rule.parameters,
-                rule.condition,
-                Atom(rule.predicate, tuple(p.variable for p in rule.parameters)),
-            )
-        )
-        for i, rule in enumerate(domain.derived)
-    ]
+    schemas = _schemas(domain)
     weights = metric.preference_weights(has_preferences(domain, problem))
-
-    reachable: dict[str, set[tuple[str, ...]]] = {}
-    reached: set[Fact] = set()
-    for predicate, args in init_facts:
-        reachable.setdefault(predicate, set()).add(args)
-        reached.add((predicate, args))
-
-    # Punto fijo semi-ingenuo: cada esquema solo busca las asignaciones que usan algún hecho
-    # llegado desde la vez anterior (``arrived`` desde ``seen``). Las instancias que aún
-    # pueden añadir hechos (por condiciones que no son necesarias o efectos condicionales)
-    # se vuelven a mirar en cada vuelta hasta que ya no les queda nada por añadir.
-    instances: dict[tuple[str, tuple[str, ...]], _Instance] = {}
-    arrived: list[Fact] = list(reached)
-    seen: dict[str, int | None] = dict.fromkeys((schema.name for schema in schemas), None)
-    pending: list[_Instance] = []
-
-    def fire(instance: _Instance) -> bool:
-        """Añade los hechos nuevos de ``instance``; ``True`` si añade alguno."""
-        new = list(instance.newly_reachable(reached))
-        for fact in new:
-            reached.add(fact)
-            reachable.setdefault(fact[0], set()).add(fact[1])
-            arrived.append(fact)
-        return bool(new)
-
-    changed = True
-    while changed:
-        changed = False
-        for schema in schemas:
-            start = seen[schema.name]
-            seen[schema.name] = len(arrived)
-            delta: dict[str, set[tuple[str, ...]]] | None = None
-            if start is not None:
-                delta = {}
-                for predicate, args in arrived[start:]:
-                    delta.setdefault(predicate, set()).add(args)
-                if not delta:
-                    continue
-            # Se materializan antes de añadir hechos: el join recorre ``reachable``.
-            for binding in list(schema.bindings(reachable, universe, delta)):
-                key = (schema.name, tuple(binding[p] for p in schema.parameters))
-                if key in instances:
-                    continue
-                instance = instances[key] = _normalize(normalizer, schema, binding)
-                changed |= fire(instance)
-                if not instance.exhausted(reached):
-                    pending.append(instance)
-        still = []
-        for instance in pending:
-            changed |= fire(instance)
-            if not instance.exhausted(reached):
-                still.append(instance)
-        pending = still
+    instances, reached, reachable = _relaxed_fixpoint(schemas, normalizer, universe, init_facts)
 
     facts = sorted(f for f in reached if f[0] in fluent_predicates)
     if weights:
@@ -458,6 +523,7 @@ def ground_with_context(
                     index,
                     var_index,
                     cost + penalty + step,
+                    keep=name in keep,
                 )
                 if action is not None:
                     actions.append(action)
@@ -1010,6 +1076,8 @@ def _build_action(
     index: Mapping[Fact, int],
     var_index: Mapping[Fact, int],
     cost: float,
+    *,
+    keep: bool = False,
 ) -> GroundAction | None:
     pre = {index[f] for f in clause.pos if f in index}
     neg = {index[f] for f in clause.neg if f in index}
@@ -1056,7 +1124,7 @@ def _build_action(
                         effect_numeric,
                     )
                 )
-    if not adds and not deletes and not numeric and not conditional:
+    if not adds and not deletes and not numeric and not conditional and not keep:
         return None  # no cambia nada del estado: no sirve en ningún plan
     return GroundAction(
         index=index_in_task,
@@ -1129,6 +1197,8 @@ class _Schema:
             for alternative in _necessary_alternatives(action.precondition)
         )
         self._alternatives = list(dict.fromkeys(alternatives))
+        #: Los predicados de los átomos necesarios: los únicos que mira el join.
+        self.predicates = frozenset(a.predicate for alt in self._alternatives for a in alt)
 
     def _term(self, term: Constant | Variable) -> Constant | Variable:
         return term if isinstance(term, Constant) else self._class_of[term.name]

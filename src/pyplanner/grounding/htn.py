@@ -1,0 +1,814 @@
+"""Grounding de las tareas HPDL: tareas compuestas, métodos y redes de tareas instanciados.
+
+La búsqueda jerárquica (:mod:`pyplanner.search.htn`) avanza por la red de tareas pendiente:
+aplica una tarea primitiva o una inline, o descompone una tarea compuesta con uno de sus
+métodos. Este módulo instancia todo lo que hace falta para eso aprovechando el grounding de las
+acciones (:mod:`pyplanner.grounding.grounder`):
+
+* **Métodos como acciones.** Cada método es un esquema de pseudoacción con los parámetros de su
+  tarea más sus variables, su precondición y ningún efecto, que el grounder conserva aunque no
+  cambie el estado (como a las primitivas sin efectos, que también hacen falta para realizar su
+  tarea). Lo mismo las inlines, con su condición y su efecto (y ``:!inline``, que según el
+  manual nunca falla, como una pseudoacción sin precondición con el efecto condicionado a su
+  condición).
+* **La red objetivo** es la red de un método de una tarea raíz cuyas variables son las de la red
+  objetivo: cada instancia es una forma de ligarlas.
+* **Fórmulas de HPDL.** ``bind`` de un número define su variable: se sustituye por la expresión
+  donde se usa. ``bind`` de un objeto es una igualdad. El corte, ``:sortby`` y ``:print`` solo
+  controlan la búsqueda de SIADEX: aquí cuentan como su fórmula (``:print``, como cierto). Una
+  variable con tipo en un literal (``TypeTest``) estrecha el tipo del parámetro.
+* **Poda, en tres pasos.** Primero, por nombre: solo las tareas a las que se llega desde la red
+  objetivo. Después, la composición relajada (:class:`_Builder`): una instancia de un método
+  vale si su precondición es alcanzable en la relajación y todas sus tareas se pueden
+  realizar, de abajo arriba; así se ligan también las variables que solo aparecen en las
+  subtareas. Por último, de arriba abajo, solo queda lo que se alcanza desde la red objetivo.
+  La tarea se instancia entonces con esas instancias y nada más.
+
+Lo que no se poda de abajo arriba sigue siendo mucho en algunos dominios: un método que recibe
+de quien lo llama una variable que no restringe nada más (como el destino de un camino) se
+instancia con todos sus valores.
+
+Las redes instanciadas son árboles inmutables sin identificadores, para que dos estados de
+búsqueda con la misma red pendiente sean iguales. En lo clásico, ``[ ]`` es una secuencia (SIADEX
+la recorre en el orden escrito, sin volver atrás ni intercalar) y ``< >`` un bloque sin orden con
+intercalado.
+"""
+
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from typing import cast
+
+from pyplanner.errors import UnsupportedFeatureError
+from pyplanner.grounding.grounder import ground_with_context, relaxed_instances
+from pyplanner.grounding.task import GroundAction, GroundTask
+from pyplanner.loader.ast import (
+    Action,
+    And,
+    Arithmetic,
+    Atom,
+    Bind,
+    Comparison,
+    Constant,
+    Cut,
+    Domain,
+    Effect,
+    Equals,
+    Exists,
+    Expression,
+    Forall,
+    ForallEffect,
+    Formula,
+    Imply,
+    Inline,
+    Maintain,
+    Network,
+    Not,
+    NumericEffect,
+    Or,
+    Parallel,
+    Parameter,
+    Permutation,
+    Predicate,
+    Print,
+    Problem,
+    Release,
+    Sequence,
+    SortBy,
+    TaskCall,
+    Term,
+    TypeTest,
+    Variable,
+    VariableValue,
+    When,
+)
+
+#: Separador de los nombres de las pseudoacciones (``tarea@método``, ``tarea@método@k`` para
+#: la inline k): ``@`` no puede aparecer en un nombre de HPDL, y los nombres no pueden empezar
+#: por ``:`` porque el grounder reserva esos para los axiomas.
+SEPARATOR = "@"
+#: Nombre de la tarea raíz (la de la red objetivo).
+ROOT = "@root"
+
+TaskKey = tuple[str, tuple[str, ...]]
+
+
+# --- Redes instanciadas ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GroundTaskLeaf:
+    """Una tarea de una red instanciada: compuesta o primitiva."""
+
+    key: TaskKey
+    immediate: bool = False
+
+
+@dataclass(frozen=True)
+class GroundInlineLeaf:
+    """Una inline de una red instanciada: sus pseudoacciones (una por disyunto)."""
+
+    actions: tuple[int, ...]
+    immediate: bool = False
+
+
+@dataclass(frozen=True)
+class GroundSequence:
+    children: tuple["GroundNetwork", ...] = ()
+
+
+@dataclass(frozen=True)
+class GroundPermutation:
+    children: tuple["GroundNetwork", ...] = ()
+
+
+GroundNetwork = GroundTaskLeaf | GroundInlineLeaf | GroundSequence | GroundPermutation
+
+#: La red vacía.
+EMPTY = GroundSequence()
+
+
+def sequence(children: Iterable[GroundNetwork]) -> GroundNetwork:
+    """Una secuencia normalizada: sin redes vacías, sin secuencias anidadas y, con un solo
+    elemento, ese elemento."""
+    flat: list[GroundNetwork] = []
+    for child in children:
+        if isinstance(child, GroundSequence):
+            flat.extend(child.children)
+        else:
+            flat.append(child)
+    return flat[0] if len(flat) == 1 else GroundSequence(tuple(flat))
+
+
+def permutation(children: Iterable[GroundNetwork]) -> GroundNetwork:
+    """Un bloque sin orden normalizado: sin redes vacías, sin bloques anidados, con sus elementos
+    en un orden canónico (el bloque no depende de él) y, con un solo elemento, ese elemento."""
+    flat: list[GroundNetwork] = []
+    for child in children:
+        if child == EMPTY:
+            continue
+        if isinstance(child, GroundPermutation):
+            flat.extend(child.children)
+        else:
+            flat.append(child)
+    if not flat:
+        return EMPTY
+    if len(flat) == 1:
+        return flat[0]
+    return GroundPermutation(tuple(sorted(flat, key=repr)))
+
+
+def leaves(network: GroundNetwork) -> Iterator[GroundTaskLeaf | GroundInlineLeaf]:
+    """Las tareas e inlines de una red."""
+    if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        yield network
+    else:
+        for child in network.children:
+            yield from leaves(child)
+
+
+# --- El resultado del grounding ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MethodInstance:
+    """Un método instanciado: de qué tarea, cuál, con qué ligadura y su red."""
+
+    task: TaskKey
+    name: str
+    binding: tuple[tuple[str, str], ...]
+    network: GroundNetwork
+
+
+@dataclass
+class HTNGrounding:
+    """Lo que necesita la búsqueda jerárquica.
+
+    Attributes:
+        task: la tarea instanciada. Sus acciones son las primitivas, los métodos (coste 0, sin
+            efectos) y las inlines (coste 0); los métodos y las inlines no salen en el plan.
+        primitive: las acciones de cada tarea primitiva (varias si su precondición es
+            disyuntiva).
+        methods: los métodos de cada tarea compuesta, por índice de acción, en el orden en que
+            están escritos.
+        instances: cada método, por índice de su acción.
+        inlines: los índices de las acciones de las inlines.
+        root: la tarea raíz, cuyos métodos son las formas de ligar las variables de la red
+            objetivo.
+    """
+
+    task: GroundTask
+    primitive: dict[TaskKey, tuple[int, ...]]
+    methods: dict[TaskKey, tuple[int, ...]]
+    instances: dict[int, MethodInstance]
+    inlines: frozenset[int]
+    root: TaskKey = (ROOT, ())
+
+    def is_step(self, action: GroundAction) -> bool:
+        """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
+        return action.index not in self.instances and action.index not in self.inlines
+
+
+def ground_htn(domain: Domain, problem: Problem) -> HTNGrounding:
+    """Instancia una tarea HPDL para la búsqueda jerárquica.
+
+    Raises:
+        UnsupportedFeatureError: si usa algo que la búsqueda jerárquica todavía no admite.
+    """
+    if problem.tasks_goal is None:
+        raise UnsupportedFeatureError("el problema no tiene red objetivo")
+    builder = _Builder(domain, problem)
+    return builder.build()
+
+
+# --- Fórmulas de HPDL a fórmulas del grounder ------------------------------------------------
+
+
+def lower_formula(
+    formula: Formula,
+    substitution: dict[str, Expression],
+    tests: list[TypeTest],
+    top: bool = True,
+    control: set[str] | None = None,
+) -> Formula:
+    """La fórmula sin las construcciones de HPDL que el grounder no conoce.
+
+    ``substitution`` acumula las variables numéricas que define ``bind`` (en el orden de una
+    conjunción, como las evalúa SIADEX); ``tests``, las variables con tipo de la conjunción
+    exterior, que estrechan el tipo de su parámetro; ``control``, las construcciones que
+    controlan la búsqueda de SIADEX (``"cut"``, ``"sortby"``), que aquí cuentan como su fórmula.
+    """
+    found: set[str] = set() if control is None else control
+
+    def lower(
+        formula: Formula, substitution: dict[str, Expression], tests: list[TypeTest], top: bool
+    ) -> Formula:
+        if isinstance(formula, Cut):
+            found.add("cut")
+            return lower(formula.arg, substitution, tests, top)
+        if isinstance(formula, SortBy):
+            found.add("sortby")
+            return lower(formula.arg, substitution, tests, top)
+        if isinstance(formula, Print):
+            return And()
+        if isinstance(formula, TypeTest):
+            if not top or not isinstance(formula.term, Variable):
+                raise UnsupportedFeatureError(
+                    f"todavía no se admite una variable con tipo ({formula}) dentro de or, not, "
+                    "imply o un cuantificador"
+                )
+            tests.append(formula)
+            return And()
+        if isinstance(formula, Bind):
+            if isinstance(formula.value, (Variable, Constant)):
+                return Equals(formula.variable, formula.value)
+            substitution[formula.variable.name] = _substitute(formula.value, substitution)
+            return And()
+        if isinstance(formula, And):
+            args = (cast(Formula, arg) for arg in formula.args)
+            return And(tuple(lower(arg, substitution, tests, top) for arg in args))
+        if isinstance(formula, Or):
+            return Or(tuple(lower(arg, dict(substitution), tests, False) for arg in formula.args))
+        if isinstance(formula, Not):
+            return Not(lower(formula.arg, dict(substitution), tests, False))
+        if isinstance(formula, Imply):
+            scope = dict(substitution)
+            return Imply(
+                lower(formula.left, scope, tests, False), lower(formula.right, scope, tests, False)
+            )
+        if isinstance(formula, Exists):
+            # Las variables con tipo de la conjunción del exists estrechan sus variables (así
+            # llegan las de la precondición de una acción, que el loader cuantifica).
+            inner: list[TypeTest] = []
+            body = lower(formula.arg, dict(substitution), inner, top)
+            names = {p.name for p in formula.parameters}
+            own = [t for t in inner if isinstance(t.term, Variable) and t.term.name in names]
+            tests.extend(t for t in inner if t not in own)
+            return Exists(_narrowed(formula.parameters, own), body)
+        if isinstance(formula, Forall):
+            return Forall(formula.parameters, lower(formula.arg, dict(substitution), tests, False))
+        if isinstance(formula, Comparison):
+            return Comparison(
+                formula.comparator,
+                _substitute(formula.left, substitution),
+                _substitute(formula.right, substitution),
+            )
+        return formula
+
+    return lower(formula, substitution, tests, top)
+
+
+def _substitute(expression: Expression, substitution: Mapping[str, Expression]) -> Expression:
+    if isinstance(expression, VariableValue):
+        value = substitution.get(expression.variable.name)
+        if value is None:
+            raise UnsupportedFeatureError(
+                f"todavía no se admite usar la variable numérica '{expression.variable}' antes "
+                "de su bind ni fuera de la condición que la liga y su efecto"
+            )
+        return value
+    if isinstance(expression, Arithmetic):
+        return Arithmetic(
+            expression.op, tuple(_substitute(a, substitution) for a in expression.args)
+        )
+    return expression
+
+
+def lower_effect(
+    effect: Effect,
+    substitution: Mapping[str, Expression] | None = None,
+    control: set[str] | None = None,
+) -> Effect:
+    """El efecto con las variables numéricas sustituidas por su expresión.
+
+    ``substitution`` son las que liga la condición evaluada en el mismo estado (la precondición
+    de la acción o la condición de la inline). Todavía no puede usar ``:maintain``.
+    """
+    scope = dict(substitution or {})
+    if isinstance(effect, (Maintain, Release)):
+        raise UnsupportedFeatureError(
+            f"todavía no se admite {effect} en la búsqueda jerárquica (la protección de literales)"
+        )
+    if isinstance(effect, And):
+        return And(tuple(lower_effect(cast(Effect, arg), scope, control) for arg in effect.args))
+    if isinstance(effect, ForallEffect):
+        return ForallEffect(effect.parameters, lower_effect(effect.arg, scope, control))
+    if isinstance(effect, When):
+        tests: list[TypeTest] = []
+        condition = lower_formula(effect.condition, scope, tests, False, control)
+        return When(condition, lower_effect(effect.arg, scope, control))
+    if isinstance(effect, NumericEffect):
+        return replace(effect, value=_substitute(effect.value, scope))
+    return effect
+
+
+def _narrowed(parameters: tuple[Parameter, ...], tests: list[TypeTest]) -> tuple[Parameter, ...]:
+    narrow = {test.term.name: test.types for test in tests if isinstance(test.term, Variable)}
+    return tuple(Parameter(p.name, narrow.get(p.name, p.types)) for p in parameters)
+
+
+# --- Construcción -------------------------------------------------------------------------------
+
+#: Prefijos de los predicados auxiliares del grounding. Con ``@`` no chocan con los de HPDL.
+DONE = "@done"
+APPLIED = "@applied"
+ALLOWED = "@allowed"
+
+
+def _aux(prefix: str, name: str) -> str:
+    return f"{prefix}{SEPARATOR}{name}"
+
+
+@dataclass(frozen=True)
+class _Schema:
+    """Un esquema de la tarea instanciada: una primitiva, un método (o la red objetivo) o una
+    inline, con su precondición y su efecto ya traducidos."""
+
+    name: str
+    kind: str  # "action", "method" o "inline"
+    parameters: tuple[Parameter, ...]
+    precondition: Formula
+    effect: Effect = And()
+    #: De un método: su tarea, su nombre, su red, cuántos parámetros son de la tarea y sus
+    #: inlines (nombre y si nunca falla, como :!inline).
+    task: str = ""
+    method: str = ""
+    network: Network | None = None
+    task_arity: int = 0
+    inlines: tuple[tuple[str, bool], ...] = ()
+    #: De una inline: su método.
+    owner: str = ""
+
+    @property
+    def variables(self) -> tuple[Variable, ...]:
+        return tuple(p.variable for p in self.parameters)
+
+
+@dataclass
+class _Selection:
+    """Las acciones de una tarea instanciada que sirven: las primitivas, los métodos y las
+    inlines realizables de abajo arriba que se alcanzan desde la red objetivo."""
+
+    primitive: dict[TaskKey, tuple[int, ...]]
+    instances: dict[int, MethodInstance]
+    inlines: set[int]
+
+    def actions(self) -> list[int]:
+        primitive = {i for indices in self.primitive.values() for i in indices}
+        return sorted(primitive | set(self.instances) | self.inlines)
+
+
+class _Builder:
+    """Instancia la tarea en dos pasadas del grounder.
+
+    1. **Composición relajada.** Cada primitiva añade ``@done@a(args)``; cada método exige los
+       ``@done`` de sus subtareas y, si sus inlines se cumplen, añade el de su tarea. Así la
+       alcanzabilidad relajada liga las variables que solo aparecen en las subtareas (sin probar
+       todos los objetos de su tipo) y descarta lo que no se puede realizar. Después se poda de
+       arriba abajo desde la red objetivo.
+    2. **La tarea.** Los esquemas originales, cada uno con la condición de ser una de las
+       instancias que han quedado (``@allowed@esquema``, un hecho estático que el grounder
+       quita de la precondición).
+    """
+
+    def __init__(self, domain: Domain, problem: Problem) -> None:
+        self.domain = domain
+        self.problem = problem
+        self.schemas: dict[str, _Schema] = {}
+        self.task_parameters: dict[str, tuple[Parameter, ...]] = {ROOT: ()}
+        #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
+        self.order: dict[tuple[str, str], int] = {}
+        #: El control de la búsqueda de SIADEX que aparece (todavía no se aplica).
+        self.control: set[str] = set()
+
+    def build(self) -> HTNGrounding:
+        for action in self.domain.actions:
+            tests: list[TypeTest] = []
+            substitution: dict[str, Expression] = {}
+            precondition = lower_formula(
+                action.precondition, substitution, tests, control=self.control
+            )
+            effect = lower_effect(action.effect, substitution, self.control)
+            parameters = _narrowed(action.parameters, tests)
+            self.schemas[action.name] = _Schema(
+                action.name, "action", parameters, precondition, effect
+            )
+        for task in self.domain.tasks:
+            self.task_parameters[task.name] = task.parameters
+            if task.cut:
+                self.control.add("cut")
+            if task.random:
+                self.control.add("random")
+            for position, method in enumerate(task.methods):
+                tests = []
+                precondition = lower_formula(method.precondition, {}, tests, control=self.control)
+                parameters = _narrowed((*task.parameters, *method.variables), tests)
+                self.order[(task.name, method.name)] = position
+                self.add_method(
+                    task.name,
+                    method.name,
+                    len(task.parameters),
+                    parameters,
+                    precondition,
+                    method.network,
+                )
+        assert self.problem.tasks_goal is not None
+        self.order[(ROOT, "goal")] = 0
+        self.add_method(
+            ROOT, "goal", 0, self.problem.goal_variables, And(), self.problem.tasks_goal
+        )
+        self.keep_relevant()
+        keys = sorted(relaxed_instances(*self.composition()))
+        composed = self.select({key: [i] for i, key in enumerate(keys)})
+        allowed = {keys[i] for i in composed.actions()}
+        final = self.ground(*self.restricted(allowed))
+        return self.assemble(final, self.select(_by_key(final)))
+
+    def add_method(
+        self,
+        task: str,
+        method: str,
+        task_arity: int,
+        parameters: tuple[Parameter, ...],
+        precondition: Formula,
+        network: Network,
+    ) -> None:
+        name = f"{task}{SEPARATOR}{method}"
+        inlines = []
+        for k, inline in enumerate(_inlines(network)):
+            inline_name = f"{name}{SEPARATOR}{k}"
+            tests: list[TypeTest] = []
+            substitution: dict[str, Expression] = {}
+            top = not inline.cut  # una variable con tipo estrecha la inline si puede fallar
+            condition = lower_formula(inline.condition, substitution, tests, top, self.control)
+            effect = lower_effect(inline.effect, substitution, self.control)
+            if inline.cut:  # :!inline nunca falla: sin precondición, con el efecto condicionado
+                schema = _Schema(
+                    inline_name, "inline", parameters, And(), When(condition, effect), owner=name
+                )
+            else:
+                narrowed = _narrowed(parameters, tests)
+                schema = _Schema(inline_name, "inline", narrowed, condition, effect, owner=name)
+            self.schemas[inline_name] = schema
+            inlines.append((inline_name, inline.cut))
+        self.schemas[name] = _Schema(
+            name,
+            "method",
+            parameters,
+            precondition,
+            And(),
+            task,
+            method,
+            network,
+            task_arity,
+            tuple(inlines),
+        )
+
+    def keep_relevant(self) -> None:
+        """Deja solo los esquemas de las tareas a las que se llega desde la red objetivo (por
+        nombre, sin mirar los argumentos): las demás no pueden salir en ningún plan."""
+        methods: dict[str, list[_Schema]] = {}
+        for schema in self.schemas.values():
+            if schema.kind == "method":
+                methods.setdefault(schema.task, []).append(schema)
+        reached = {ROOT}
+        pending = [ROOT]
+        while pending:
+            for schema in methods.get(pending.pop(), ()):
+                assert schema.network is not None
+                for call in _calls(schema.network):
+                    if call.name not in reached:
+                        reached.add(call.name)
+                        pending.append(call.name)
+        relevant = {
+            name: schema
+            for name, schema in self.schemas.items()
+            if (schema.kind == "action" and name in reached)
+            or (schema.kind == "method" and schema.task in reached)
+        }
+        relevant.update(
+            (name, schema)
+            for name, schema in self.schemas.items()
+            if schema.kind == "inline" and schema.owner in relevant
+        )
+        self.schemas = relevant
+
+    def ground(self, domain: Domain, problem: Problem) -> GroundTask:
+        # En HTN, una acción sin efectos (un nop) también hace falta para realizar su tarea.
+        keep = frozenset(a.name for a in domain.actions)
+        ground, _ = ground_with_context(domain, problem, keep=keep)
+        return ground
+
+    def composition(self) -> tuple[Domain, Problem]:
+        """La pasada de la composición relajada."""
+        predicates = list(self.domain.predicates)
+        predicates += [Predicate(_aux(DONE, t), p) for t, p in self.task_parameters.items()]
+        actions = []
+        for schema in self.schemas.values():
+            done = Atom(_aux(DONE, schema.name), schema.variables)
+            if schema.kind == "action":
+                predicates.append(Predicate(done.predicate, schema.parameters))
+                effect = And((schema.effect, done))
+                actions.append(Action(schema.name, schema.parameters, schema.precondition, effect))
+            elif schema.kind == "method":
+                assert schema.network is not None
+                applied = Atom(_aux(APPLIED, schema.name), schema.variables)
+                predicates.append(Predicate(applied.predicate, schema.parameters))
+                subtasks = tuple(
+                    Atom(_aux(DONE, call.name), call.args) for call in _calls(schema.network)
+                )
+                task_done = Atom(_aux(DONE, schema.task), schema.variables[: schema.task_arity])
+                inlines = tuple(
+                    Atom(_aux(DONE, inline), schema.variables)
+                    for inline, never_fails in schema.inlines
+                    if not never_fails
+                )
+                result = When(And(inlines), task_done) if inlines else task_done
+                precondition = And((schema.precondition, *subtasks))
+                actions.append(
+                    Action(schema.name, schema.parameters, precondition, And((applied, result)))
+                )
+            else:
+                predicates.append(Predicate(done.predicate, schema.parameters))
+                applied = Atom(_aux(APPLIED, schema.owner), schema.variables)
+                precondition = And((schema.precondition, applied))
+                effect = And((schema.effect, done))
+                actions.append(Action(schema.name, schema.parameters, precondition, effect))
+        domain = replace(
+            self.domain, predicates=tuple(predicates), actions=tuple(actions), tasks=()
+        )
+        return domain, self.problem
+
+    def restricted(self, allowed: set[TaskKey]) -> tuple[Domain, Problem]:
+        """La pasada de la tarea, con solo las instancias de ``allowed``."""
+        predicates = list(self.domain.predicates)
+        actions = []
+        for schema in self.schemas.values():
+            condition = Atom(_aux(ALLOWED, schema.name), schema.variables)
+            predicates.append(Predicate(condition.predicate, schema.parameters))
+            precondition = And((schema.precondition, condition))
+            actions.append(Action(schema.name, schema.parameters, precondition, schema.effect))
+        facts = {
+            Atom(_aux(ALLOWED, name), tuple(Constant(arg) for arg in args))
+            for name, args in allowed
+        }
+        domain = replace(
+            self.domain, predicates=tuple(predicates), actions=tuple(actions), tasks=()
+        )
+        return domain, replace(self.problem, init=self.problem.init | facts)
+
+    def select(self, by_key: Mapping[TaskKey, list[int]]) -> _Selection:
+        """Lo que sirve de las acciones de ``by_key`` (sus índices por nombre y argumentos)."""
+        primitive: dict[TaskKey, tuple[int, ...]] = {}
+        candidates: dict[int, MethodInstance] = {}
+        for (name, args), indices in by_key.items():
+            schema = self.schemas[name]
+            if schema.kind == "action":
+                primitive[(name, args)] = tuple(indices)
+            elif schema.kind == "method":
+                instance = self.instance(schema, args, by_key)
+                if instance is not None:
+                    for index in indices:  # una por disyunto de la precondición
+                        candidates[index] = instance
+        valid = _realizable(primitive, candidates)
+        reachable = _reachable_from((ROOT, ()), candidates, valid)
+        used = {i: inst for i, inst in candidates.items() if i in valid and inst.task in reachable}
+        inlines = {
+            index
+            for instance in used.values()
+            for leaf in leaves(instance.network)
+            if isinstance(leaf, GroundInlineLeaf)
+            for index in leaf.actions
+        }
+        return _Selection(
+            {key: indices for key, indices in primitive.items() if key in reachable}, used, inlines
+        )
+
+    def instance(
+        self, schema: _Schema, args: tuple[str, ...], by_key: Mapping[TaskKey, list[int]]
+    ) -> MethodInstance | None:
+        """El método instanciado, o ``None`` si alguna de sus inlines no tiene instancia."""
+        assert schema.network is not None
+        binding = dict(zip((p.name for p in schema.parameters), args, strict=True))
+        inlines = iter(schema.inlines)
+
+        def instantiate(network: Network) -> GroundNetwork | None:
+            if isinstance(network, TaskCall):
+                key = (network.name, tuple(_value(arg, binding) for arg in network.args))
+                return GroundTaskLeaf(key, network.immediate)
+            if isinstance(network, Inline):
+                indices = by_key.get((next(inlines)[0], args))
+                return GroundInlineLeaf(tuple(indices), network.immediate) if indices else None
+            children = []
+            for child in network.children:
+                ground = instantiate(child)
+                if ground is None:
+                    return None
+                children.append(ground)
+            if isinstance(network, Permutation):
+                return permutation(children)
+            return sequence(children)  # Sequence y Parallel ([ ] es una secuencia en lo clásico)
+
+        network = instantiate(schema.network)
+        if network is None:
+            return None
+        task = (schema.task, args[: schema.task_arity])
+        return MethodInstance(task, schema.method, tuple(binding.items()), network)
+
+    def assemble(self, ground: GroundTask, selection: _Selection) -> HTNGrounding:
+        kept = selection.actions()
+        renumber = {old: new for new, old in enumerate(kept)}
+        actions = []
+        for old in kept:
+            action = ground.actions[old]
+            free = old in selection.instances or old in selection.inlines
+            actions.append(replace(action, index=renumber[old], cost=0.0 if free else action.cost))
+        task = replace(ground, actions=tuple(actions), notes=(*ground.notes, *self.notes()))
+        instances = {
+            renumber[i]: replace(instance, network=_renumbered(instance.network, renumber))
+            for i, instance in selection.instances.items()
+        }
+        methods: dict[TaskKey, list[int]] = {}
+        for index, instance in sorted(
+            instances.items(),
+            key=lambda item: (self.order[(item[1].task[0], item[1].name)], item[0]),
+        ):
+            methods.setdefault(instance.task, []).append(index)
+        return HTNGrounding(
+            task,
+            {key: tuple(renumber[i] for i in v) for key, v in selection.primitive.items()},
+            {key: tuple(indices) for key, indices in methods.items()},
+            instances,
+            frozenset(renumber[i] for i in selection.inlines),
+        )
+
+    def notes(self) -> list[str]:
+        names = {"cut": "el corte", "sortby": ":sortby", "random": ":random"}
+        found = [names[c] for c in ("cut", "sortby", "random") if c in self.control]
+        if not found:
+            return []
+        return [
+            f"todavía no se aplica el control de la búsqueda de SIADEX ({', '.join(found)}): se "
+            "tienen en cuenta todas las ligaduras y todos los métodos, en cualquier orden, así "
+            "que puede salir un plan que SIADEX no daría"
+        ]
+
+
+def _by_key(ground: GroundTask) -> dict[TaskKey, list[int]]:
+    by_key: dict[TaskKey, list[int]] = {}
+    for action in ground.actions:
+        by_key.setdefault((action.name, action.args), []).append(action.index)
+    return by_key
+
+
+def _calls(network: Network) -> Iterator[TaskCall]:
+    """Las tareas de una red."""
+    if isinstance(network, TaskCall):
+        yield network
+    elif isinstance(network, (Sequence, Parallel, Permutation)):
+        for child in network.children:
+            yield from _calls(child)
+
+
+def _inlines(network: Network) -> Iterator[Inline]:
+    """Las inlines de una red, en el orden en que las numera :meth:`_Builder.instantiate`."""
+    if isinstance(network, Inline):
+        yield network
+    elif isinstance(network, (Sequence, Parallel, Permutation)):
+        for child in network.children:
+            yield from _inlines(child)
+
+
+def _value(term: Term, binding: Mapping[str, str]) -> str:
+    return binding[term.name] if isinstance(term, Variable) else term.name
+
+
+def _realizable(
+    primitive: Mapping[TaskKey, tuple[int, ...]], candidates: Mapping[int, MethodInstance]
+) -> set[int]:
+    """Los métodos cuyas tareas se pueden realizar todas (de abajo arriba, hasta el punto
+    fijo): una primitiva, si tiene acciones; una compuesta, si tiene algún método realizable.
+
+    Cada método espera a las tareas de su red que aún no se sabe realizar; cuando se sabe
+    realizar una, se descuenta de los métodos que la esperan.
+    """
+    waiting: dict[TaskKey, list[int]] = {}
+    missing: dict[int, int] = {}
+    ready: list[int] = []
+    for index, instance in candidates.items():
+        keys = {
+            leaf.key
+            for leaf in leaves(instance.network)
+            if isinstance(leaf, GroundTaskLeaf) and leaf.key not in primitive
+        }
+        for key in keys:
+            waiting.setdefault(key, []).append(index)
+        missing[index] = len(keys)
+        if not keys:
+            ready.append(index)
+    valid: set[int] = set()
+    done: set[TaskKey] = set()
+    while ready:
+        index = ready.pop()
+        valid.add(index)
+        task = candidates[index].task
+        if task in done:
+            continue
+        done.add(task)
+        for other in waiting.get(task, ()):
+            missing[other] -= 1
+            if missing[other] == 0:
+                ready.append(other)
+    return valid
+
+
+def _reachable_from(
+    root: TaskKey, candidates: Mapping[int, MethodInstance], valid: set[int]
+) -> set[TaskKey]:
+    """Las tareas que se alcanzan desde ``root`` por métodos realizables."""
+    methods_of: dict[TaskKey, list[MethodInstance]] = {}
+    for index, instance in candidates.items():
+        if index in valid:
+            methods_of.setdefault(instance.task, []).append(instance)
+    seen = {root}
+    pending = [root]
+    while pending:
+        key = pending.pop()
+        for instance in methods_of.get(key, ()):
+            for leaf in leaves(instance.network):
+                if isinstance(leaf, GroundTaskLeaf) and leaf.key not in seen:
+                    seen.add(leaf.key)
+                    pending.append(leaf.key)
+    return seen
+
+
+def _renumbered(network: GroundNetwork, renumber: Mapping[int, int]) -> GroundNetwork:
+    if isinstance(network, GroundTaskLeaf):
+        return network
+    if isinstance(network, GroundInlineLeaf):
+        return GroundInlineLeaf(
+            tuple(renumber[i] for i in network.actions if i in renumber), network.immediate
+        )
+    children = tuple(_renumbered(child, renumber) for child in network.children)
+    if isinstance(network, GroundPermutation):
+        return permutation(children)
+    return sequence(children)
+
+
+__all__ = [
+    "EMPTY",
+    "ROOT",
+    "SEPARATOR",
+    "GroundInlineLeaf",
+    "GroundNetwork",
+    "GroundPermutation",
+    "GroundSequence",
+    "GroundTaskLeaf",
+    "HTNGrounding",
+    "MethodInstance",
+    "ground_htn",
+    "leaves",
+    "lower_effect",
+    "lower_formula",
+    "permutation",
+    "sequence",
+]
