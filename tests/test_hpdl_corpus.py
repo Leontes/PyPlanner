@@ -27,7 +27,7 @@ from tests.catalog import catalog, htn_instances
 #:   condicionales sin declarar ``:disjunctive-preconditions``, que el modo estricto exige. Es
 #:   un fallo del traductor; cuando se corrija en el catálogo, estas colecciones cargarán.
 #: * um-translog usa herencia múltiple de tipos, que PyPlanner todavía no admite.
-#: * HDDL 2.1 tiene acciones durativas: el tiempo de HPDL llega en la v1.4.
+#: * HDDL 2.1 tiene acciones durativas, y el tiempo de HPDL todavía no se admite.
 KNOWN: dict[str, tuple[type[PDDLError], str]] = {
     **{
         collection: (UndeclaredRequirementError, ":disjunctive-preconditions")

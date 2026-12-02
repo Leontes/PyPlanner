@@ -18,6 +18,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding import GroundTask, ground
 from pyplanner.grounding.discrete import DiscreteTask
 from pyplanner.loader.ast import Domain, Problem
@@ -111,7 +112,14 @@ def solve(
 
     Raises:
         InvalidPlanError: si el plan encontrado no supera la validación interna.
+        UnsupportedFeatureError: si la tarea es HPDL: todavía no hay motor para las tareas
+            jerárquicas.
     """
+    if domain.language == "hpdl" or problem.language == "hpdl":
+        raise UnsupportedFeatureError(
+            "todavía no se pueden resolver tareas HPDL: el motor jerárquico está en "
+            "preparación (de momento se pueden leer y comprobar)"
+        )
     if not configs:
         raise ValueError("hace falta al menos una configuración de búsqueda")
     start = time.perf_counter()

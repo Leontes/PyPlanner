@@ -2,13 +2,14 @@
 
 Subcomandos:
 
-* ``parse FICHERO``: fase 1. Convierte un dominio o problema PDDL en JSON.
+* ``parse FICHERO``: fase 1. Convierte un dominio o problema PDDL o HPDL (``.hpdl``) en JSON.
 * ``check DOMINIO PROBLEMA``: fases 1 y 2. Comprueba que la tarea es válida y la resume.
-  Acepta ficheros ``.pddl`` y ``.json``.
+  Acepta ficheros ``.pddl``, ``.hpdl`` y ``.json``.
 * ``solve DOMINIO PROBLEMA``: busca un plan. Por defecto lanza el portfolio que corresponde
   a los núcleos indicados con ``-j`` (5, o menos si la máquina no los tiene); con ``-c`` se
   eligen las configuraciones a mano. El plan sale por la salida estándar (o a un fichero)
-  y las estadísticas por la de error.
+  y las estadísticas por la de error. Las tareas HPDL todavía no se pueden resolver (el motor
+  jerárquico está en preparación): ``solve`` lo dice y termina con el código 2.
 * ``configs``: lista las configuraciones predefinidas y los portfolios por núcleos.
 
 Códigos de salida: 0 plan encontrado (o comando correcto), 2 entrada no válida, 3 se ha
@@ -33,6 +34,8 @@ from pyplanner.frontend import read_domain, read_problem
 from pyplanner.grounding.discrete import DiscreteTask
 from pyplanner.grounding.temporal import TemporalTask
 from pyplanner.heuristics import DEVICES
+from pyplanner.hpdl.parser import parse_hpdl_file
+from pyplanner.loader.ast import Inline, Network, TaskCall
 from pyplanner.pddl import parse_file
 from pyplanner.planner import PlanningResult, available_cores, default_memory_limit, solve
 from pyplanner.search import (
@@ -60,8 +63,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    parse = commands.add_parser("parse", help="convierte un fichero PDDL en JSON (fase 1)")
-    parse.add_argument("file", type=Path, help="dominio o problema PDDL")
+    parse = commands.add_parser(
+        "parse", help="convierte un fichero PDDL o HPDL (.hpdl) en JSON (fase 1)"
+    )
+    parse.add_argument("file", type=Path, help="dominio o problema PDDL o HPDL")
     parse.add_argument("-o", "--output", type=Path, help="fichero de salida (por defecto, stdout)")
     parse.add_argument(
         "--no-loc", action="store_true", help="no incluir las posiciones del PDDL en el JSON"
@@ -69,8 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     parse.add_argument("--compact", action="store_true", help="JSON en una sola línea")
 
     check = commands.add_parser("check", help="comprueba un dominio y un problema (fases 1 y 2)")
-    check.add_argument("domain", type=Path, help="dominio (.pddl o .json)")
-    check.add_argument("problem", type=Path, help="problema (.pddl o .json)")
+    check.add_argument("domain", type=Path, help="dominio (.pddl, .hpdl o .json)")
+    check.add_argument("problem", type=Path, help="problema (.pddl, .hpdl o .json)")
 
     solve_cmd = commands.add_parser("solve", help="busca un plan")
     solve_cmd.add_argument("domain", type=Path, help="dominio (.pddl o .json)")
@@ -148,7 +153,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _parse(args: argparse.Namespace) -> int:
-    document = parse_file(args.file, locations=not args.no_loc)
+    if args.file.suffix.lower() == ".hpdl":
+        document = parse_hpdl_file(args.file, locations=not args.no_loc)
+    else:
+        document = parse_file(args.file, locations=not args.no_loc)
     text = json.dumps(document, ensure_ascii=False, indent=None if args.compact else 2)
     if args.output is None:
         print(text)
@@ -170,6 +178,9 @@ def _check(args: argparse.Namespace) -> int:
     )
     if domain.processes or domain.events:
         derived += f", {len(domain.processes)} procesos, {len(domain.events)} eventos"
+    if domain.tasks:
+        methods = sum(len(task.methods) for task in domain.tasks)
+        derived += f", {len(domain.tasks)} tareas compuestas con {methods} métodos"
     timed = (
         f", {len(problem.timed_literals)} literales iniciales temporizados"
         if problem.timed_literals
@@ -179,12 +190,25 @@ def _check(args: argparse.Namespace) -> int:
         f"Dominio '{domain.name}': {len(domain.predicates)} predicados, "
         f"{len(domain.actions)} acciones{durative}{derived}, {len(domain.constants)} constantes"
     )
+    network = ""
+    if problem.tasks_goal is not None:
+        variables = f" y {len(problem.goal_variables)} variables" if problem.goal_variables else ""
+        network = f", red objetivo con {_count_tasks(problem.tasks_goal)} tareas{variables}"
     print(
         f"Problema '{problem.name}': {len(problem.objects)} objetos, "
-        f"{len(problem.init)} hechos iniciales{timed}"
+        f"{len(problem.init)} hechos iniciales{timed}{network}"
     )
     print(f"Requisitos: {' '.join(sorted(domain.requirements | problem.requirements))}")
     return 0
+
+
+def _count_tasks(network: Network) -> int:
+    """El número de tareas (compuestas o acciones) de una red de tareas HPDL."""
+    if isinstance(network, TaskCall):
+        return 1
+    if isinstance(network, Inline):
+        return 0
+    return sum(_count_tasks(child) for child in network.children)
 
 
 def _solve(args: argparse.Namespace) -> int:

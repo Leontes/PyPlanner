@@ -1,4 +1,4 @@
-# JSON input format (version 7)
+# JSON input format (version 8)
 
 **English** · [Español](../es/formato-json.md)
 
@@ -33,14 +33,18 @@ PDDL file ──(phase 1: pyplanner.pddl)──► JSON ──(phase 2: pyplanne
   - v4: temporal PDDL 2.1 (durative actions);
   - v5: PDDL 2.2 (derived predicates and timed initial literals);
   - v6: PDDL 3 (trajectory constraints, preferences, `is-violated` and object fluents);
-  - v7 (current): PDDL+ (processes, events and negated literals in the initial state).
+  - v7: PDDL+ (processes, events and negated literals in the initial state);
+  - v8 (current): HPDL, SIADEX's hierarchical language, in documents with
+    `"language": "hpdl"` (see [HPDL](#hpdl-v8)).
 
   Each version only **adds** constructs, so a v1 document is still valid.
-- Names follow the pattern `[A-Za-z][A-Za-z0-9_-]*`. Phase 2 lowercases them, because PDDL
-  is case-insensitive.
+- Names start with a letter and go on with letters, digits, `-` or `_`. Up to v7, letters are
+  those of the English alphabet; from v8 on, of any alphabet. Phase 2 lowercases ASCII letters,
+  because PDDL and HPDL are case-insensitive for them. In HPDL, as in SIADEX, the other letters
+  are case-sensitive.
 - **Each name is declared only once, anywhere:** the domain, the problem, the types
   (including `object`), the constants, the objects, the predicates, the functions, the
-  actions, the processes and the events cannot share a name. The error says what the
+  actions, the processes, the events and the compound tasks (v8) cannot share a name. The error says what the
   repeated name was (`el nombre 'satellite' ya se ha definido previamente como nombre del
   dominio`; the messages are in Spanish). The only exception are preferences, which may
   share a name among themselves (but not with anything else). Variables (`?x`) have their
@@ -79,7 +83,8 @@ a namespace.
 |-------|----------|----------|
 | `version`, `kind`, `name` | yes | |
 | `domain` | yes | name of the domain; it must match the loaded domain |
-| `goal` | yes | formula |
+| `goal` | yes (not in HPDL) | formula. In HPDL it is an optional state goal, checked at the end |
+| `tasks_goal` | yes in HPDL | the goal network (v8); see [HPDL](#hpdl-v8) |
 | `requirements` | no | added to the domain's |
 | `objects` | no | like `constants`. They cannot repeat any name of the domain (not even a constant) |
 | `init` | no | list of ground atoms, of initial values `{"op": "=", "fluent": …, "value": 3.5}` (v3), of timed initial literals `{"op": "at", "time": 10, "literal": …}` (v5) and of negated literals `{"op": "not", "arg": <atom>}` (v7, redundant) |
@@ -356,6 +361,84 @@ holds, with instantaneous effects (without `#t`).
 **Negated literals in the initial state.** `(not (p))` in `:init` (valid in PDDL 3.1) is
 `{"op": "not", "arg": <atom>}`. It is redundant, because what is not declared is false, but
 it cannot negate a fact that the same `init` declares true.
+
+## HPDL (v8)
+
+An HPDL document carries `"language": "hpdl"`; without that field, or with `"pddl"`, it is PDDL.
+HPDL's phase 1 produces them (`pyplanner parse domain.hpdl`); the language is described in
+[HPDL](hpdl.md). What this section describes can only appear in an HPDL document: in a PDDL one,
+validation gives an error that says where.
+
+**Document.**
+
+| Field | Where | Contents |
+|-------|-------|----------|
+| `language` | domain and problem | `"hpdl"` |
+| `spelling` | domain and problem | declared spelling of the names that are not lowercase: `{"camión": "Camión"}` |
+| `tasks` | domain | compound tasks |
+| `tasks_goal` | problem (required) | the goal network |
+| `tasks_goal_meta` | problem | metadata of the goal network |
+| `customization` | domain and problem | `{"time_unit": "minutes", "time_format": "%d/%m/%Y %H:%M:%S", "time_start": …, "time_horizon_limit": …, "time_horizon_relative": …}` |
+| `pyinit` | domain and problem | the code of `:PyInit` |
+
+**Tasks and methods.**
+
+```json
+{"name": "deliver", "parameters": [{"name": "?v", "type": "vehicle"}], "cut": true,
+ "methods": [{"name": "direct", "precondition": <formula>, "network": <network>}]}
+```
+
+- `cut` and `random` are optional. With `cut`, the first method that holds discards the rest;
+  with `random`, they are tried in random order.
+- Tasks and methods may carry `meta`: `[{"name": "note", "text": "…"}]`.
+- A method's precondition is optional (true if missing) and may use variables that are not
+  parameters of the task.
+
+**Networks.** Every node has a `kind`:
+
+| `kind` | Fields | In HPDL |
+|--------|--------|---------|
+| `task` | `name`, `args`, `immediate` | `(t a ?x)`; with `immediate`, `! (t a ?x)` |
+| `sequence` | `children`, `constraints` | `( … )` |
+| `parallel` | `children`, `constraints` | `[ … ]` |
+| `permutation` | `children`, `constraints` | `< … >` |
+| `inline` | `condition`, `effect`, `cut`, `immediate` | `(:inline φ ε)`; with `cut`, `(:!inline φ ε)` |
+| `achieve` | `condition`, `immediate` | `(:achieve φ)` |
+
+`constraints` are the time constraints of a block, which hold for each of its elements:
+`{"variable": "start" | "end" | "duration", "comparator": "<=", "value": <expression>}`.
+
+**Formulas, effects and expressions.**
+
+- Formulas:
+  - `{"op": "cut", "arg": φ}`;
+  - `{"op": "sortby", "keys": [{"variable": "?d", "order": "asc"}], "arg": φ}`;
+  - `{"op": "bind", "variable": "?d", "value": <expression or term>}`;
+  - `{"op": "print", "args": [{"text": "…"}, "?x", <formula>]}`;
+  - `{"op": "!=", "args": [t1, t2]}`, and `compare` with `"comparator": "!="`.
+- The arguments of atoms and tasks may be, besides terms, typed variables:
+  `{"variable": "?y", "type": "piece"}`.
+- Effects: `{"op": "maintain", "arg": <atom>}` and `{"op": "release", "arg": <atom>}`.
+- Expressions: `{"op": "variable", "name": "?d"}`; and `abs` and `sqrt` (one argument) and
+  `pow` (two), with `args`.
+
+**Time.**
+
+- Conditions of durative actions:
+  - `{"op": "between", "from": "at-start", "to": {"time": <expression>}, "arg": φ}`;
+  - `{"op": "at-time", "time": <expression>, "arg": φ}`;
+  - `at-start` with `"implicit": true` when the condition had no time.
+- Effects: `{"op": "at-time", "time": <expression>, "arg": <effect>}`.
+- Initial state: `{"op": "between", "from": 10, "to": 20, "every": 5, "literal": <atom>}`.
+  Times may be dates, `{"date": "01/01/2026 08:00:00"}`, also in `at`.
+- No time can be negative.
+
+**Others.**
+
+- `functions` and `derived` may carry `code`, their Python code. A derived predicate with code
+  has no `condition`.
+- `actions` and `durative_actions` may carry `meta`.
+- A type may have several supertypes (`"parent": ["b", "c"]`).
 
 ## Example
 

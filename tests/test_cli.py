@@ -156,3 +156,36 @@ def test_configs_lists_presets(capsys: pytest.CaptureFixture[str]) -> None:
     assert "exploración type-based" in out
     assert "astar-hmax" in out and "óptima" in out
     assert "1: bfws-tff-pref" in out
+
+
+@pytest.fixture
+def hpdl_task(tmp_path: Path) -> tuple[Path, Path]:
+    from tests.test_hpdl_loader import DOMAIN as HPDL_DOMAIN
+    from tests.test_hpdl_loader import PROBLEM as HPDL_PROBLEM
+
+    domain = tmp_path / "taller.hpdl"
+    problem = tmp_path / "lunes.hpdl"
+    domain.write_text(HPDL_DOMAIN, encoding="utf-8")
+    problem.write_text(HPDL_PROBLEM, encoding="utf-8")
+    return domain, problem
+
+
+def test_parse_hpdl(hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["parse", "--no-loc", str(hpdl_task[0])]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert (document["language"], document["version"]) == ("hpdl", 8)
+    assert [t["name"] for t in document["tasks"]] == ["fabricar", "fabricartodo"]
+
+
+def test_check_hpdl(hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["check", *map(str, hpdl_task)]) == 0
+    out = capsys.readouterr().out
+    assert "2 tareas compuestas con 5 métodos" in out
+    assert "red objetivo con 1 tareas y 1 variables" in out
+
+
+def test_solve_hpdl_is_not_available_yet(
+    hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["solve", "-q", *map(str, hpdl_task)]) == EXIT_INVALID_INPUT
+    assert "todavía no se pueden resolver tareas HPDL" in capsys.readouterr().err

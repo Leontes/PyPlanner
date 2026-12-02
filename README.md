@@ -22,6 +22,10 @@ PDDL from STRIPS to PDDL+, including PDDL 3:
 **Strict mode:** every construct must have its requirement declared in `:requirements`.
 An input that uses something not supported yet is rejected with a clear error.
 
+**HPDL.** PyPlanner also reads HPDL (HTN-PDDL), the hierarchical language of the SIADEX
+planner: compound tasks, methods and task networks. It checks HPDL tasks but cannot solve them
+yet ([HPDL](docs/en/hpdl.md)).
+
 ## Features
 
 - **Two-phase parser** joined by JSON: PDDL → JSON (with a versioned schema) → internal
@@ -111,8 +115,9 @@ pyplanner configs                                            # configurations an
 # Phase 1: PDDL → JSON
 pyplanner parse domain.pddl -o domain.json
 
-# Phases 1 and 2: check that a domain and a problem are valid (.pddl or .json)
+# Phases 1 and 2: check that a domain and a problem are valid (.pddl, .hpdl or .json)
 pyplanner check domain.pddl problem.pddl
+pyplanner check domain.hpdl problem.hpdl                # HPDL: checked, not solved yet
 ```
 
 Exit codes of `solve`:
@@ -165,8 +170,9 @@ To embed it in another system:
 | Path | Contents |
 |------|----------|
 | `src/pyplanner/pddl/` | phase 1: lexer, PDDL → JSON parser and the reverse writer |
+| `src/pyplanner/hpdl/` | HPDL's phase 1 (lexer and HPDL → JSON parser) and its requirements |
 | `src/pyplanner/schema/` | JSON schema (the contract between phases and with other systems) |
-| `src/pyplanner/loader/` | phase 2: JSON → AST, with validation |
+| `src/pyplanner/loader/` | phase 2: JSON → AST, with validation (also HPDL's hierarchical tasks) |
 | `src/pyplanner/grounding/` | grounding, ADL normalization and the ground task |
 | `src/pyplanner/heuristics/` | heuristics: Python reference, Numba and PyTorch |
 | `src/pyplanner/search/` | search, configurations, portfolios and successor generation |
@@ -186,6 +192,7 @@ documents) are not in git.
 
 - [JSON format](docs/en/json-format.md): the JSON input and output contract.
 - [Search engine](docs/en/search-engine.md): how the engine works and its configurations.
+- [HPDL](docs/en/hpdl.md): what PyPlanner reads of HPDL and how it checks it.
 - [Test problems](docs/en/tests.md): the problems of the tests, from the PDDLDomains
   catalog and grouped by PDDL version.
 

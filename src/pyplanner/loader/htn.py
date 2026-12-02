@@ -20,7 +20,7 @@ añade lo jerárquico y lo que HPDL tiene distinto:
   las usan.
 
 Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`): el
-tiempo de HPDL (v1.4), el código Python (v1.5), ``:achieve``, las funciones de objetos y la
+tiempo de HPDL, el código Python, ``:achieve``, las funciones de objetos y la
 herencia múltiple de tipos.
 """
 
@@ -55,8 +55,8 @@ JSON = Mapping[str, Any]
 #: Tipo de las variables numéricas (las que liga ``bind`` a un número).
 NUMBER = "number"
 
-_TIME = "el tiempo de HPDL (previsto para la v1.4)"
-_PYTHON = "el código Python (previsto para la v1.5, con una opción explícita)"
+_TIME = "el tiempo de HPDL"
+_PYTHON = "el código Python"
 _TIME_VARIABLES = ("?start", "?end")
 
 
