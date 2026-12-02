@@ -78,7 +78,7 @@ from pyplanner.grounding import GroundTask, State
 from pyplanner.heuristics import Evaluation, Heuristic, create_heuristic
 from pyplanner.heuristics.landmarks import LandmarkGraph
 from pyplanner.search.config import SearchConfig
-from pyplanner.search.memory import resident_memory_mb
+from pyplanner.search.memory import reached_hard_limit, resident_memory_mb
 from pyplanner.search.novelty import NoveltyTable, negated_facts
 from pyplanner.search.result import SearchResult, SearchStatistics, SearchStatus, StopSignal
 from pyplanner.search.successors import create_successor_generator
@@ -140,6 +140,12 @@ def search(
         return engine_class(task, config, heuristic, stop, bound, on_plan).run()
     except MemoryError:
         pass  # el resultado se crea fuera: la traza retiene la memoria de la búsqueda
+    except SystemError:
+        # Al agotarse la memoria, CPython (al menos la 3.12) a veces pierde el MemoryError y
+        # lanza en su lugar "error return without exception set". Solo cuenta como límite de
+        # memoria si el proceso ha llegado a su límite duro.
+        if not reached_hard_limit():
+            raise
     return SearchResult(
         SearchStatus.LIMIT_REACHED,
         config_name=config.name,
@@ -388,7 +394,7 @@ class _BestFirstSearch:
         )
         # En las tareas temporales, dos estados iguales pueden tener distinta línea temporal
         # (memoización al estilo de POPF): ver la actualización de padres en EagerSearch.run.
-        self._temporal = type(task).apply is not GroundTask.apply
+        self._temporal = not task.path_independent
         self._best_h = float("inf")
         self._stalled = 0
         self._dead_end_check: Callable[[Sequence[State]], list[bool]] | None = None
@@ -787,7 +793,7 @@ class LazySearch(_BestFirstSearch):
                 if item is None:
                     break
                 parent, action_index = item
-                action = self.task.actions[action_index]
+                action = self.task.action_at(action_index)
                 parent_state = self.states[parent]
                 if self._direct_apply:
                     successor, cost = action.apply(parent_state), action.cost

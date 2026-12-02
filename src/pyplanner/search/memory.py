@@ -87,3 +87,34 @@ def limit_process(megabytes: float) -> bool:
         limit = min(limit, hard)
     resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
     return True
+
+
+def peak_resident_mb() -> float | None:
+    """El pico de memoria residente del proceso (``VmHWM``), en MB."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def reached_hard_limit(fraction: float = 0.9) -> bool:
+    """``True`` si el pico de memoria residente del proceso ha llegado a ``fraction`` de su
+    límite duro (``RLIMIT_DATA``); ``False`` si no hay límite o no se puede medir.
+
+    Se mira el pico y no la memoria actual porque, cuando una búsqueda termina por falta de
+    memoria, la suya ya se ha liberado."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import resource
+    except ImportError:
+        return False
+    _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    peak = peak_resident_mb()
+    if hard == resource.RLIM_INFINITY or peak is None:
+        return False
+    return peak * 2**20 >= fraction * hard

@@ -72,13 +72,23 @@ def create_heuristic(name: str, task: GroundTask, device: str = "auto") -> Heuri
     ``tff`` es el plan relajado temporal en las tareas con TIL (ya comprueba los plazos: no
     va envuelta) y h_FF, con sus envoltorios, en las demás.
 
+    En las tareas jerárquicas, la heurística se calcula sobre su composición relajada (ver
+    :class:`~pyplanner.heuristics.htn.HTNHeuristic`).
+
     Raises:
         HeuristicError: si la heurística no existe, no tiene implementación para ese
             dispositivo o PyTorch no está instalado.
     """
     from pyplanner.grounding.discrete import DiscreteTask
+    from pyplanner.grounding.htn_task import HTNTask
     from pyplanner.grounding.temporal import TemporalTask
 
+    if isinstance(task, HTNTask):
+        from pyplanner.heuristics.htn import HTNHeuristic
+
+        # Sobre la composición relajada; tff es h_FF, sin tiempo.
+        name = "ff" if name == "tff" else name
+        return HTNHeuristic(task, _create(name, task.composition.for_heuristic(name), device))
     if name == "tff":
         # Sin plazos, elegir los soportadores por instante da peores planes relajados que
         # por coste (ver temporal_ff): solo se usa con TIL.

@@ -1,0 +1,423 @@
+"""La tarea jerárquica: búsqueda por progresión sobre la red de tareas de HPDL.
+
+Un estado es el estado clásico (hechos y valores) más la red de tareas pendiente
+(:class:`HTNState`). Cada paso se da sobre una de las **tareas elegibles**: las primeras de cada
+secuencia, en cualquier rama de un bloque sin orden. Según la tarea:
+
+* **primitiva:** se aplica una de sus acciones aplicables, y la tarea sale de la red;
+* **inline:** se aplica su pseudoacción (coste 0), y sale de la red;
+* **compuesta:** se aplica uno de sus métodos aplicables (coste 0, sin cambiar los hechos), y
+  la tarea se sustituye por la red del método.
+
+Si alguna tarea elegible es inmediata (``!``), el paso tiene que ser sobre una de ellas: empieza
+justo al acabar lo anterior, sin nada en medio. Una tarea compuesta inmediata pasa la
+inmediatez a las primeras tareas de la red de su método.
+
+El objetivo es la red vacía en un estado que cumple el objetivo de estado del problema.
+
+**Heurísticas: la composición relajada** (Höller et al., 2018). :attr:`HTNTask.composition`
+es una tarea clásica con las mismas acciones y, además de los hechos del estado, dos por cada
+tarea (y por cada inline de una red): ``done``, que se ha realizado, y ``ok``, que no hace
+falta realizarla. Cada primitiva y cada inline añade los dos de su tarea; cada método exige
+los ``done`` de las tareas de su red y añade los de la suya. El objetivo es fijo: todos los
+``ok`` y el objetivo de estado. Para evaluar un estado se ponen ciertos los ``ok`` de las
+tareas que no están en su red (:meth:`Composition.relaxed`). Así h_add, h_FF o goal-count
+estiman lo que cuesta realizar lo pendiente, y una tarea pendiente que no se puede realizar
+ni en la relajación es un callejón sin salida. Los métodos y las inlines cuestan allí lo que un
+paso (:data:`STEP_COST`), salvo para las heurísticas admisibles, que usan su coste real (0).
+
+**Numeración de los pasos.** Una misma acción puede servir para dos tareas elegibles distintas
+(en ``< (a b) (a c) >``, la acción de ``a``) y dar sucesores distintos. El paso es entonces la
+acción y la tarea, que es la ``k``-ésima elegible en la que puede ir esa acción, en el orden de
+la red. El paso se numera como ``acción + k·N``, con ``N`` el número de acciones: con ``k = 0``,
+que es lo normal, el índice de la acción. :meth:`HTNTask.action_at` descodifica el número.
+"""
+
+import copy
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field, fields, replace
+from functools import cached_property
+from typing import Any
+
+from pyplanner.grounding.htn import (
+    EMPTY,
+    SEPARATOR,
+    GroundInlineLeaf,
+    GroundNetwork,
+    GroundPermutation,
+    GroundSequence,
+    GroundTaskLeaf,
+    HTNGrounding,
+    MethodInstance,
+    TaskKey,
+    leaves,
+    permutation,
+    sequence,
+)
+from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State, mask_of
+from pyplanner.loader.ast import Atom, Constant
+
+#: El coste de los métodos y las inlines en la composición relajada que guía la búsqueda: el
+#: de un paso. En el plan no cuestan nada, pero cada uno es un paso de la búsqueda, y con coste
+#: 0 el plan relajado no distingue las descomposiciones largas de las cortas.
+STEP_COST = 1.0
+#: Las heurísticas admisibles, que usan la composición con el coste real (0) de los métodos.
+ADMISSIBLE = frozenset({"blind", "hmax"})
+
+#: Una tarea elegible: dónde está en la red (los índices de sus antecesores) y la hoja.
+Eligible = tuple[tuple[int, ...], GroundTaskLeaf | GroundInlineLeaf]
+
+
+class HTNState(State):
+    """Un estado de la búsqueda jerárquica: los hechos, los valores y la red pendiente.
+
+    A diferencia de :class:`State`, se compara también por la red: dos estados con los mismos
+    hechos y distinta red pendiente son distintos.
+    """
+
+    network: GroundNetwork
+    _hash: int
+
+    def __new__(
+        cls, facts: int, values: tuple[float | None, ...] = (), network: GroundNetwork = EMPTY
+    ) -> "HTNState":
+        self = super().__new__(cls, facts, values)
+        self.network = network
+        self._hash = hash((facts, values, network))
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HTNState):
+            return False
+        return (
+            self._hash == other._hash
+            and tuple.__eq__(self, other)
+            and self.network == other.network
+        )
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return self._hash
+
+    def __reduce__(self) -> tuple[type["HTNState"], tuple[Any, ...]]:
+        # Con la red: el portfolio pasa la tarea a los procesos de spawn con pickle.
+        return (HTNState, (self.facts, self.values, self.network))
+
+    def __repr__(self) -> str:
+        return f"HTNState(facts={self.facts}, values={self.values}, network={self.network})"
+
+
+@dataclass(frozen=True)
+class HTNTask(GroundTask):
+    """Una tarea HPDL instanciada para la búsqueda por progresión (ver el módulo).
+
+    Attributes:
+        primitive: las acciones de cada tarea primitiva.
+        methods: los métodos de cada tarea compuesta (índices de sus pseudoacciones), en el
+            orden en que están escritos.
+        instances: cada método, por el índice de su pseudoacción.
+        inlines: los índices de las pseudoacciones de las inlines.
+    """
+
+    primitive: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
+    methods: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
+    instances: Mapping[int, MethodInstance] = field(default_factory=dict)
+    inlines: frozenset[int] = frozenset()
+
+    @classmethod
+    def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
+        """La tarea de búsqueda de un grounding jerárquico: empieza con la tarea raíz."""
+        task = grounding.task
+        values: dict[str, Any] = {f.name: getattr(task, f.name) for f in fields(GroundTask)}
+        values["init"] = HTNState(task.init.facts, task.init.values, GroundTaskLeaf(grounding.root))
+        return cls(
+            **values,
+            primitive=grounding.primitive,
+            methods=grounding.methods,
+            instances=grounding.instances,
+            inlines=grounding.inlines,
+        )
+
+    # --- Pasos ------------------------------------------------------------------------------
+
+    def is_step(self, action: GroundAction) -> bool:
+        """``True`` si el paso sale en el plan: una acción primitiva, no un método ni una
+        inline."""
+        index = action.index % len(self.actions)
+        return index not in self.instances and index not in self.inlines
+
+    def action_at(self, index: int) -> GroundAction:
+        """El paso con ese número (ver el módulo): la acción, renumerada si ``k > 0``."""
+        action = self.actions[index % len(self.actions)]
+        return action if index == action.index else _renumbered(action, index)
+
+    def options(self, leaf: GroundTaskLeaf | GroundInlineLeaf) -> tuple[int, ...]:
+        """Las acciones que pueden ir en una tarea de la red: las de una primitiva, los
+        métodos de una compuesta o la pseudoacción de una inline."""
+        if isinstance(leaf, GroundInlineLeaf):
+            return leaf.actions
+        return self.primitive.get(leaf.key) or self.methods.get(leaf.key, ())
+
+    def applicable(self, state: State) -> Iterator[GroundAction]:
+        """Los pasos posibles en ``state``, en el orden de la red y, en cada tarea, en el de
+        sus acciones (los métodos, en el orden en que están escritos)."""
+        assert isinstance(state, HTNState)
+        actions = self.actions
+        size = len(actions)
+        seen: dict[int, int] = {}
+        steps: list[GroundAction] = []
+        for _, leaf in eligible(state.network):
+            for index in self.options(leaf):
+                k = seen.get(index, 0)
+                seen[index] = k + 1
+                action = actions[index]
+                if _holds(action, state):
+                    steps.append(action if k == 0 else _renumbered(action, index + k * size))
+        return iter(steps)
+
+    def transition(self, state: State, action: GroundAction) -> tuple[State | None, float]:
+        assert isinstance(state, HTNState)
+        size = len(self.actions)
+        base, k = self.actions[action.index % size], action.index // size
+        path, leaf = self._locate(state.network, base.index, k)
+        instance = self.instances.get(base.index)
+        if instance is not None:  # un método: no cambia los hechos
+            sub = instance.network
+            if leaf.immediate:
+                sub = _immediate_start(sub)
+            return HTNState(state.facts, state.values, replace_at(state.network, path, sub)), 0.0
+        successor = GroundTask.apply(self, State(state.facts, state.values), base)
+        if successor is None:
+            return None, base.cost
+        network = replace_at(state.network, path, EMPTY)
+        return HTNState(successor.facts, successor.values, network), base.cost
+
+    def apply(self, state: State, action: GroundAction) -> State | None:
+        return self.transition(state, action)[0]
+
+    def is_goal(self, state: State) -> bool:
+        """``True`` si no quedan tareas y se cumple el objetivo de estado."""
+        network = state.network if isinstance(state, HTNState) else EMPTY
+        return network == EMPTY and super().is_goal(state)
+
+    @property
+    def path_independent(self) -> bool:
+        # El estado lleva la red pendiente: lo que viene después solo depende de él.
+        return True
+
+    def with_unit_costs(self) -> "HTNTask":
+        """La tarea con las primitivas a coste 1; los métodos y las inlines siguen sin
+        coste."""
+        actions = tuple(
+            replace(action, cost=1.0) if self.is_step(action) else action for action in self.actions
+        )
+        return replace(self, actions=actions)
+
+    @cached_property
+    def composition(self) -> "Composition":
+        """La composición relajada (ver el módulo)."""
+        return _composition(self)
+
+    @property
+    def relaxation(self) -> GroundTask:
+        return self.composition.task
+
+    def _locate(self, network: GroundNetwork, index: int, k: int) -> Eligible:
+        """La ``k``-ésima tarea elegible en la que puede ir la acción ``index``."""
+        for path, leaf in eligible(network):
+            if index in self.options(leaf):
+                if k == 0:
+                    return path, leaf
+                k -= 1
+        raise ValueError(f"el paso {index} no tiene dónde ir en la red {network}")
+
+
+# --- La composición relajada -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Composition:
+    """La composición relajada de una tarea jerárquica (ver el módulo).
+
+    Attributes:
+        task: la tarea clásica, con las mismas acciones que la jerárquica (los métodos y las
+            inlines, con coste :data:`STEP_COST`).
+        ok_task: el hecho ``ok`` de cada tarea.
+        ok_inline: el de cada inline (por sus pseudoacciones).
+        all_ok: todos los ``ok``.
+        original: las acciones de la tarea jerárquica (para el coste real).
+    """
+
+    task: GroundTask
+    ok_task: Mapping[TaskKey, int]
+    ok_inline: Mapping[tuple[int, ...], int]
+    all_ok: int
+    original: tuple[GroundAction, ...] = ()
+
+    def for_heuristic(self, name: str) -> GroundTask:
+        """La tarea sobre la que se calcula la heurística ``name``: :attr:`task`, con coste
+        :data:`STEP_COST` en los métodos y las inlines, o, para las admisibles, con su coste
+        real (0)."""
+        return self.admissible if name in ADMISSIBLE else self.task
+
+    @cached_property
+    def admissible(self) -> GroundTask:
+        actions = tuple(
+            action if action.cost == original.cost else replace(action, cost=original.cost)
+            for action, original in zip(self.task.actions, self.original, strict=True)
+        )
+        return replace(self.task, actions=actions)
+
+    def relaxed(self, state: State) -> State:
+        """El estado de la composición: el de ``state`` con los ``ok`` de las tareas que no
+        están en su red."""
+        mask = self.all_ok
+        if isinstance(state, HTNState):
+            for leaf in leaves(state.network):
+                if isinstance(leaf, GroundTaskLeaf):
+                    mask &= ~(1 << self.ok_task[leaf.key])
+                else:
+                    mask &= ~(1 << self.ok_inline[leaf.actions])
+        return State(state.facts | mask, state.values)
+
+
+def _composition(task: HTNTask) -> Composition:
+    keys: dict[TaskKey, int] = {}
+    inlines: dict[tuple[int, ...], int] = {}
+    for key in (*task.primitive, *task.methods):
+        keys.setdefault(key, len(keys))
+    # Las de la red inicial (la raíz) también: sin métodos, su ok no lo consigue nada.
+    networks = [instance.network for instance in task.instances.values()]
+    if isinstance(task.init, HTNState):
+        networks.append(task.init.network)
+    for network in networks:
+        for leaf in leaves(network):
+            if isinstance(leaf, GroundTaskLeaf):
+                keys.setdefault(leaf.key, len(keys))
+            else:
+                inlines.setdefault(leaf.actions, len(inlines))
+    first = len(task.facts)
+    count = len(keys) + len(inlines)
+    done = {key: first + i for key, i in keys.items()}
+    done_inline = {key: first + len(keys) + i for key, i in inlines.items()}
+
+    def ok(fact: int) -> int:
+        return fact + count
+
+    def done_of(leaf: GroundTaskLeaf | GroundInlineLeaf) -> int:
+        return done[leaf.key] if isinstance(leaf, GroundTaskLeaf) else done_inline[leaf.actions]
+
+    names = [
+        *(("@done", key) for key in keys),
+        *(("@done", ("@inline", tuple(map(str, key)))) for key in inlines),
+    ]
+    facts = list(task.facts)
+    for prefix in ("@done", "@ok"):
+        facts += [
+            Atom(f"{prefix}{SEPARATOR}{name}", tuple(Constant(arg) for arg in args))
+            for _, (name, args) in names
+        ]
+    realizes: dict[int, int] = {}  # acción → hecho done de su tarea
+    for key, indices in task.primitive.items():
+        realizes.update(dict.fromkeys(indices, done[key]))
+    for inline, fact in done_inline.items():
+        realizes.update(dict.fromkeys(inline, fact))
+    actions = []
+    for action in task.actions:
+        method = task.instances.get(action.index)
+        if method is not None:
+            subtasks = {done_of(leaf) for leaf in leaves(method.network)}
+            pre = tuple(sorted({*action.pre_facts, *subtasks}))
+            fact = done[method.task]
+            realized = (fact, ok(fact))
+            actions.append(replace(action, pre_facts=pre, add_facts=realized, cost=STEP_COST))
+        else:
+            fact = realizes[action.index]
+            add = (*action.add_facts, fact, ok(fact))
+            cost = STEP_COST if action.index in task.inlines else action.cost
+            actions.append(replace(action, add_facts=add, cost=cost))
+    all_ok = tuple(range(first + count, first + 2 * count))
+    goal = tuple(
+        Condition((*clause.pos_facts, *all_ok), clause.neg_facts, clause.numeric)
+        for clause in task.goal
+    )
+    values: dict[str, Any] = {f.name: getattr(task, f.name) for f in fields(GroundTask)}
+    values.update(
+        facts=tuple(facts),
+        actions=tuple(actions),
+        goal=goal,
+        init=State(task.init.facts, task.init.values),
+    )
+    return Composition(
+        GroundTask(**values),
+        {key: ok(fact) for key, fact in done.items()},
+        {key: ok(fact) for key, fact in done_inline.items()},
+        mask_of(all_ok),
+        task.actions,
+    )
+
+
+# --- Redes ---------------------------------------------------------------------------------
+
+
+def eligible(network: GroundNetwork) -> list[Eligible]:
+    """Las tareas elegibles de una red, en su orden. Si alguna es inmediata, solo esas."""
+    found = list(_firsts(network, ()))
+    immediate = [item for item in found if item[1].immediate]
+    return immediate or found
+
+
+def _firsts(network: GroundNetwork, path: tuple[int, ...]) -> Iterator[Eligible]:
+    if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        yield path, network
+    elif isinstance(network, GroundSequence):
+        if network.children:
+            yield from _firsts(network.children[0], (*path, 0))
+    else:
+        for i, child in enumerate(network.children):
+            yield from _firsts(child, (*path, i))
+
+
+def replace_at(network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork) -> GroundNetwork:
+    """La red con lo que hay en ``path`` cambiado por ``sub`` (``EMPTY`` lo quita)."""
+    if not path:
+        return sub
+    assert isinstance(network, (GroundSequence, GroundPermutation))
+    i = path[0]
+    children = list(network.children)
+    children[i] = replace_at(children[i], path[1:], sub)
+    if isinstance(network, GroundPermutation):
+        return permutation(children)
+    return sequence(children)
+
+
+def _immediate_start(network: GroundNetwork) -> GroundNetwork:
+    """La red con sus primeras tareas inmediatas."""
+    if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        return network if network.immediate else replace(network, immediate=True)
+    if isinstance(network, GroundSequence):
+        if not network.children:
+            return network
+        return GroundSequence((_immediate_start(network.children[0]), *network.children[1:]))
+    return permutation(_immediate_start(child) for child in network.children)
+
+
+def _holds(action: GroundAction, state: State) -> bool:
+    facts = state.facts
+    return (
+        facts & action.pre == action.pre
+        and not facts & action.neg
+        and all(c.holds(state.values) for c in action.numeric_pre)
+    )
+
+
+def _renumbered(action: GroundAction, index: int) -> GroundAction:
+    """La acción con otro número de paso (sin volver a calcular sus máscaras)."""
+    step = copy.copy(action)
+    object.__setattr__(step, "index", index)
+    return step
+
+
+__all__ = ["Composition", "HTNState", "HTNTask", "eligible", "replace_at"]

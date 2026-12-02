@@ -88,6 +88,30 @@ def test_running_out_of_memory_is_a_limit(monkeypatch: pytest.MonkeyPatch) -> No
     assert "límite de memoria" in result.message and "límite duro" in result.message
 
 
+def _lost_memory_error(self: Any) -> Any:
+    raise SystemError("error return without exception set")
+
+
+def test_a_lost_memory_error_at_the_limit_is_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CPython a veces pierde el MemoryError al agotarse la memoria y lanza un SystemError:
+    si el proceso ha llegado a su límite duro, es el límite; si no, un error de verdad."""
+    monkeypatch.setattr(engine_module.EagerSearch, "run", _lost_memory_error)
+    monkeypatch.setattr(engine_module, "reached_hard_limit", lambda: True)
+    result = search(chain(), PRESETS["gbfs-ff"])
+    assert result.status is SearchStatus.LIMIT_REACHED
+    monkeypatch.setattr(engine_module, "reached_hard_limit", lambda: False)
+    with pytest.raises(SystemError):
+        search(chain(), PRESETS["gbfs-ff"])
+
+
+@linux_only
+def test_peak_memory_is_measured() -> None:
+    peak = memory.peak_resident_mb()
+    assert peak is not None and peak > 0
+    resident = memory.resident_memory_mb()
+    assert resident is not None and peak >= resident * 0.99
+
+
 def _allocate(self: Any) -> Any:
     """Sustituye a la búsqueda: reserva 2 GB (posible sin límite en la máquina de los tests)."""
     data = bytearray(2 * 1024**3)

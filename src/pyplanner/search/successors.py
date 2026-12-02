@@ -29,6 +29,9 @@ def create_successor_generator(task: GroundTask, device: str = "auto") -> Succes
     El compilado solo admite precondiciones numéricas lineales (las habituales); si alguna
     acción tiene una no lineal, se usa la referencia.
     """
+    if type(task).applicable is not GroundTask.applicable:
+        # La tarea decide sus pasos (la jerárquica, por su red de tareas).
+        return lambda state: list(task.applicable(state))
     linear_only = all(c.linear is not None for a in task.actions for c in a.numeric_pre)
     if device != "python" and numba_available() and linear_only:
         return CompiledSuccessors(task)

@@ -36,7 +36,8 @@ intercalado.
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from typing import cast
+from functools import cached_property
+from typing import Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding.grounder import ground_with_context, relaxed_instances
@@ -95,12 +96,21 @@ TaskKey = tuple[str, tuple[str, ...]]
 # --- Redes instanciadas ----------------------------------------------------------------------
 
 
+#: La clave con la que se ordenan los elementos de un bloque sin orden (ver
+#: :func:`permutation`): se compara sin construir textos.
+OrderKey = tuple[Any, ...]
+
+
 @dataclass(frozen=True)
 class GroundTaskLeaf:
     """Una tarea de una red instanciada: compuesta o primitiva."""
 
     key: TaskKey
     immediate: bool = False
+
+    @property
+    def order(self) -> OrderKey:
+        return (0, self.key, self.immediate)
 
 
 @dataclass(frozen=True)
@@ -110,15 +120,27 @@ class GroundInlineLeaf:
     actions: tuple[int, ...]
     immediate: bool = False
 
+    @property
+    def order(self) -> OrderKey:
+        return (1, self.actions, self.immediate)
+
 
 @dataclass(frozen=True)
 class GroundSequence:
     children: tuple["GroundNetwork", ...] = ()
 
+    @cached_property
+    def order(self) -> OrderKey:
+        return (2, tuple(child.order for child in self.children))
+
 
 @dataclass(frozen=True)
 class GroundPermutation:
     children: tuple["GroundNetwork", ...] = ()
+
+    @cached_property
+    def order(self) -> OrderKey:
+        return (3, tuple(child.order for child in self.children))
 
 
 GroundNetwork = GroundTaskLeaf | GroundInlineLeaf | GroundSequence | GroundPermutation
@@ -154,7 +176,7 @@ def permutation(children: Iterable[GroundNetwork]) -> GroundNetwork:
         return EMPTY
     if len(flat) == 1:
         return flat[0]
-    return GroundPermutation(tuple(sorted(flat, key=repr)))
+    return GroundPermutation(tuple(sorted(flat, key=lambda child: child.order)))
 
 
 def leaves(network: GroundNetwork) -> Iterator[GroundTaskLeaf | GroundInlineLeaf]:

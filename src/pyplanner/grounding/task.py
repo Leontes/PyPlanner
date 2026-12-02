@@ -423,6 +423,19 @@ class GroundTask:
                 ):
                     yield action
 
+    def action_at(self, index: int) -> GroundAction:
+        """La acción de un paso por su índice: el de la acción en ``actions``. Las tareas
+        jerárquicas numeran algunos pasos por encima (ver
+        :class:`pyplanner.grounding.htn_task.HTNTask`)."""
+        return self.actions[index]
+
+    @property
+    def path_independent(self) -> bool:
+        """``True`` si dos caminos que llegan al mismo estado son intercambiables: lo que
+        viene después solo depende del estado. En las tareas temporales no, porque sus
+        estados se comparan sin la línea temporal (memoización al estilo de POPF)."""
+        return type(self).apply is GroundTask.apply
+
     @property
     def relaxation(self) -> "GroundTask":
         """La tarea sobre la que se calculan las heurísticas (la propia tarea, salvo en las
