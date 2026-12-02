@@ -99,3 +99,31 @@ def instances() -> list[Instance]:
 def collection_dir(collection: str) -> Path:
     """El directorio de una colección del catálogo (``ipc-2000/blocks-strips-untyped``)."""
     return catalog().find(collection).path
+
+
+@dataclass(frozen=True)
+class HTNInstance:
+    """Un problema jerárquico (HDDL) del catálogo."""
+
+    collection: str
+    domain: Path
+    problem: Path
+
+
+@cache
+def htn_instances(dataset: str = "htn-smoke-test") -> list[HTNInstance]:
+    """Los problemas jerárquicos de un dataset del catálogo (por defecto, el más pequeño de
+    cada colección HTN), sin escribir la caché del análisis en el submódulo."""
+    domains = catalog()
+    from pddldomains.analysis import Analyzer
+    from pddldomains.datasets import find_definition, load_definition, select_entries
+
+    selections = load_definition(find_definition(dataset))
+    analyzer = Analyzer(domains, cache_file=None)
+    found = []
+    for selection in selections["select"]:
+        for entry in select_entries(domains, analyzer, selection):
+            problem = entry.task.problem
+            collection = str(problem.parent.relative_to(CATALOG_REPO / "dominios"))
+            found.append(HTNInstance(collection, entry.task.domain, problem))
+    return sorted(found, key=lambda i: (i.collection, i.problem.stem))

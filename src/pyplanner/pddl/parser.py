@@ -145,7 +145,14 @@ _KIND_NAMES = {"domain": "dominio", "problem": "problema"}
 
 
 class _Parser:
-    """Recorre el árbol de s-expresiones de un fichero y construye el documento JSON."""
+    """Recorre el árbol de s-expresiones de un fichero y construye el documento JSON.
+
+    Los patrones de los nombres y las variables son atributos de clase para que el parser de
+    HPDL (:mod:`pyplanner.hpdl.parser`), que admite más letras, pueda cambiarlos.
+    """
+
+    _name_re = _NAME
+    _variable_re = _VARIABLE
 
     def __init__(self, filename: str | None, locations: bool) -> None:
         self.filename = filename
@@ -919,7 +926,7 @@ class _Parser:
         """``True`` si es un objeto o una variable (para distinguir la igualdad de objetos)."""
         return (
             isinstance(expr, Symbol)
-            and bool(_NAME.match(expr.value) or _VARIABLE.match(expr.value))
+            and bool(self._name_re.match(expr.value) or self._variable_re.match(expr.value))
             and expr.value not in _EXPRESSION_SYMBOLS
             and expr.value != _TOTAL_TIME
         )
@@ -988,7 +995,7 @@ class _Parser:
         if isinstance(expr, SList):
             return self._fluent(expr)
         symbol = expr
-        if _NAME.match(symbol.value) or _VARIABLE.match(symbol.value):
+        if self._name_re.match(symbol.value) or self._variable_re.match(symbol.value):
             return symbol.value
         raise PDDLSyntaxError(f"'{symbol.value}' no es un objeto ni una variable", symbol.location)
 
@@ -1121,13 +1128,13 @@ class _Parser:
 
     def _name(self, expr: SExpr, expected: str) -> str:
         symbol = self._symbol(expr, expected)
-        if not _NAME.match(symbol.value):
+        if not self._name_re.match(symbol.value):
             raise PDDLSyntaxError(f"'{symbol.value}' no es un nombre válido", symbol.location)
         return symbol.value
 
     def _variable(self, expr: SExpr) -> str:
         symbol = self._symbol(expr, "una variable (?x)")
-        if not _VARIABLE.match(symbol.value):
+        if not self._variable_re.match(symbol.value):
             raise PDDLSyntaxError(f"'{symbol.value}' no es una variable válida", symbol.location)
         return symbol.value
 

@@ -1,0 +1,106 @@
+"""El lector de HPDL sobre HPDL real: las colecciones jerárquicas del catálogo traducidas.
+
+El catálogo (``vendor/PDDLDomains``) traduce sus colecciones HTN de HDDL a HPDL y tiene su propio
+lector de HPDL. Aquí se traduce el problema más pequeño de cada colección (``htn-smoke-test``),
+se lee con la fase 1 de PyPlanner y se compara la estructura con la que ve el lector del
+catálogo: las mismas tareas, métodos, acciones y predicados, la misma forma de cada red, y en
+cada problema los mismos objetos, el mismo estado inicial y la misma red objetivo.
+"""
+
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pyplanner.hpdl.parser import parse_hpdl
+from tests.catalog import catalog, htn_instances
+
+
+@pytest.fixture(scope="module")
+def translated() -> list[tuple[str, str, str]]:
+    """Los ficheros HPDL traducidos: (colección, nombre del fichero, texto)."""
+    catalog()  # importa pddldomains del submódulo
+    from pddldomains.hpdl import translate_files
+
+    by_collection: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
+    for instance in htn_instances():
+        by_collection[instance.collection].append(
+            (
+                instance.problem.stem,
+                instance.domain.name,
+                instance.domain.read_text(encoding="utf-8"),
+                instance.problem.read_text(encoding="utf-8"),
+            )
+        )
+    files: list[tuple[str, str, str]] = []
+    for collection, problems in sorted(by_collection.items()):
+        translation = translate_files(problems, collection=collection)
+        files.extend((collection, name, text) for name, text in sorted(translation.files.items()))
+    return files
+
+
+def shape(node: dict[str, Any]) -> str:
+    if node["kind"] in ("task", "inline", "achieve"):
+        return "T"
+    kind = {"sequence": "S", "parallel": "P", "permutation": "X"}[node["kind"]]
+    return kind + "(" + "".join(shape(child) for child in node["children"]) + ")"
+
+
+def reference_shape(node: Any) -> str:
+    if node.kind in ("task", "inline", "achieve"):
+        return "T"
+    kind = {"sequence": "S", "parallel": "P", "permutation": "X"}[node.kind]
+    return kind + "(" + "".join(reference_shape(child) for child in node.children) + ")"
+
+
+def test_every_collection_is_translated(translated: list[tuple[str, str, str]]) -> None:
+    collections = {collection for collection, _, _ in translated}
+    assert len(collections) == len({i.collection for i in htn_instances()}) == 40
+    assert sum(1 for _, name, _ in translated if name.startswith("domain")) >= 40
+
+
+def test_same_structure_as_the_catalog_reader(translated: list[tuple[str, str, str]]) -> None:
+    from pddldomains.hpdl import read_hpdl_domain, read_hpdl_problem
+
+    for collection, name, text in translated:
+        where = f"{collection}/{name}"
+        document = parse_hpdl(text, where, locations=False)
+        if document["kind"] == "domain":
+            reference = read_hpdl_domain(text)
+            mine = [shape(m["network"]) for t in document["tasks"] for m in t["methods"]]
+            theirs = [reference_shape(m.network) for t in reference.tasks for m in t.methods]
+            assert mine == theirs, where
+            actions = len(document["actions"]) + len(document["durative_actions"])
+            assert actions == len(reference.actions), where
+            assert len(document["predicates"]) == len(reference.predicates), where
+        else:
+            reference_problem = read_hpdl_problem(text)
+            assert len(document["objects"]) == len(reference_problem.objects), where
+            assert len(document["init"]) == len(reference_problem.init), where
+            assert reference_problem.tasks_goal is not None
+            assert shape(document["tasks_goal"]) == reference_shape(reference_problem.tasks_goal), (
+                where
+            )
+
+
+def test_names_keep_the_hddl_spelling(translated: list[tuple[str, str, str]]) -> None:
+    # Los dominios de las IPC tienen nombres con mayúsculas (ultralight-cockpit, entre otros):
+    # su grafía tiene que llegar al documento para escribir los planes como en el HDDL.
+    spelled = [
+        parse_hpdl(text, locations=False).get("spelling", {})
+        for _, name, text in translated
+        if name.startswith("domain")
+    ]
+    assert any(spelling for spelling in spelled)
+    for spelling in spelled:
+        assert all(key == value.lower() for key, value in spelling.items())
+
+
+def test_files_are_utf8(translated: list[tuple[str, str, str]], tmp_path: Path) -> None:
+    from pyplanner.hpdl.parser import parse_hpdl_file
+
+    collection, name, text = translated[0]
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    assert parse_hpdl_file(path)["kind"] in ("domain", "problem"), collection
