@@ -80,8 +80,10 @@ def test_each_language_needs_its_goal() -> None:
         validate_document(pddl)
 
 
-def test_loader_does_not_take_hpdl_yet() -> None:
-    with pytest.raises(UnsupportedFeatureError, match="HPDL"):
+def test_loader_rejects_what_is_not_supported_yet() -> None:
+    # El ejemplo usa :customization (el tiempo de HPDL, v1.4): cumple el esquema, pero la
+    # fase 2 todavía no lo carga.
+    with pytest.raises(UnsupportedFeatureError, match=":customization"):
         load_domain(parse_hpdl(DOMAIN))
 
 

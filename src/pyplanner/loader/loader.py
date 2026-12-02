@@ -44,6 +44,11 @@ from pyplanner.errors import (
     UndeclaredRequirementError,
     UnsupportedFeatureError,
 )
+from pyplanner.hpdl.requirements import (
+    HPDL_REQUIREMENTS,
+    expand_hpdl,
+    first_undeclared_hpdl,
+)
 from pyplanner.loader.ast import (
     ALL,
     END,
@@ -53,12 +58,15 @@ from pyplanner.loader.ast import (
     And,
     Arithmetic,
     Atom,
+    Bind,
     Comparison,
+    CompoundTask,
     Constant,
     Constraint,
     ConstraintAnd,
     ConstraintForall,
     ContinuousEffect,
+    Cut,
     DerivedRule,
     Domain,
     DurationConstraint,
@@ -82,6 +90,7 @@ from pyplanner.loader.ast import (
     Function,
     Imply,
     IsViolated,
+    Maintain,
     Metric,
     Not,
     Number,
@@ -91,18 +100,32 @@ from pyplanner.loader.ast import (
     Parameter,
     Predicate,
     Preference,
+    Print,
     Problem,
     Process,
+    Release,
+    SortBy,
+    SortKey,
     Term,
     TimedCondition,
     TimedEffect,
     TimedLiteral,
     TotalTime,
     TrajectoryConstraint,
+    TypeTest,
     Variable,
+    VariableValue,
     When,
     derived_uses,
     preference_names,
+)
+from pyplanner.loader.htn import (
+    NUMBER,
+    NetworkBuilder,
+    Signatures,
+    action_variables,
+    check_supported,
+    goal_variables,
 )
 from pyplanner.loader.object_fluents import (
     COMPILED_REQUIREMENTS,
@@ -110,6 +133,7 @@ from pyplanner.loader.object_fluents import (
     compile_problem,
     object_functions,
 )
+from pyplanner.names import fold
 from pyplanner.requirements import (
     KNOWN_REQUIREMENTS,
     NUMERIC_EFFECTS,
@@ -123,15 +147,6 @@ from pyplanner.schema import validate_document
 JSON = Mapping[str, Any]
 
 
-def _reject_hpdl(document: JSON) -> None:
-    """La fase 2 de HPDL (tareas, métodos y redes) todavía no está: un documento HPDL se
-    rechaza con un error claro en lugar de cargarse a medias."""
-    if document.get("language") == "hpdl":
-        raise UnsupportedFeatureError(
-            "los documentos HPDL todavía no se pueden cargar: la fase 2 de HPDL está en preparación"
-        )
-
-
 def load_domain(document: JSON) -> Domain:
     """Convierte un documento JSON de dominio en un :class:`~pyplanner.loader.ast.Domain`.
 
@@ -142,12 +157,17 @@ def load_domain(document: JSON) -> Domain:
         SemanticError: si el dominio no es coherente.
     """
     validate_document(document)
-    _reject_hpdl(document)
     ctx = _Context(document)
     if document["kind"] != "domain":
         ctx.fail("se esperaba un documento de dominio", document, "kind")
-    requirements = ctx.requirements(document)
-    ctx.check_declared(document, document.get("requirements", []))
+    hpdl = document.get("language") == "hpdl"
+    if hpdl:
+        check_supported(ctx, document)
+        requirements = ctx.hpdl_requirements(document)
+        ctx.check_declared_hpdl(document, requirements)
+    else:
+        requirements = ctx.requirements(document)
+        ctx.check_declared(document, document.get("requirements", []))
     _Names(ctx).domain(document)
     # Las funciones de objetos se compilan a predicados antes de construir el AST.
     fluents = object_functions(document)
@@ -161,16 +181,16 @@ def load_domain(document: JSON) -> Domain:
     predicates: dict[str, Predicate] = {}
     for i, node in enumerate(document.get("predicates", [])):
         path = f"predicates[{i}]"
-        name = node["name"].lower()
+        name = fold(node["name"])
         predicates[name] = Predicate(name, ctx.parameters(node.get("parameters", []), path))
     functions: dict[str, Function] = {}
     for i, node in enumerate(document.get("functions", [])):
         path = f"functions[{i}]"
-        name = node["name"].lower()
+        name = fold(node["name"])
         functions[name] = Function(name, ctx.parameters(node.get("parameters", []), path))
 
     # Dominio provisional (sin acciones) para consultar la jerarquía de tipos al comprobar.
-    ctx.domain = Domain(document["name"].lower(), requirements, types, constants, (), ())
+    ctx.domain = Domain(fold(document["name"]), requirements, types, constants, (), ())
     scope = _Scope(predicates, {c.name: c.types for c in constants}, functions=functions)
     derived = tuple(
         ctx.derived_rule(node, f"derived[{i}]", scope)
@@ -179,22 +199,30 @@ def load_domain(document: JSON) -> Domain:
     ctx.derived = frozenset(rule.predicate for rule in derived)
     ctx.check_stratified(derived, document.get("derived", []))
     actions: dict[str, Action] = {}
+    signatures = Signatures(predicates, functions)
     for i, node in enumerate(document.get("actions", [])):
         path = f"actions[{i}]"
-        name = node["name"].lower()
+        name = fold(node["name"])
         parameters = ctx.parameters(node.get("parameters", []), path)
         action_scope = scope.bind(parameters)
+        free: tuple[Parameter, ...] = ()
+        if hpdl:
+            # HPDL: la precondición puede ligar variables que no son parámetros.
+            free, numeric = action_variables(ctx, signatures, parameters, node, path, ctx.domain)
+            action_scope = action_scope.bind((*free, *(Parameter(n, (NUMBER,)) for n in numeric)))
         precondition: Formula = And()
         effect: Effect = And()
         if "precondition" in node:
             precondition = ctx.formula(node["precondition"], f"{path}.precondition", action_scope)
+        if free:
+            precondition = Exists(free, precondition)
         if "effect" in node:
             effect = ctx.effect(node["effect"], f"{path}.effect", action_scope)
         actions[name] = Action(name, parameters, precondition, effect)
     durative_actions: dict[str, DurativeAction] = {}
     for i, node in enumerate(document.get("durative_actions", [])):
         path = f"durative_actions[{i}]"
-        name = node["name"].lower()
+        name = fold(node["name"])
         durative_actions[name] = ctx.durative_action(node, path, scope)
     constraints = None
     if "constraints" in document:
@@ -206,9 +234,17 @@ def load_domain(document: JSON) -> Domain:
     events = tuple(
         ctx.event(node, f"events[{i}]", scope) for i, node in enumerate(document.get("events", []))
     )
+    tasks: tuple[CompoundTask, ...] = ()
+    if hpdl:
+        headers = {
+            fold(node["name"]): ctx.parameters(node.get("parameters", []), f"tasks[{i}]")
+            for i, node in enumerate(document.get("tasks", []))
+        }
+        signatures = Signatures(predicates, functions, actions, headers)
+        tasks = NetworkBuilder(ctx, signatures, ctx.domain).tasks(document.get("tasks", []), scope)
 
     return Domain(
-        name=document["name"].lower(),
+        name=fold(document["name"]),
         requirements=requirements,
         types=types,
         constants=constants,
@@ -221,6 +257,9 @@ def load_domain(document: JSON) -> Domain:
         object_fluents=fluents,
         processes=processes,
         events=events,
+        tasks=tasks,
+        language="hpdl" if hpdl else "pddl",
+        spelling=_spelling(document),
     )
 
 
@@ -237,19 +276,30 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         SemanticError: si el problema no es coherente con el dominio.
     """
     validate_document(document)
-    _reject_hpdl(document)
     ctx = _Context(document)
     if document["kind"] != "problem":
         ctx.fail("se esperaba un documento de problema", document, "kind")
-    domain_name = document["domain"].lower()
+    hpdl = document.get("language") == "hpdl"
+    if hpdl != (domain.language == "hpdl"):
+        ctx.fail(
+            f"el problema es {'HPDL' if hpdl else 'PDDL'} y el dominio no",
+            document,
+            "language",
+        )
+    domain_name = fold(document["domain"])
     if domain_name != domain.name:
         ctx.fail(
             f"el problema es del dominio '{domain_name}', pero se ha cargado '{domain.name}'",
             document,
             "domain",
         )
-    requirements = ctx.requirements(document) | domain.requirements
-    ctx.check_declared(document, requirements, frozenset(f.name for f in domain.object_fluents))
+    if hpdl:
+        check_supported(ctx, document)
+        requirements = ctx.hpdl_requirements(document) | domain.requirements
+        ctx.check_declared_hpdl(document, requirements)
+    else:
+        requirements = ctx.requirements(document) | domain.requirements
+        ctx.check_declared(document, requirements, frozenset(f.name for f in domain.object_fluents))
     _Names(ctx).problem(document, domain)
     if domain.object_fluents:
         document = compile_problem(document, domain.object_fluents)
@@ -295,7 +345,22 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
     for atom, node, path in negated:
         if atom in init:
             ctx.fail(f"el estado inicial declara {atom} cierto y falso a la vez", node, path)
-    goal = ctx.formula(document["goal"], "goal", scope)
+    goal: Formula = And()
+    if "goal" in document:  # en HPDL, el objetivo de estado es opcional
+        goal = ctx.formula(document["goal"], "goal", scope)
+    tasks_goal = None
+    variables: tuple[Parameter, ...] = ()
+    if hpdl:
+        signatures = Signatures(
+            predicates,
+            functions,
+            {a.name: a for a in domain.actions},
+            {t.name: t.parameters for t in domain.tasks},
+        )
+        variables = goal_variables(ctx, signatures, document["tasks_goal"], domain)
+        tasks_goal = NetworkBuilder(ctx, signatures, domain).network(
+            document["tasks_goal"], "tasks_goal", scope.bind(variables)
+        )
     constraints = None
     if "constraints" in document:
         constraints = ctx.constraint(document["constraints"], "constraints", scope)
@@ -311,7 +376,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         metric = Metric(node["direction"], expression)
 
     return Problem(
-        name=document["name"].lower(),
+        name=fold(document["name"]),
         domain_name=domain_name,
         requirements=requirements,
         objects=objects,
@@ -321,6 +386,17 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         metric=metric,
         timed_literals=tuple(sorted(timed.values(), key=lambda lit: (lit.time, str(lit.atom)))),
         constraints=constraints,
+        tasks_goal=tasks_goal,
+        goal_variables=variables,
+        language="hpdl" if hpdl else "pddl",
+        spelling=_spelling(document),
+    )
+
+
+def _spelling(document: JSON) -> tuple[tuple[str, str], ...]:
+    """La grafía declarada de los nombres (HPDL), por nombre."""
+    return tuple(
+        sorted((fold(name), shown) for name, shown in document.get("spelling", {}).items())
     )
 
 
@@ -340,7 +416,7 @@ class _Names:
         self.seen: dict[str, tuple[str, str]] = {OBJECT: ("tipo predefinido", "")}
 
     def add(self, name: str, kind: str, node: JSON, path: str, *, shared: bool = False) -> None:
-        name = name.lower()
+        name = fold(name)
         previous = self.seen.get(name)
         if previous is not None:
             if shared and previous[0] == kind:
@@ -366,12 +442,12 @@ class _Names:
 
     def domain(self, document: JSON) -> None:
         self.add(document["name"], "nombre del dominio", document, "name")
-        declared = {node["name"].lower() for node in document.get("types", [])}
+        declared = {fold(node["name"]) for node in document.get("types", [])}
         for i, node in enumerate(document.get("types", [])):
-            if node["name"].lower() != OBJECT:
+            if fold(node["name"]) != OBJECT:
                 self.add(node["name"], "tipo", node, f"types[{i}]")
         for i, node in enumerate(document.get("types", [])):
-            parent = node.get("parent", OBJECT).lower()
+            parent = fold(node.get("parent", OBJECT))
             if parent not in declared and parent not in self.seen:
                 self.add(parent, "tipo", node, f"types[{i}].parent")  # implícito
         for key, kind in (
@@ -382,6 +458,7 @@ class _Names:
             ("durative_actions", "acción durativa"),
             ("processes", "proceso"),
             ("events", "evento"),
+            ("tasks", "tarea compuesta"),
         ):
             for i, node in enumerate(document.get(key, [])):
                 self.add(node["name"], kind, node, f"{key}[{i}]")
@@ -406,6 +483,7 @@ class _Names:
             ("acción durativa", [a.name for a in domain.durative_actions]),
             ("proceso", [p.name for p in domain.processes]),
             ("evento", [e.name for e in domain.events]),
+            ("tarea compuesta", [t.name for t in domain.tasks]),
             ("preferencia", sorted(domain.preference_names)),
         ):
             for name in names:
@@ -482,7 +560,7 @@ class _Context:
     # --- Requisitos -----------------------------------------------------------------
 
     def requirements(self, document: JSON) -> frozenset[str]:
-        declared = [r.lower() for r in document.get("requirements", [])]
+        declared = [fold(r) for r in document.get("requirements", [])]
         for i, requirement in enumerate(declared):
             if requirement not in KNOWN_REQUIREMENTS:
                 self.fail(unknown_requirement_message(requirement), document, f"requirements[{i}]")
@@ -495,6 +573,28 @@ class _Context:
                 UnsupportedFeatureError,
             )
         return expand_requirements(declared)
+
+    def hpdl_requirements(self, document: JSON) -> frozenset[str]:
+        """Los requisitos de un documento HPDL (con los nombres de HPDL), ya expandidos."""
+        declared = [fold(r) for r in document.get("requirements", [])]
+        for i, requirement in enumerate(declared):
+            if requirement not in HPDL_REQUIREMENTS:
+                self.fail(
+                    f"requisito de HPDL desconocido '{requirement}'",
+                    document,
+                    f"requirements[{i}]",
+                )
+        return expand_hpdl(declared)
+
+    def check_declared_hpdl(self, document: JSON, declared: Iterable[str]) -> None:
+        use = first_undeclared_hpdl(document, declared)
+        if use is not None:
+            self.fail(
+                f"{use.construct} necesita declarar el requisito {use.requirement}",
+                {"loc": use.loc} if use.loc is not None else None,
+                use.path,
+                UndeclaredRequirementError,
+            )
 
     def check_declared(
         self, document: JSON, declared: Iterable[str], objects: frozenset[str] | None = None
@@ -514,16 +614,16 @@ class _Context:
         """Jerarquía de tipos. Un supertipo no declarado se declara implícitamente."""
         parents: dict[str, str] = {}
         for node in nodes:
-            name = node["name"].lower()
+            name = fold(node["name"])
             if name == OBJECT:
                 continue
-            parents[name] = node.get("parent", OBJECT).lower()
+            parents[name] = fold(node.get("parent", OBJECT))
         for parent in list(parents.values()):
             if parent != OBJECT and parent not in parents:
                 parents[parent] = OBJECT
         for i, node in enumerate(nodes):
-            seen = {node["name"].lower()}
-            current = parents.get(node["name"].lower(), OBJECT)
+            seen = {fold(node["name"])}
+            current = parents.get(fold(node["name"]), OBJECT)
             while current != OBJECT:
                 if current in seen:
                     self.fail(
@@ -536,7 +636,7 @@ class _Context:
     def type_spec(self, node: JSON, path: str) -> tuple[str, ...]:
         spec = node.get("type", OBJECT)
         names = [spec] if isinstance(spec, str) else list(spec)
-        types = tuple(dict.fromkeys(t.lower() for t in names))
+        types = tuple(dict.fromkeys(fold(t) for t in names))
         for type_name in types:
             if type_name not in self.known_types:
                 self.fail(f"tipo '{type_name}' no declarado", node, path)
@@ -545,14 +645,14 @@ class _Context:
     def objects(self, nodes: list[JSON], path: str, what: str) -> tuple[ObjectDecl, ...]:
         seen: dict[str, ObjectDecl] = {}
         for i, node in enumerate(nodes):
-            name = node["name"].lower()
+            name = fold(node["name"])
             seen[name] = ObjectDecl(name, self.type_spec(node, f"{path}[{i}]"))
         return tuple(seen.values())
 
     def parameters(self, nodes: list[JSON], path: str) -> tuple[Parameter, ...]:
         seen: dict[str, Parameter] = {}
         for i, parameter in enumerate(nodes):
-            name = parameter["name"].lower()
+            name = fold(parameter["name"])
             if name in seen:
                 self.fail(f"parámetro '{name}' repetido", parameter, f"{path}.parameters[{i}]")
             seen[name] = Parameter(name, self.type_spec(parameter, f"{path}.parameters[{i}]"))
@@ -560,8 +660,19 @@ class _Context:
 
     # --- Fórmulas y efectos ---------------------------------------------------------
 
+    def condition(self, node: JSON | None, path: str, scope: _Scope) -> Formula:
+        """Una condición opcional: cierta si no la hay."""
+        return And() if node is None else self.formula(node, path, scope)
+
+    def inline_effect(self, node: JSON | None, path: str, scope: _Scope) -> Effect:
+        """El efecto opcional de una inline: ninguno si no lo hay."""
+        return And() if node is None else self.effect(node, path, scope)
+
     def formula(self, node: JSON, path: str, scope: _Scope) -> Formula:
         op = node["op"]
+        hpdl = self.hpdl_formula(node, path, scope)
+        if hpdl is not None:
+            return hpdl
         if op == "preference":  # el esquema solo la admite en la capa exterior
             return Preference(
                 _preference_name(node), self.formula(node["arg"], f"{path}.arg", scope)
@@ -584,7 +695,7 @@ class _Context:
             body = self.formula(node["arg"], f"{path}.arg", inner)
             return Exists(parameters, body) if op == "exists" else Forall(parameters, body)
         if op == "=":
-            left, right = (self.term(t.lower(), node, path, scope) for t in node["args"])
+            left, right = (self.term(fold(t), node, path, scope) for t in node["args"])
             return Equals(left, right)
         if op == "compare":
             return Comparison(
@@ -592,7 +703,70 @@ class _Context:
                 self.expression(node["left"], f"{path}.left", scope),
                 self.expression(node["right"], f"{path}.right", scope),
             )
-        return self.atom(node, path, scope)
+        atom = self.atom(node, path, scope)
+        tests = tuple(
+            TypeTest(Variable(fold(arg["variable"])), self.type_names(arg["type"], node, path))
+            for arg in node["args"]
+            if isinstance(arg, Mapping)
+        )
+        return And((atom, *tests)) if tests else atom
+
+    def hpdl_formula(self, node: JSON, path: str, scope: _Scope) -> Formula | None:
+        """Las fórmulas propias de HPDL; ``None`` si no lo es."""
+        op = node["op"]
+        if op == "cut":
+            return Cut(self.formula(node["arg"], f"{path}.arg", scope))
+        if op == "sortby":
+            keys = tuple(
+                SortKey(self.variable(key["variable"], node, path, scope), key["order"] == "desc")
+                for key in node["keys"]
+            )
+            return SortBy(keys, self.formula(node["arg"], f"{path}.arg", scope))
+        if op == "bind":
+            variable = self.variable(node["variable"], node, path, scope)
+            value = node["value"]
+            bound: Expression | Term = (
+                self.term(fold(value), node, f"{path}.value", scope)
+                if isinstance(value, str)
+                else self.expression(value, f"{path}.value", scope)
+            )
+            return Bind(variable, bound)
+        if op == "print":
+            shown = []
+            for i, arg in enumerate(node["args"]):
+                if isinstance(arg, str):
+                    shown.append(str(self.term(fold(arg), node, path, scope)))
+                elif "text" in arg:
+                    shown.append(arg["text"])
+                else:
+                    shown.append(str(self.formula(arg, f"{path}.args[{i}]", scope)))
+            return Print(tuple(shown))
+        if op == "!=":
+            left, right = (self.term(fold(t), node, path, scope) for t in node["args"])
+            return Not(Equals(left, right))
+        if op == "compare" and node["comparator"] == "!=":
+            return Not(
+                Comparison(
+                    "=",
+                    self.expression(node["left"], f"{path}.left", scope),
+                    self.expression(node["right"], f"{path}.right", scope),
+                )
+            )
+        return None
+
+    def variable(self, name: str, node: JSON, path: str, scope: _Scope) -> Variable:
+        term = self.term(fold(name), node, path, scope)
+        if not isinstance(term, Variable):
+            self.fail(f"se esperaba una variable, no '{term}'", node, path)
+        return term
+
+    def type_names(self, spec: str | list[str], node: JSON, path: str) -> tuple[str, ...]:
+        names = [spec] if isinstance(spec, str) else spec
+        types = tuple(dict.fromkeys(fold(name) for name in names))
+        for type_name in types:
+            if type_name not in self.known_types:
+                self.fail(f"tipo '{type_name}' no declarado", node, path)
+        return types
 
     def effect(self, node: JSON, path: str, scope: _Scope) -> Effect:
         op = node["op"]
@@ -611,6 +785,9 @@ class _Context:
         if op == "when":
             condition = self.formula(node["condition"], f"{path}.condition", scope)
             return When(condition, self.effect(node["arg"], f"{path}.arg", scope))
+        if op in ("maintain", "release"):
+            atom = self.basic_atom(node["arg"], f"{path}.arg", scope, "un efecto")
+            return Maintain(atom) if op == "maintain" else Release(atom)
         if op in NUMERIC_EFFECTS:
             value = node["value"]
             if isinstance(value, str) or value["op"] == "undefined":
@@ -642,7 +819,7 @@ class _Context:
                 self.fail("'total-time' solo puede aparecer en la métrica", node, path)
             return TotalTime()
         if op == "is-violated":
-            name = node["name"].lower()
+            name = fold(node["name"])
             if not metric:
                 self.fail("'is-violated' solo puede aparecer en la métrica", node, path)
             if name not in self.preferences:
@@ -663,6 +840,15 @@ class _Context:
                     path,
                 )
             return DurationVar()
+        if op == "variable":
+            name = fold(node["name"])
+            if scope.variables.get(name) != (NUMBER,):
+                self.fail(
+                    f"'{name}' no es una variable numérica (ligada con bind a un número)",
+                    node,
+                    path,
+                )
+            return VariableValue(Variable(name))
         if op == "#t":
             self.fail(
                 "'#t' solo puede aparecer en un efecto continuo: "
@@ -677,7 +863,7 @@ class _Context:
         return Arithmetic(op, args)
 
     def fluent(self, node: JSON, path: str, scope: _Scope) -> FluentTerm:
-        name = node["function"].lower()
+        name = fold(node["function"])
         function = scope.functions.get(name)
         if function is None:
             self.fail(f"función '{name}' no declarada", node, path)
@@ -688,7 +874,7 @@ class _Context:
                 node,
                 path,
             )
-        terms = tuple(self.term(arg.lower(), node, path, scope) for arg in args)
+        terms = tuple(self.term(fold(arg), node, path, scope) for arg in args)
         self.check_argument_types(name, terms, function.parameters, scope, node, path)
         return FluentTerm(name, terms)
 
@@ -698,7 +884,7 @@ class _Context:
         """Una regla ``:derived``: la cabeza es un predicado declarado, con la misma aridad
         y parámetros de tipos compatibles con los suyos."""
         assert self.domain is not None
-        name = node["predicate"].lower()
+        name = fold(node["predicate"])
         predicate = scope.predicates.get(name)
         if predicate is None:
             self.fail(
@@ -751,6 +937,12 @@ class _Context:
 
     def basic_atom(self, node: JSON, path: str, scope: _Scope, where: str) -> Atom:
         """Un átomo de un predicado no derivado (en un efecto o en el estado inicial)."""
+        if any(isinstance(arg, Mapping) and "variable" in arg for arg in node["args"]):
+            self.fail(
+                f"una variable con tipo (?x - T) solo puede ir en una condición, no en {where}",
+                node,
+                path,
+            )
         atom = self.atom(node, path, scope)
         if atom.predicate in self.derived:
             self.fail(
@@ -790,7 +982,7 @@ class _Context:
             precondition = self.formula(node["precondition"], f"{path}.precondition", inner)
         if "effect" in node:
             effect = self.process_effect(node["effect"], f"{path}.effect", inner)
-        return Process(node["name"].lower(), parameters, precondition, effect)
+        return Process(fold(node["name"]), parameters, precondition, effect)
 
     def process_effect(self, node: JSON, path: str, scope: _Scope) -> DurativeEffect:
         """Efectos continuos (``(increase|decrease f (* #t e))``), y ``and`` y ``forall`` de
@@ -819,7 +1011,7 @@ class _Context:
             precondition = self.formula(node["precondition"], f"{path}.precondition", inner)
         if "effect" in node:
             effect = self.effect(node["effect"], f"{path}.effect", inner)
-        return Event(node["name"].lower(), parameters, precondition, effect)
+        return Event(fold(node["name"]), parameters, precondition, effect)
 
     # --- Acciones durativas ---------------------------------------------------------
 
@@ -836,7 +1028,7 @@ class _Context:
             condition = self.timed_condition(node["condition"], f"{path}.condition", inner)
         if "effect" in node:
             effect = self.timed_effect(node["effect"], f"{path}.effect", inner)
-        return DurativeAction(node["name"].lower(), parameters, duration, condition, effect)
+        return DurativeAction(fold(node["name"]), parameters, duration, condition, effect)
 
     def duration_constraint(self, node: JSON, path: str, scope: _Scope) -> DurationConstraint:
         value = self.expression(node["value"], f"{path}.value", scope)
@@ -962,7 +1154,7 @@ class _Context:
         return parameters, scope.bind(parameters)
 
     def atom(self, node: JSON, path: str, scope: _Scope) -> Atom:
-        name = node["predicate"].lower()
+        name = fold(node["predicate"])
         predicate = scope.predicates.get(name)
         if predicate is None:
             self.fail(f"predicado '{name}' no declarado", node, path)
@@ -971,7 +1163,10 @@ class _Context:
             self.fail(
                 f"'{name}' espera {predicate.arity} argumentos y recibe {len(args)}", node, path
             )
-        terms = tuple(self.term(arg.lower(), node, path, scope) for arg in args)
+        terms = tuple(
+            self.term(fold(arg["variable"] if isinstance(arg, Mapping) else arg), node, path, scope)
+            for arg in args
+        )
         self.check_argument_types(name, terms, predicate.parameters, scope, node, path)
         return Atom(name, terms)
 
@@ -1066,4 +1261,4 @@ def _preference_name(node: JSON) -> str | None:
     """Nombre de una preferencia, en minúsculas como el resto de nombres (``None`` si no
     tiene)."""
     name = node.get("name")
-    return None if name is None else str(name).lower()
+    return None if name is None else fold(str(name))

@@ -22,6 +22,9 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from pyplanner.errors import PDDLSyntaxError, SourceLocation
+from pyplanner.names import fold
+
+__all__ = ["Token", "TokenKind", "fold", "tokenize"]
 
 
 class TokenKind(Enum):
@@ -50,8 +53,6 @@ class Token:
     location: SourceLocation
 
 
-#: Solo las letras ASCII pasan a minúsculas.
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _DELIMITERS = frozenset('()[]{};"')
 _SINGLE = {
     "(": TokenKind.LPAREN,
@@ -59,11 +60,6 @@ _SINGLE = {
     "[": TokenKind.LBRACKET,
     "]": TokenKind.RBRACKET,
 }
-
-
-def fold(text: str) -> str:
-    """El texto con las letras ASCII en minúsculas (las demás no cambian)."""
-    return text.translate(_ASCII_LOWER)
 
 
 def tokenize(text: str, filename: str | None = None) -> Iterator[Token]:

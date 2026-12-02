@@ -237,8 +237,19 @@ class IsViolated:
         return f"(is-violated {self.name})"
 
 
-#: Expresión numérica.
-Expression = Number | FluentTerm | Arithmetic | TotalTime | DurationVar | IsViolated
+@dataclass(frozen=True)
+class VariableValue:
+    """HPDL: una variable numérica en una expresión (la que liga ``(bind ?v <expresión>)``)."""
+
+    variable: Variable
+
+    def __str__(self) -> str:
+        return str(self.variable)
+
+
+#: Expresión numérica. ``Arithmetic`` admite además, en HPDL, ``abs`` y ``sqrt`` (un
+#: argumento) y ``pow`` (dos).
+Expression = Number | FluentTerm | Arithmetic | TotalTime | DurationVar | IsViolated | VariableValue
 
 
 @dataclass(frozen=True)
@@ -273,9 +284,98 @@ class Preference:
         return f"(preference{name} {self.arg})"
 
 
+# --- Fórmulas de HPDL --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Cut:
+    """HPDL ``(! φ)``: el corte de Prolog. Se queda con la primera ligadura que cumple φ y,
+    al volver atrás, no prueba las demás. Lógicamente es φ: solo poda la búsqueda."""
+
+    arg: "Formula"
+
+    def __str__(self) -> str:
+        return f"(! {self.arg})"
+
+
+@dataclass(frozen=True)
+class SortKey:
+    """Una clave de ``:sortby``: la variable y si el orden es descendente."""
+
+    variable: Variable
+    descending: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.variable} {':desc' if self.descending else ':asc'}"
+
+
+@dataclass(frozen=True)
+class SortBy:
+    """HPDL ``(:sortby ?v :asc ... φ)``: prueba las ligaduras de φ en ese orden. Lógicamente
+    es φ: solo ordena la búsqueda."""
+
+    keys: tuple[SortKey, ...]
+    arg: "Formula"
+
+    def __str__(self) -> str:
+        return f"(:sortby {' '.join(map(str, self.keys))} {self.arg})"
+
+
+@dataclass(frozen=True)
+class Bind:
+    """HPDL ``(bind ?v <valor>)``: ``?v`` vale ``<valor>`` en el estado actual. Si ``?v`` ya
+    tenía valor, comprueba que coincidan."""
+
+    variable: Variable
+    value: "Expression | Term"
+
+    def __str__(self) -> str:
+        return f"(bind {self.variable} {self.value})"
+
+
+@dataclass(frozen=True)
+class Print:
+    """HPDL ``(:print ...)``: siempre cierto; escribe sus argumentos al evaluarse."""
+
+    args: tuple[str, ...] = ()
+
+    def __str__(self) -> str:
+        return f"(:print {' '.join(self.args)})"
+
+
+@dataclass(frozen=True)
+class TypeTest:
+    """HPDL: ``term`` es de alguno de los tipos ``types``. Sale de una variable con tipo dentro
+    de un literal (``(en ?y - pieza)``), que restringe su ligadura a ese tipo."""
+
+    term: Term
+    types: tuple[str, ...]
+
+    def __str__(self) -> str:
+        types = self.types[0] if len(self.types) == 1 else f"(either {' '.join(self.types)})"
+        return f"({self.term} - {types})"
+
+
 #: Fórmula lógica (precondiciones, objetivos y condiciones de efectos condicionales). Las
-#: preferencias solo aparecen en la conjunción exterior de objetivos y precondiciones.
-Formula = Atom | Equals | Not | And | Or | Imply | Exists | Forall | Comparison | Preference
+#: preferencias solo aparecen en la conjunción exterior de objetivos y precondiciones. Las
+#: cinco últimas son de HPDL.
+Formula = (
+    Atom
+    | Equals
+    | Not
+    | And
+    | Or
+    | Imply
+    | Exists
+    | Forall
+    | Comparison
+    | Preference
+    | Cut
+    | SortBy
+    | Bind
+    | Print
+    | TypeTest
+)
 
 
 # --- Efectos ------------------------------------------------------------------------
@@ -318,9 +418,30 @@ class NumericEffect:
         return f"({self.op} {self.fluent} {self.value})"
 
 
+@dataclass(frozen=True)
+class Maintain:
+    """HPDL ``(:maintain <átomo>)``: hace cierto el átomo y lo protege. Una acción que lo
+    borre mientras está protegido no se puede aplicar."""
+
+    atom: Atom
+
+    def __str__(self) -> str:
+        return f"(:maintain {self.atom})"
+
+
+@dataclass(frozen=True)
+class Release:
+    """HPDL ``(not (:maintain <átomo>))``: quita la protección del átomo."""
+
+    atom: Atom
+
+    def __str__(self) -> str:
+        return f"(not (:maintain {self.atom}))"
+
+
 #: Efecto de una acción: añadidos (``Atom``), borrados (``Not(Atom)``), conjunciones, efectos
-#: universales y condicionales, y efectos numéricos.
-Effect = Atom | Not | And | ForallEffect | When | NumericEffect
+#: universales y condicionales, y efectos numéricos. ``Maintain`` y ``Release`` son de HPDL.
+Effect = Atom | Not | And | ForallEffect | When | NumericEffect | Maintain | Release
 
 
 # --- Acciones durativas ----------------------------------------------------------------
@@ -636,6 +757,112 @@ class Event:
     effect: Effect
 
 
+# --- Tareas jerárquicas (HPDL) -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TaskCall:
+    """Una tarea en una red: compuesta (con métodos) o primitiva (una acción).
+
+    ``immediate`` (HPDL ``! t``): empieza justo al acabar el elemento anterior de la red, sin
+    que se intercale nada entre los dos.
+    """
+
+    name: str
+    args: tuple[Term, ...] = ()
+    primitive: bool = False
+    immediate: bool = False
+
+    def __str__(self) -> str:
+        mark = "! " if self.immediate else ""
+        return f"{mark}({' '.join([self.name, *map(str, self.args)])})"
+
+
+@dataclass(frozen=True)
+class Inline:
+    """HPDL ``(:inline φ ε)``: una acción sin nombre que no sale en el plan ni consume tiempo.
+    Si φ no se cumple, falla. ``cut`` (``:!inline``): según el manual, nunca falla; si φ no se
+    cumple, no hace nada."""
+
+    condition: Formula
+    effect: Effect
+    cut: bool = False
+    immediate: bool = False
+
+    def __str__(self) -> str:
+        head = ":!inline" if self.cut else ":inline"
+        return f"({head} {self.condition} {self.effect})"
+
+
+@dataclass(frozen=True)
+class Sequence:
+    """HPDL ``( t1 t2 ... )``: las tareas, con sus descendientes, en ese orden."""
+
+    children: tuple["Network", ...] = ()
+
+    def __str__(self) -> str:
+        return f"({' '.join(map(str, self.children))})"
+
+
+@dataclass(frozen=True)
+class Parallel:
+    """HPDL ``[ t1 t2 ... ]``: sin orden entre las tareas. SIADEX las expande en el orden
+    escrito y no vuelve atrás sobre él."""
+
+    children: tuple["Network", ...] = ()
+
+    def __str__(self) -> str:
+        return f"[{' '.join(map(str, self.children))}]"
+
+
+@dataclass(frozen=True)
+class Permutation:
+    """HPDL ``< t1 t2 ... >``: sin orden entre las tareas; se prueban todos los órdenes, y las
+    subtareas de tareas distintas se pueden intercalar."""
+
+    children: tuple["Network", ...] = ()
+
+    def __str__(self) -> str:
+        return f"<{' '.join(map(str, self.children))}>"
+
+
+#: Red de tareas de HPDL.
+Network = TaskCall | Inline | Sequence | Parallel | Permutation
+
+
+@dataclass(frozen=True)
+class Method:
+    """Un método de una tarea compuesta.
+
+    Attributes:
+        variables: las variables del método que no son parámetros de la tarea, con su tipo
+            (inferido de dónde aparecen si no lo tienen escrito): las liga la precondición o
+            una inline, o, si nada las liga, se eligen entre los objetos de su tipo.
+        numeric_variables: las que ligan ``bind`` a un número.
+    """
+
+    name: str
+    variables: tuple[Parameter, ...]
+    precondition: Formula
+    network: Network
+    numeric_variables: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompoundTask:
+    """Una tarea compuesta, con sus métodos en el orden en que se prueban.
+
+    ``cut``: el primer método cuya precondición se cumple descarta los demás. ``random``: se
+    prueban en orden aleatorio.
+    """
+
+    name: str
+    parameters: tuple[Parameter, ...]
+    methods: tuple[Method, ...]
+    cut: bool = False
+    random: bool = False
+
+
 @dataclass(frozen=True)
 class Domain:
     """Un dominio PDDL.
@@ -662,6 +889,12 @@ class Domain:
     #: Procesos y eventos (PDDL+).
     processes: tuple[Process, ...] = ()
     events: tuple[Event, ...] = ()
+    #: Tareas compuestas (HPDL).
+    tasks: tuple[CompoundTask, ...] = ()
+    #: ``"pddl"`` o ``"hpdl"``.
+    language: str = "pddl"
+    #: Grafía declarada de los nombres que no la tienen en minúsculas (HPDL).
+    spelling: tuple[tuple[str, str], ...] = ()
 
     @cached_property
     def preference_names(self) -> frozenset[str]:
@@ -772,3 +1005,10 @@ class Problem:
     metric: Metric | None = None
     timed_literals: tuple[TimedLiteral, ...] = ()
     constraints: Constraint | None = None
+    #: La red objetivo (HPDL); ``goal`` es entonces el objetivo de estado opcional, que se
+    #: comprueba al acabar (cierto si no lo hay).
+    tasks_goal: Network | None = None
+    #: Las variables de la red objetivo, con su tipo (inferido de las tareas que las usan).
+    goal_variables: tuple[Parameter, ...] = ()
+    language: str = "pddl"
+    spelling: tuple[tuple[str, str], ...] = ()

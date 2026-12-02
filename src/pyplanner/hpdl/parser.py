@@ -40,6 +40,7 @@ from difflib import get_close_matches
 from pathlib import Path
 
 from pyplanner.errors import PDDLSyntaxError
+from pyplanner.hpdl.requirements import HPDL_REQUIREMENTS
 from pyplanner.hpdl.sexpr import Bracket, Code, Name, Text, parse_sexprs
 from pyplanner.pddl.parser import JSONDict, _Parser
 from pyplanner.pddl.sexpr import SExpr, SList, Symbol
@@ -48,27 +49,6 @@ from pyplanner.schema import SCHEMA_VERSION
 #: Versión del formato JSON de los documentos HPDL (la 8 introdujo HPDL).
 HPDL_SCHEMA_VERSION = SCHEMA_VERSION
 
-#: Los requisitos de HPDL (manual de HTN-PDDL 1.1, sección 17, con la grafía de SIADEX).
-HPDL_REQUIREMENTS: frozenset[str] = frozenset(
-    {
-        ":strips",
-        ":typing",
-        ":negative-preconditions",
-        ":disjunctive-preconditions",
-        ":equality",
-        ":existential-preconditions",
-        ":universal-preconditions",
-        ":quantified-preconditions",
-        ":conditional-effects",
-        ":fluents",
-        ":adl",
-        ":durative-actions",
-        ":derived-predicates",
-        ":timed-initial-literals",
-        ":metatags",
-        ":htn-expansion",
-    }
-)
 
 _HPDL_NAME = re.compile(r"^[^\W\d_][\w-]*$")
 _HPDL_VARIABLE = re.compile(r"^\?[^\W\d_][\w-]*$")

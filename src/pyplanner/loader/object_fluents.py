@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any, NoReturn
 
 from pyplanner.errors import SemanticError, SourceLocation
+from pyplanner.names import fold
 
 JSONDict = dict[str, Any]
 #: Una variable nueva, su tipo y el átomo que la liga al valor de un término.
@@ -57,12 +58,12 @@ class ObjectFunction:
 def object_functions(domain: Mapping[str, Any]) -> tuple[ObjectFunction, ...]:
     """Funciones de objetos declaradas en un documento de dominio. El predicado se llama
     como la función, salvo que ya exista un predicado con ese nombre."""
-    taken = {p["name"].lower() for p in domain.get("predicates", [])}
+    taken = {fold(p["name"]) for p in domain.get("predicates", [])}
     result = []
     for function in domain.get("functions", []):
         if "type" not in function:
             continue
-        name = function["name"].lower()
+        name = fold(function["name"])
         predicate = name
         while predicate in taken:
             predicate = f"{predicate}-value"
@@ -77,7 +78,7 @@ def compile_domain(document: Mapping[str, Any], functions: tuple[ObjectFunction,
     compiler = _Compiler(document, functions)
     result = copy.deepcopy(dict(document))
     names = {f.name for f in functions}
-    result["functions"] = [f for f in result.get("functions", []) if f["name"].lower() not in names]
+    result["functions"] = [f for f in result.get("functions", []) if fold(f["name"]) not in names]
     result["predicates"] = [
         *result.get("predicates", []),
         *(
@@ -117,7 +118,7 @@ def compile_problem(document: Mapping[str, Any], functions: tuple[ObjectFunction
     for element in result.get("init", []):
         if element["op"] == "=":
             fluent = element["fluent"]
-            function = compiler.functions.get(fluent["function"].lower())
+            function = compiler.functions.get(fold(fluent["function"]))
             if any(not isinstance(arg, str) for arg in fluent["args"]):
                 compiler.fail("en :init los argumentos de una función son objetos", element)
             if function is not None:
@@ -152,7 +153,7 @@ def compile_problem(document: Mapping[str, Any], functions: tuple[ObjectFunction
 def _with_requirements(requirements: list[str]) -> list[str]:
     """Los requisitos del documento compilado: ya no usa funciones de objetos (VAL no admite
     ``:object-fluents``) y sí cuantificadores y efectos condicionales."""
-    kept = [r for r in requirements if r.lower() != ":object-fluents"]
+    kept = [r for r in requirements if fold(r) != ":object-fluents"]
     return [*kept, *(r for r in COMPILED_REQUIREMENTS if r not in kept)]
 
 
@@ -184,7 +185,7 @@ class _Compiler:
         """Un término simple (objeto o variable) y las ligaduras que necesita."""
         if isinstance(term, str):
             return term, []
-        function = self.functions.get(term["function"].lower())
+        function = self.functions.get(fold(term["function"]))
         if function is None:
             self.fail(
                 f"la función '{term['function']}' es numérica: no puede ir como argumento",
@@ -207,7 +208,7 @@ class _Compiler:
     def has_terms(self, node: Any) -> bool:
         """``True`` si ``node`` contiene algún término de función de objetos."""
         if isinstance(node, Mapping):
-            if node.get("op") == "fluent" and node["function"].lower() in self.functions:
+            if node.get("op") == "fluent" and fold(node["function"]) in self.functions:
                 return True
             return any(self.has_terms(value) for value in node.values())
         if isinstance(node, list):
@@ -218,7 +219,7 @@ class _Compiler:
         """Una expresión numérica cuyas funciones pueden llevar términos como argumento."""
         op = node["op"]
         if op == "fluent":
-            if node["function"].lower() in self.functions:
+            if fold(node["function"]) in self.functions:
                 self.fail(
                     f"la función de objetos '{node['function']}' no puede usarse como número",
                     node,
@@ -247,7 +248,7 @@ class _Compiler:
         if op == "compare":
             left, right = node["left"], node["right"]
             if node["comparator"] == "=" and all(
-                side["op"] == "fluent" and side["function"].lower() in self.functions
+                side["op"] == "fluent" and fold(side["function"]) in self.functions
                 for side in (left, right)
             ):
                 # Igualdad de dos funciones de objetos (la fase 1 no puede distinguirla).
@@ -322,7 +323,7 @@ class _Compiler:
         self, node: JSONDict, variables: list[JSONDict], conditions: list[JSONDict]
     ) -> Iterator[tuple[list[JSONDict], list[JSONDict], JSONDict]]:
         fluent = node["fluent"]
-        function = self.functions.get(fluent["function"].lower())
+        function = self.functions.get(fold(fluent["function"]))
         if function is None:  # efecto numérico: sus funciones pueden llevar términos
             target, target_bindings = self.expression(fluent)
             raw = node["value"]
