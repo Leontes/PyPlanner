@@ -173,7 +173,7 @@ def hpdl_task(tmp_path: Path) -> tuple[Path, Path]:
 def test_parse_hpdl(hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["parse", "--no-loc", str(hpdl_task[0])]) == 0
     document = json.loads(capsys.readouterr().out)
-    assert (document["language"], document["version"]) == ("hpdl", 8)
+    assert (document["language"], document["version"]) == ("hpdl", 9)
     assert [t["name"] for t in document["tasks"]] == ["fabricar", "fabricartodo"]
 
 
@@ -184,8 +184,53 @@ def test_check_hpdl(hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[
     assert "red objetivo con 1 tareas y 1 variables" in out
 
 
-def test_solve_hpdl_is_not_available_yet(
+def test_solve_hpdl_says_what_is_not_supported_yet(
     hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # El Taller usa :maintain, que la búsqueda jerárquica todavía no admite.
     assert main(["solve", "-q", *map(str, hpdl_task)]) == EXIT_INVALID_INPUT
-    assert "todavía no se pueden resolver tareas HPDL" in capsys.readouterr().err
+    assert "todavía no se admite" in capsys.readouterr().err
+
+
+@pytest.fixture
+def obra_task(tmp_path: Path) -> tuple[Path, Path]:
+    from tests.test_htn_grounding import DOMAIN as HPDL_DOMAIN
+    from tests.test_htn_grounding import PROBLEM as HPDL_PROBLEM
+
+    domain = tmp_path / "obra.hpdl"
+    problem = tmp_path / "lunes.hpdl"
+    domain.write_text(HPDL_DOMAIN, encoding="utf-8")
+    problem.write_text(HPDL_PROBLEM, encoding="utf-8")
+    return domain, problem
+
+
+def test_solve_hpdl(obra_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["solve", "-j", "1", *map(str, obra_task)]) == 0
+    captured = capsys.readouterr()
+    assert "gbfs-tff-pref" in captured.err and "métodos" in captured.err
+    lines = captured.out.splitlines()
+    assert lines[0] == "==>" and "<==" in lines
+    actions = [line for line in lines[1 : lines.index("<==")] if " -> " not in line]
+    assert [line.split()[1:] for line in actions if not line.startswith("root")] == [
+        ["montar", "V1", "A"],
+        ["montar", "V1", "A"],
+    ]
+    assert any(line.startswith("root ") for line in lines)
+    assert any(" -> colocar" not in line and " -> " in line for line in lines)
+    assert lines[-1] == "; cost = 2 (unit cost)"
+
+
+def test_solve_hpdl_json(obra_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    from pyplanner.schema import validate_document
+
+    assert main(["solve", "-q", "-j", "1", "-f", "json", *map(str, obra_task)]) == 0
+    document = json.loads(capsys.readouterr().out)
+    validate_document(document)
+    assert [step["name"] for step in document["steps"]] == ["montar", "montar"]
+    decomposition = document["decomposition"]
+    tasks = {task["id"]: task for task in decomposition["tasks"]}
+    (root,) = decomposition["root"]
+    assert tasks[root]["name"] == "todo" and tasks[root]["args"] == ["V1", "V1"]
+    ids = {step["id"] for step in document["steps"]}
+    children = {child for task in tasks.values() for child in task["subtasks"]}
+    assert ids <= children

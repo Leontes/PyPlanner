@@ -3,6 +3,7 @@
 from pyplanner.search.config import (
     DEFAULT_CORES,
     DEFAULT_PORTFOLIO,
+    HTN_PORTFOLIOS,
     PORTFOLIOS,
     PRESETS,
     ConfigError,
@@ -15,6 +16,7 @@ from pyplanner.search.result import SearchResult, SearchStatistics, SearchStatus
 __all__ = [
     "DEFAULT_CORES",
     "DEFAULT_PORTFOLIO",
+    "HTN_PORTFOLIOS",
     "PORTFOLIOS",
     "PRESETS",
     "ConfigError",

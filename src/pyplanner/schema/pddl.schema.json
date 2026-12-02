@@ -56,10 +56,10 @@
   ],
   "$defs": {
     "version": {
-      "description": "Versión del formato (1 a 8). Las versiones nuevas solo añaden construcciones, así que un documento de una versión anterior sigue siendo válido.",
+      "description": "Versión del formato (1 a 9). Las versiones nuevas solo añaden construcciones, así que un documento de una versión anterior sigue siendo válido.",
       "type": "integer",
       "minimum": 1,
-      "maximum": 8
+      "maximum": 9
     },
     "loc": {
       "description": "Posición opcional en el fichero PDDL original (el fichero va en 'source' a nivel de documento).",
@@ -1221,7 +1221,7 @@
       }
     },
     "plan": {
-      "description": "Plan secuencial: la salida del planificador.",
+      "description": "Plan secuencial: la salida del planificador. v9: un plan jerárquico (HPDL) lleva además el identificador de cada acción y la descomposición de la red objetivo.",
       "type": "object",
       "required": [
         "version",
@@ -1279,6 +1279,11 @@
                 "description": "Duración de una acción durativa en un plan temporal (v4).",
                 "type": "number",
                 "exclusiveMinimum": 0
+              },
+              "id": {
+                "description": "v9 (plan jerárquico): identificador de la acción en la descomposición.",
+                "type": "integer",
+                "minimum": 1
               }
             },
             "additionalProperties": false
@@ -1295,6 +1300,63 @@
           "items": {
             "type": "string"
           }
+        },
+        "decomposition": {
+          "description": "v9: cómo se descompone la red objetivo en un plan jerárquico (HPDL): las tareas de la red objetivo ('root') y, de cada tarea compuesta, el método con el que se ha descompuesto y sus subtareas, por identificador (el de una acción o el de otra tarea compuesta).",
+          "type": "object",
+          "required": [
+            "root",
+            "tasks"
+          ],
+          "properties": {
+            "root": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "tasks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "args",
+                  "method",
+                  "subtasks"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "name": {
+                    "$ref": "#/$defs/name"
+                  },
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/name"
+                    }
+                  },
+                  "method": {
+                    "$ref": "#/$defs/name"
+                  },
+                  "subtasks": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

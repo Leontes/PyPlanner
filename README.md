@@ -23,8 +23,9 @@ PDDL from STRIPS to PDDL+, including PDDL 3:
 An input that uses something not supported yet is rejected with a clear error.
 
 **HPDL.** PyPlanner also reads HPDL (HTN-PDDL), the hierarchical language of the SIADEX
-planner: compound tasks, methods and task networks. It checks HPDL tasks but cannot solve them
-yet ([HPDL](docs/en/hpdl.md)).
+planner: compound tasks, methods and task networks. It solves them with a hierarchical
+progression search, and the plan comes with its decomposition. It does not accept HPDL time,
+Python code, `:maintain` or SIADEX's search control yet ([HPDL](docs/en/hpdl.md)).
 
 ## Features
 
@@ -110,6 +111,7 @@ pyplanner solve -c astar-hmax domain.pddl problem.pddl      # optimal plan
 pyplanner solve -f json -o plan.json domain.pddl problem.pddl
 pyplanner solve -t 30 domain.pddl preferences.pddl         # with preferences: the best in 30 s
 pyplanner solve --delta 0.5 domain.pddl problem.pddl       # PDDL+: time step of 0.5
+pyplanner solve domain.hpdl problem.hpdl                   # HPDL: the plan and its decomposition
 pyplanner configs                                            # configurations and portfolios
 
 # Phase 1: PDDL → JSON
@@ -117,7 +119,7 @@ pyplanner parse domain.pddl -o domain.json
 
 # Phases 1 and 2: check that a domain and a problem are valid (.pddl, .hpdl or .json)
 pyplanner check domain.pddl problem.pddl
-pyplanner check domain.hpdl problem.hpdl                # HPDL: checked, not solved yet
+pyplanner check domain.hpdl problem.hpdl                # HPDL too
 ```
 
 Exit codes of `solve`:
@@ -173,11 +175,11 @@ To embed it in another system:
 | `src/pyplanner/hpdl/` | HPDL's phase 1 (lexer and HPDL → JSON parser) and its requirements |
 | `src/pyplanner/schema/` | JSON schema (the contract between phases and with other systems) |
 | `src/pyplanner/loader/` | phase 2: JSON → AST, with validation (also HPDL's hierarchical tasks) |
-| `src/pyplanner/grounding/` | grounding, ADL normalization and the ground task |
-| `src/pyplanner/heuristics/` | heuristics: Python reference, Numba and PyTorch |
+| `src/pyplanner/grounding/` | grounding, ADL normalization and the ground task (also the hierarchical one) |
+| `src/pyplanner/heuristics/` | heuristics: Python reference, Numba and PyTorch; relaxed composition for HPDL |
 | `src/pyplanner/search/` | search, configurations, portfolios and successor generation |
 | `src/pyplanner/portfolio/` | parallel execution of configurations |
-| `src/pyplanner/plan/` | plans: IPC and JSON formats, internal validation |
+| `src/pyplanner/plan/` | plans: IPC and JSON formats, internal validation, decomposition of hierarchical ones |
 | `src/pyplanner/planner.py` | facade: from domain and problem to plan |
 | `src/pyplanner/cli.py` | command-line interface |
 | `tests/` | tests (`pytest`); `dataset.toml`: the test problems |
@@ -192,7 +194,7 @@ documents) are not in git.
 
 - [JSON format](docs/en/json-format.md): the JSON input and output contract.
 - [Search engine](docs/en/search-engine.md): how the engine works and its configurations.
-- [HPDL](docs/en/hpdl.md): what PyPlanner reads of HPDL and how it checks it.
+- [HPDL](docs/en/hpdl.md): what PyPlanner reads of HPDL, how it checks it and how it solves it.
 - [Test problems](docs/en/tests.md): the problems of the tests, from the PDDLDomains
   catalog and grouped by PDDL version.
 

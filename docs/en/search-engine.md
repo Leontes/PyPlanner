@@ -1011,6 +1011,47 @@ predefined portfolio for each number of cores from 1 to 7 (`PORTFOLIOS` in
   run would pay for the compilation and for the wait at shutdown. With `fork`, the
   children inherit the already compiled kernels.
 
+## Hierarchical search (HPDL)
+
+With an HPDL task (see [HPDL](hpdl.md#solving)), the engine is the same, on another ground
+task.
+
+**Grounding** (`grounding/htn.py`). Each method is a pseudo-action with the parameters of its
+task plus its variables, its precondition and no effect; each inline, another one with its
+condition and its effect; the goal network, the method of a root task. They are grounded in
+three steps:
+1. only the tasks reachable by name from the goal network;
+2. the **relaxed composition**: in the grounder's relaxed fixpoint (`relaxed_instances`,
+   which does not build the task), each primitive achieves a `@done` fact of its task, and
+   each method requires those of the tasks in its network and achieves the one of its own.
+   So a method is kept if its precondition is reachable and its network can be realized, and
+   the variables that only appear in its subtasks are bound by them;
+3. top-down, only what is reachable from the goal network.
+
+The task is then grounded with the remaining instances, each schema with the condition of
+being one of them (a static fact that the grounder removes from the precondition).
+
+**Search** (`grounding/htn_task.py`). A state (`HTNState`) is the facts, the values and the
+pending network, an immutable and normalized tree: two states with the same network are
+equal. Steps work on the first tasks of the network: an action, an inline or a method, which
+replaces the task with its network. If one of the first tasks is immediate (`!`), only those.
+The same action may fit two different tasks of the network, with different successors: the
+step is then numbered above the actions (`action + k·N`), and `GroundTask.action_at` decodes
+it.
+
+**Heuristic** (`heuristics/htn.py`). The relaxed composition as a classical task: besides the
+state facts, `done` and `ok` for each task. Primitives, inlines and methods achieve both of
+their task; methods also require the `done` facts of their network. The goal is fixed: every
+`ok` and the state goal. To evaluate a state, the `ok` facts of the tasks that are not in its
+network are set true, and any classical heuristic estimates what is left. In it, methods and
+inlines cost one step: with cost 0, the relaxed plan does not tell long decompositions from
+short ones, and h_FF gets lost in domains such as childsnack. The admissible ones (`hmax` and
+`blind`) use their real cost, 0.
+
+**Portfolio.** Without `-c`, hierarchical tasks use their own portfolios (`HTN_PORTFOLIOS`):
+GBFS with h_FF and preferred operators; with 2 cores, plus GBFS with h_add; with 3, plus the
+lazy search with h_FF; with 4 or more, plus the random pending-goals search.
+
 ## Command-line usage
 
 ```bash

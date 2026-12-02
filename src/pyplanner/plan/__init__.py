@@ -2,7 +2,9 @@
 
 El formato IPC (una acción por línea, ``(accion arg1 arg2)``) es el que leen VAL y el resto
 de herramientas de la comunidad. En un plan temporal cada línea lleva además el tiempo de
-inicio y la duración: ``12.010: (accion arg1 arg2) [20.000]``. El JSON sigue el esquema de
+inicio y la duración: ``12.010: (accion arg1 arg2) [20.000]``. Un plan jerárquico (HPDL) va en
+el formato de la competición jerárquica, con su descomposición (ver
+:mod:`pyplanner.plan.htn`). El JSON sigue el esquema de
 :mod:`pyplanner.schema` (``"kind": "plan"``) y es el que usará el proyecto en el que se
 integre el planificador.
 """
@@ -13,8 +15,10 @@ from typing import Any
 
 from pyplanner.grounding import GroundTask
 from pyplanner.grounding.discrete import DiscreteTask
+from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.grounding.preferences import final_state
 from pyplanner.grounding.temporal import TemporalTask
+from pyplanner.plan.htn import Decomposition, decompose, ipc_lines
 from pyplanner.schema import SCHEMA_VERSION
 
 
@@ -59,6 +63,8 @@ class Plan:
     #: Instancias de preferencias del objetivo y de las restricciones que incumple
     #: (``nombre arg1 arg2``).
     violated: tuple[str, ...] = ()
+    #: Cómo se descompone la red objetivo en un plan jerárquico (``None`` en los demás).
+    decomposition: Decomposition | None = None
 
     @property
     def is_temporal(self) -> bool:
@@ -70,8 +76,12 @@ class Plan:
 
         En una tarea temporal, los índices son pasos (inicios, fines y acciones
         instantáneas) y el plan se construye con su planificación en el tiempo. En una con
-        procesos y eventos (PDDL+), además esperas, que no salen en el plan.
+        procesos y eventos (PDDL+), además esperas, que no salen en el plan. En una
+        jerárquica, también métodos e inlines, que no salen en el plan pero dan su
+        descomposición; los nombres van con su grafía declarada.
         """
+        if isinstance(task, HTNTask):
+            return cls._hierarchical(task, indices)
         if isinstance(task, TemporalTask | DiscreteTask):
             scheduled, makespan = task.schedule(indices)
             makespan = _clean(makespan)
@@ -137,6 +147,26 @@ class Plan:
             violated=tuple(violated),
         )
 
+    @classmethod
+    def _hierarchical(cls, task: HTNTask, indices: tuple[int, ...]) -> "Plan":
+        shown = task.shown
+        actions = [a for a in (task.action_at(i) for i in indices) if task.is_step(a)]
+        cost = sum(a.cost for a in actions)
+        offset = task.metric_offset
+        return cls(
+            domain=shown(task.domain_name),
+            problem=shown(task.problem_name),
+            steps=tuple(PlanStep(shown(a.name), tuple(map(shown, a.args))) for a in actions),
+            cost=cost,
+            metric=(
+                _clean(task.metric_sign * (offset + cost))
+                if task.metric_is_cost and offset is not None
+                else None
+            ),
+            unit_cost=not task.metric_is_cost,
+            decomposition=decompose(task, indices),
+        )
+
     def __len__(self) -> int:
         return len(self.steps)
 
@@ -144,6 +174,9 @@ class Plan:
         """El plan en formato IPC, con el coste (y la métrica) en comentarios finales. En un
         plan temporal, el comentario da la duración total en lugar del coste."""
         lines = [step.to_ipc() for step in self.steps]
+        if self.decomposition is not None:
+            written = (" ".join([step.name, *step.args]) for step in self.steps)
+            lines = list(ipc_lines(self.decomposition, written))
         if self.makespan is not None:
             lines.append(f"; makespan = {_number(self.makespan)}")
         else:
@@ -171,14 +204,31 @@ class Plan:
         if self.violated:
             document["violated"] = list(self.violated)
         steps = []
-        for step in self.steps:
+        idents = self.decomposition.actions if self.decomposition is not None else ()
+        for i, step in enumerate(self.steps):
             node: dict[str, Any] = {"name": step.name, "args": list(step.args)}
+            if idents:
+                node["id"] = idents[i]
             if step.time is not None:
                 node["time"] = _number(step.time)
             if step.duration is not None:
                 node["duration"] = _number(step.duration)
             steps.append(node)
         document["steps"] = steps
+        if self.decomposition is not None:
+            document["decomposition"] = {
+                "root": list(self.decomposition.root),
+                "tasks": [
+                    {
+                        "id": item.ident,
+                        "name": item.name,
+                        "args": list(item.args),
+                        "method": item.method,
+                        "subtasks": list(item.subtasks),
+                    }
+                    for item in self.decomposition.tasks
+                ],
+            }
         return document
 
     def to_json(self, indent: int | None = 2) -> str:
@@ -189,15 +239,20 @@ class Plan:
 def simulate(task: GroundTask, indices: tuple[int, ...]) -> str | None:
     """Ejecuta el plan sobre la tarea y comprueba que alcanza el objetivo.
 
-    Es una validación interna, más rápida que VAL pero sobre la tarea ya instanciada.
+    Es una validación interna, más rápida que VAL pero sobre la tarea ya instanciada. En una
+    tarea jerárquica, cada paso tiene que ser uno de los posibles en su red pendiente.
 
     Returns:
         ``None`` si el plan es válido, o una descripción del primer fallo.
     """
     state = task.init
     for step, index in enumerate(indices, start=1):
-        action = task.actions[index]
-        if not action.applicable(state):
+        action = task.action_at(index)
+        if isinstance(task, HTNTask):
+            applicable = any(a.index == index for a in task.applicable(state))
+        else:
+            applicable = action.applicable(state)
+        if not applicable:
             return f"paso {step}: {action} no es aplicable"
         successor = task.apply(state, action)
         if successor is None:

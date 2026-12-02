@@ -1,4 +1,4 @@
-# Formato JSON de entrada (versión 8)
+# Formato JSON de entrada (versión 9)
 
 [English](../en/json-format.md) · **Español**
 
@@ -496,6 +496,37 @@ El planificador devuelve los planes con `"kind": "plan"` (`pyplanner solve -f js
 - `violated` (opcional, v6): instancias de preferencias del objetivo y de las restricciones
   que el plan incumple, como `"nombre arg1 arg2"` (ver
   [motor-busqueda.md](motor-busqueda.md#preferencias-y-búsqueda-anytime)).
+
+Un plan jerárquico (HPDL, v9) lleva además el identificador de cada acción (`id`) y la
+descomposición de la red objetivo, como el formato jerárquico de las IPC (ver
+[HPDL](hpdl.md#resolver)):
+
+```json
+{
+  "version": 9,
+  "kind": "plan",
+  "domain": "Taller",
+  "problem": "Lunes",
+  "cost": 3,
+  "steps": [
+    {"name": "cargar", "args": ["P1", "T1"], "id": 2},
+    {"name": "tornear", "args": ["P1"], "id": 5},
+    {"name": "descargar", "args": ["P1", "T1"], "id": 4}
+  ],
+  "decomposition": {
+    "root": [1],
+    "tasks": [
+      {"id": 1, "name": "Fabricar", "args": ["P1"], "method": "en-torno", "subtasks": [2, 3, 4]},
+      {"id": 3, "name": "Mecanizar", "args": ["P1"], "method": "rápido", "subtasks": [5]}
+    ]
+  }
+}
+```
+
+- `root`: las tareas de la red objetivo, por identificador.
+- `tasks`: cada tarea compuesta del plan, con el método que la descompone y sus subtareas
+  (acciones u otras tareas compuestas), por identificador. Las inlines no son tareas: no
+  salen. Los nombres van con su grafía declarada.
 
 ## Errores
 

@@ -35,7 +35,7 @@ intercalado.
 """
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, cast
 
@@ -103,10 +103,15 @@ OrderKey = tuple[Any, ...]
 
 @dataclass(frozen=True)
 class GroundTaskLeaf:
-    """Una tarea de una red instanciada: compuesta o primitiva."""
+    """Una tarea de una red instanciada: compuesta o primitiva.
+
+    ``ident`` identifica la tarea al reconstruir la descomposición de un plan
+    (:mod:`pyplanner.plan.htn`); no cuenta para comparar redes.
+    """
 
     key: TaskKey
     immediate: bool = False
+    ident: int = field(default=-1, compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
@@ -119,6 +124,7 @@ class GroundInlineLeaf:
 
     actions: tuple[int, ...]
     immediate: bool = False
+    ident: int = field(default=-1, compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
@@ -216,6 +222,8 @@ class HTNGrounding:
         inlines: los índices de las acciones de las inlines.
         root: la tarea raíz, cuyos métodos son las formas de ligar las variables de la red
             objetivo.
+        spelling: la grafía declarada de los nombres que no están en minúsculas, para
+            escribir los planes con ella.
     """
 
     task: GroundTask
@@ -224,6 +232,7 @@ class HTNGrounding:
     instances: dict[int, MethodInstance]
     inlines: frozenset[int]
     root: TaskKey = (ROOT, ())
+    spelling: Mapping[str, str] = field(default_factory=dict)
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -701,6 +710,7 @@ class _Builder:
             {key: tuple(indices) for key, indices in methods.items()},
             instances,
             frozenset(renumber[i] for i in selection.inlines),
+            spelling=dict((*self.domain.spelling, *self.problem.spelling)),
         )
 
     def notes(self) -> list[str]:

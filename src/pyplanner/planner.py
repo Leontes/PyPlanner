@@ -18,9 +18,10 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding import GroundTask, ground
 from pyplanner.grounding.discrete import DiscreteTask
+from pyplanner.grounding.htn import ground_htn
+from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.loader.ast import Domain, Problem
 from pyplanner.plan import Plan, simulate
 from pyplanner.portfolio import PortfolioResult, run_portfolio
@@ -110,20 +111,21 @@ def solve(
             Las configuraciones con ``max_memory`` propio lo conservan.
         delta: paso de tiempo de las tareas con procesos y eventos.
 
+    Si es HPDL, la búsqueda es jerárquica (:mod:`pyplanner.grounding.htn_task`), y el plan
+    lleva su descomposición.
+
     Raises:
         InvalidPlanError: si el plan encontrado no supera la validación interna.
-        UnsupportedFeatureError: si la tarea es HPDL: todavía no hay motor para las tareas
-            jerárquicas.
+        UnsupportedFeatureError: si la tarea usa algo que todavía no se puede resolver.
     """
-    if domain.language == "hpdl" or problem.language == "hpdl":
-        raise UnsupportedFeatureError(
-            "todavía no se pueden resolver tareas HPDL: el motor jerárquico está en "
-            "preparación (de momento se pueden leer y comprobar)"
-        )
     if not configs:
         raise ValueError("hace falta al menos una configuración de búsqueda")
     start = time.perf_counter()
-    task = ground(domain, problem, delta)
+    task: GroundTask
+    if domain.language == "hpdl" or problem.language == "hpdl":
+        task = HTNTask.from_grounding(ground_htn(domain, problem))
+    else:
+        task = ground(domain, problem, delta)
     grounding_time = time.perf_counter() - start
 
     if memory_limit is None:

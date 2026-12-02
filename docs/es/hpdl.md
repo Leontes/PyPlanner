@@ -4,21 +4,29 @@
 
 PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
-lo comprueba y lo convierte en su AST (fase 2). **Todavía no lo resuelve.** El motor jerárquico
-está en preparación, y `pyplanner solve` lo dice y termina con el código 2.
+lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
+jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
+Todavía no admite todo HPDL: el tiempo, el código Python, `:maintain` y el control de la
+búsqueda de SIADEX quedan fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
 pyplanner check dominio.hpdl problema.hpdl     # fases 1 y 2: comprueba y resume la tarea
+pyplanner solve dominio.hpdl problema.hpdl     # busca un plan y su descomposición
 ```
 
 ```python
 from pyplanner.frontend import read_domain, read_problem
+from pyplanner.planner import solve
+from pyplanner.search import PRESETS
 
 domain = read_domain("dominio.hpdl")           # .hpdl: HPDL; .pddl: PDDL; .json: ya convertido
 problem = read_problem("problema.hpdl", domain)
 for task in domain.tasks:
     print(task.name, [method.name for method in task.methods])
+result = solve(domain, problem, [PRESETS["gbfs-tff-pref"]])
+if result.plan is not None:
+    print(result.plan.to_ipc())
 ```
 
 La referencia es el manual de HTN-PDDL 1.1. Donde el manual no es preciso, se sigue lo que hace
@@ -115,6 +123,59 @@ Además de las de PDDL (nombres únicos, tipos, aridades, variables ligadas…):
 - una variable con tipo solo puede ir en una condición;
 - un problema HPDL necesita un dominio HPDL.
 
+## Resolver
+
+`pyplanner solve` y `solve()` hacen tres cosas con una tarea HPDL:
+
+1. **Instancian** las acciones, los métodos y las inlines que pueden servir. Solo se
+   instancia lo que se alcanza desde la red objetivo y se puede realizar: un método vale si
+   su precondición es alcanzable y todas las tareas de su red se pueden realizar. Así quedan
+   ligadas también las variables de un método que solo aparecen en sus subtareas.
+2. **Buscan por progresión.** Un estado es el estado del mundo más la red de tareas
+   pendiente. Cada paso aplica, sobre una de las primeras tareas de la red, una acción, una
+   inline o un método (que cambia la tarea por la red del método). El objetivo es la red
+   vacía en un estado que cumple el `:goal` del problema, si lo hay.
+3. **Validan el plan** repitiendo los pasos sobre la red y **reconstruyen su
+   descomposición**.
+
+La heurística es la **composición relajada**: una tarea clásica en la que cada método
+consigue su tarea si consigue todas las de su red. Sobre ella se calculan h_FF, h_add o
+goal-count, que estiman lo que cuesta realizar las tareas pendientes. Una tarea pendiente
+que no se puede realizar ni así es un callejón sin salida. Por defecto se lanza un portfolio
+propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles están en
+[Motor de búsqueda](motor-busqueda.md#búsqueda-jerárquica-hpdl).
+
+**Semántica.** Se sigue el manual y lo que hace SIADEX:
+- `[ ]` es el orden escrito: SIADEX no vuelve atrás sobre él ni intercala sus tareas;
+- `< >` prueba todos los órdenes e intercala las subtareas de sus elementos;
+- una tarea `!` tiene que ir justo después de lo anterior. Si una tarea compuesta lleva `!`,
+  lo llevan las primeras tareas del método con que se descompone;
+- una inline que no se cumple hace fallar el método; una `:!inline`, según el manual, no:
+  si su condición no se cumple, no hace nada;
+- `bind` de un número sustituye la variable por su expresión, evaluada en el mismo estado
+  que la condición que la liga.
+
+Los métodos y las inlines no cuestan nada: el coste del plan es el de sus acciones.
+
+**El plan** sale en el formato de la competición jerárquica de las IPC: las acciones con su
+identificador, `root` con las tareas de la red objetivo y una línea por cada tarea compuesta,
+con el método que la descompone y sus subtareas. Los nombres van con su grafía declarada:
+
+```text
+==>
+2 cargar P1 T1
+5 tornear P1
+4 descargar P1 T1
+root 1
+1 Fabricar P1 -> en-torno 2 3 4
+3 Mecanizar P1 -> rápido 5
+<==
+; cost = 3 (unit cost)
+```
+
+Con `-f json`, el plan lleva además la descomposición (ver
+[Formato JSON](formato-json.md#plan-salida)).
+
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
@@ -125,14 +186,34 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - las funciones de objetos;
 - la herencia múltiple de tipos (`a - (either b c)`).
 
+Y al resolver:
+- `:maintain` (la protección de literales) da un error de «todavía no»;
+- una variable numérica de `bind` solo se puede usar en la condición que la liga, después del
+  `bind`, y en el efecto de esa acción o inline: usarla en otra inline del método da un error
+  de «todavía no»;
+- una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
+- el control de la búsqueda de SIADEX todavía no se aplica: el corte (`!`), `:sortby` y
+  `:random` se tratan como su fórmula, así que se consideran todas las ligaduras y todos los
+  métodos, y puede salir un plan que SIADEX no daría. El resumen de `solve` lo avisa;
+- algunas tareas son demasiado grandes para instanciarlas: un método que recibe de quien lo
+  llama una variable que no restringe nada más (como el destino de un camino) se instancia
+  con todos sus valores. La búsqueda termina entonces por el límite de memoria.
+
 ## JSON
 
-Los documentos HPDL llevan `"language": "hpdl"` y la versión 8 del formato. Están descritos en
+Los documentos HPDL llevan `"language": "hpdl"`; lo que añade HPDL al formato llegó en su
+versión 8, y la descomposición de los planes, en la 9. Están descritos en
 [Formato JSON](formato-json.md#hpdl-v8).
 
 ## Probarlo con el catálogo
 
 El catálogo [PDDLDomains](https://github.com/Leontes/PDDLDomains) traduce sus colecciones HTN
 de HDDL a HPDL (`pddldomains translate --to hpdl`). Los tests de PyPlanner traducen el problema
-más pequeño de cada colección, lo leen con las dos fases y comparan la estructura con el lector
-de HPDL del catálogo (`tests/test_hpdl_corpus.py`).
+más pequeño de cada colección, lo leen con las dos fases, comparan la estructura con el lector
+de HPDL del catálogo (`tests/test_hpdl_corpus.py`) y lo instancian
+(`tests/test_htn_grounding.py`).
+
+El traductor escribe por defecto el orden parcial de HDDL como `[ ]`, que en HPDL es el orden
+escrito. Algunos problemas de orden parcial solo tienen solución con otro orden: para
+resolverlos como en HDDL hay que traducir con `< >` (la opción `parallel` del traductor,
+`angles`).

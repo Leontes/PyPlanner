@@ -321,16 +321,33 @@ DEFAULT_CORES = 6
 DEFAULT_PORTFOLIO = PORTFOLIOS[DEFAULT_CORES]
 
 
-def portfolio_for_cores(cores: int) -> tuple[SearchConfig, ...]:
+#: Portfolios de las tareas jerárquicas (HPDL), por número de núcleos. Todas sus heurísticas
+#: se calculan sobre la composición relajada (ver :mod:`pyplanner.heuristics.htn`):
+#:
+#: * 1 núcleo: GBFS con h_FF y acciones útiles;
+#: * 2: + GBFS con h_add, que guía mejor en algunos dominios (childsnack);
+#: * 3: + la búsqueda perezosa con h_FF;
+#: * 4: + la más barata y aleatoria (tareas pendientes).
+HTN_PORTFOLIOS: dict[int, tuple[str, ...]] = {
+    1: ("gbfs-tff-pref",),
+    2: ("gbfs-tff-pref", "gbfs-add"),
+    3: ("gbfs-tff-pref", "gbfs-add", "lazy-ff-pref"),
+    4: ("gbfs-tff-pref", "gbfs-add", "lazy-ff-pref", "gbfs-goalcount-rnd"),
+}
+
+
+def portfolio_for_cores(cores: int, hierarchical: bool = False) -> tuple[SearchConfig, ...]:
     """Configuraciones que se ejecutan con ``cores`` núcleos.
 
     Se elige el portfolio más grande que cabe en los núcleos disponibles, de modo que nunca
     hay más búsquedas que núcleos. Con más núcleos que el portfolio más grande, se usa ese.
+    ``hierarchical``: los de las tareas HPDL (:data:`HTN_PORTFOLIOS`).
 
     Raises:
         ConfigError: si ``cores`` es menor que 1.
     """
     if cores < 1:
         raise ConfigError(f"el número de núcleos tiene que ser ≥ 1 (se ha pedido {cores})")
-    size = max(size for size in PORTFOLIOS if size <= cores)
-    return tuple(PRESETS[name] for name in PORTFOLIOS[size])
+    portfolios = HTN_PORTFOLIOS if hierarchical else PORTFOLIOS
+    size = max(size for size in portfolios if size <= cores)
+    return tuple(PRESETS[name] for name in portfolios[size])

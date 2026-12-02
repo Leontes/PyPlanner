@@ -8,8 +8,8 @@ Subcomandos:
 * ``solve DOMINIO PROBLEMA``: busca un plan. Por defecto lanza el portfolio que corresponde
   a los núcleos indicados con ``-j`` (5, o menos si la máquina no los tiene); con ``-c`` se
   eligen las configuraciones a mano. El plan sale por la salida estándar (o a un fichero)
-  y las estadísticas por la de error. Las tareas HPDL todavía no se pueden resolver (el motor
-  jerárquico está en preparación): ``solve`` lo dice y termina con el código 2.
+  y las estadísticas por la de error. Con una tarea HPDL, la búsqueda es jerárquica, con su
+  propio portfolio, y el plan sale con su descomposición.
 * ``configs``: lista las configuraciones predefinidas y los portfolios por núcleos.
 
 Códigos de salida: 0 plan encontrado (o comando correcto), 2 entrada no válida, 3 se ha
@@ -32,6 +32,7 @@ from pyplanner import __version__
 from pyplanner.errors import PDDLError
 from pyplanner.frontend import read_domain, read_problem
 from pyplanner.grounding.discrete import DiscreteTask
+from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.grounding.temporal import TemporalTask
 from pyplanner.heuristics import DEVICES
 from pyplanner.hpdl.parser import parse_hpdl_file
@@ -40,6 +41,7 @@ from pyplanner.pddl import parse_file
 from pyplanner.planner import PlanningResult, available_cores, default_memory_limit, solve
 from pyplanner.search import (
     DEFAULT_CORES,
+    HTN_PORTFOLIOS,
     PORTFOLIOS,
     PRESETS,
     ConfigError,
@@ -78,8 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("problem", type=Path, help="problema (.pddl, .hpdl o .json)")
 
     solve_cmd = commands.add_parser("solve", help="busca un plan")
-    solve_cmd.add_argument("domain", type=Path, help="dominio (.pddl o .json)")
-    solve_cmd.add_argument("problem", type=Path, help="problema (.pddl o .json)")
+    solve_cmd.add_argument("domain", type=Path, help="dominio (.pddl, .hpdl o .json)")
+    solve_cmd.add_argument("problem", type=Path, help="problema (.pddl, .hpdl o .json)")
     solve_cmd.add_argument(
         "-c",
         "--config",
@@ -87,7 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sorted(PRESETS),
         metavar="NOMBRE",
         help="configuración de búsqueda (repetible: varias forman un portfolio); por "
-        "defecto se usa el portfolio de los núcleos disponibles (ver 'pyplanner configs')",
+        "defecto se usa el portfolio de los núcleos disponibles, el clásico o el jerárquico "
+        "(ver 'pyplanner configs')",
     )
     solve_cmd.add_argument(
         "-j",
@@ -214,10 +217,17 @@ def _count_tasks(network: Network) -> int:
 def _solve(args: argparse.Namespace) -> int:
     machine = available_cores()
     cores = args.cores if args.cores is not None else min(DEFAULT_CORES, machine)
+    if cores < 1:
+        raise ConfigError(f"el número de núcleos tiene que ser ≥ 1 (se ha pedido {cores})")
+    total = args.memory_limit if args.memory_limit is not None else default_memory_limit()
+    if total is not None:
+        limit_process(hard_limit_mb(total))  # el grounding y lo que se busque en este proceso
+    domain = read_domain(args.domain)
+    problem = read_problem(args.problem, domain)
+    if args.delta is not None and args.delta <= 0:
+        raise ConfigError("--delta tiene que ser positivo")
     if args.config:
         names = list(dict.fromkeys(args.config))  # sin repetidos, en orden
-        if cores < 1:
-            raise ConfigError(f"el número de núcleos tiene que ser ≥ 1 (se ha pedido {cores})")
         if len(names) > cores:
             raise ConfigError(
                 f"se han pedido {len(names)} configuraciones pero solo {cores} núcleos; "
@@ -225,7 +235,8 @@ def _solve(args: argparse.Namespace) -> int:
             )
         configs = [PRESETS[n] for n in names]
     else:
-        configs = list(portfolio_for_cores(cores))
+        hierarchical = domain.language == "hpdl" or problem.language == "hpdl"
+        configs = list(portfolio_for_cores(cores, hierarchical))
     if not args.quiet:
         if cores > machine:
             print(
@@ -242,13 +253,6 @@ def _solve(args: argparse.Namespace) -> int:
     if overrides:
         configs = [c.with_changes(**overrides) for c in configs]
 
-    total = args.memory_limit if args.memory_limit is not None else default_memory_limit()
-    if total is not None:
-        limit_process(hard_limit_mb(total))  # el grounding y lo que se busque en este proceso
-    domain = read_domain(args.domain)
-    problem = read_problem(args.problem, domain)
-    if args.delta is not None and args.delta <= 0:
-        raise ConfigError("--delta tiene que ser positivo")
     try:
         result = solve(
             domain,
@@ -295,6 +299,12 @@ def _report(result: PlanningResult) -> None:
         actions = (
             f"{len(task.actions) - 1} acciones, {len(task.processes)} procesos y "
             f"{len(task.events)} eventos, δ = {task.delta:g}"
+        )
+    elif isinstance(task, HTNTask):
+        primitive = sum(1 for action in task.actions if task.is_step(action))
+        actions = (
+            f"{primitive} acciones, {len(task.instances)} métodos y {len(task.inlines)} "
+            f"inlines instanciados"
         )
     else:
         actions = f"{len(task.actions)} acciones"
@@ -368,4 +378,7 @@ def _configs() -> int:
     for size, names in PORTFOLIOS.items():
         print(f"  {size}: {', '.join(names)}")
     print("  Con otro número de núcleos se usa el portfolio más grande que quepa.")
+    print("\nPortfolios de las tareas jerárquicas (HPDL):")
+    for size, names in HTN_PORTFOLIOS.items():
+        print(f"  {size}: {', '.join(names)}")
     return 0

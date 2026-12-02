@@ -1,4 +1,4 @@
-# JSON input format (version 8)
+# JSON input format (version 9)
 
 **English** · [Español](../es/formato-json.md)
 
@@ -498,6 +498,37 @@ The planner returns plans with `"kind": "plan"` (`pyplanner solve -f json`):
 - `violated` (optional, v6): instances of goal and constraint preferences that the plan
   violates, as `"name arg1 arg2"` (see
   [search-engine.md](search-engine.md#preferences-and-anytime-search)).
+
+A hierarchical plan (HPDL, v9) also carries the identifier of each action (`id`) and the
+decomposition of the goal network, like the IPC hierarchical format (see
+[HPDL](hpdl.md#solving)):
+
+```json
+{
+  "version": 9,
+  "kind": "plan",
+  "domain": "Taller",
+  "problem": "Lunes",
+  "cost": 3,
+  "steps": [
+    {"name": "cargar", "args": ["P1", "T1"], "id": 2},
+    {"name": "tornear", "args": ["P1"], "id": 5},
+    {"name": "descargar", "args": ["P1", "T1"], "id": 4}
+  ],
+  "decomposition": {
+    "root": [1],
+    "tasks": [
+      {"id": 1, "name": "Fabricar", "args": ["P1"], "method": "en-torno", "subtasks": [2, 3, 4]},
+      {"id": 3, "name": "Mecanizar", "args": ["P1"], "method": "rápido", "subtasks": [5]}
+    ]
+  }
+}
+```
+
+- `root`: the tasks of the goal network, by identifier.
+- `tasks`: each compound task of the plan, with the method that decomposes it and its
+  subtasks (actions or other compound tasks), by identifier. Inlines are not tasks: they do
+  not appear. Names keep their declared spelling.
 
 ## Errors
 

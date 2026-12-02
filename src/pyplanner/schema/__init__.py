@@ -16,7 +16,7 @@ from jsonschema.exceptions import ValidationError, best_match
 from pyplanner.errors import SchemaValidationError
 
 #: Versión más reciente del formato JSON que genera y acepta el planificador.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 #: Lo que solo puede aparecer en un documento HPDL (``"language": "hpdl"``): secciones del
 #: documento, operadores y claves de cualquier nodo.

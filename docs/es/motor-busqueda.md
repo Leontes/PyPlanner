@@ -1018,6 +1018,46 @@ cada uno contiene al anterior:
   a mitad de compilar dejaría la caché incompleta, y cada ejecución pagaría la compilación
   y la espera del cierre. Con `fork`, los hijos heredan los núcleos ya compilados.
 
+## Búsqueda jerárquica (HPDL)
+
+Con una tarea HPDL (ver [HPDL](hpdl.md#resolver)), el motor es el mismo, sobre otra tarea
+instanciada.
+
+**Grounding** (`grounding/htn.py`). Cada método es una pseudoacción con los parámetros de su
+tarea más sus variables, su precondición y ningún efecto; cada inline, otra con su condición
+y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en tres pasos:
+1. solo las tareas a las que se llega por nombre desde la red objetivo;
+2. la **composición relajada**: en el punto fijo relajado del grounder
+   (`relaxed_instances`, que no construye la tarea), cada primitiva consigue un hecho
+   `@done` de su tarea, y cada método exige los de las tareas de su red y consigue el de la
+   suya. Así un método vale si su precondición es alcanzable y su red se puede realizar, y
+   las variables que solo aparecen en sus subtareas quedan ligadas por ellas;
+3. de arriba abajo, solo lo que se alcanza desde la red objetivo.
+
+La tarea se instancia después con las instancias que quedan, cada esquema con la condición
+de ser una de ellas (un hecho estático que el grounder quita de la precondición).
+
+**Búsqueda** (`grounding/htn_task.py`). Un estado (`HTNState`) son los hechos, los valores y
+la red pendiente, un árbol inmutable y normalizado: dos estados con la misma red son iguales.
+Los pasos van sobre las primeras tareas de la red: una acción, una inline o un método, que
+cambia la tarea por su red. Si alguna de las primeras tareas es inmediata (`!`), solo esas.
+Una misma acción puede servir para dos tareas distintas de la red, con sucesores distintos:
+el paso se numera entonces por encima de las acciones (`acción + k·N`), y
+`GroundTask.action_at` lo descodifica.
+
+**Heurística** (`heuristics/htn.py`). La composición relajada como tarea clásica: además de
+los hechos del estado, `done` y `ok` por cada tarea. Las primitivas, las inlines y los métodos
+consiguen los dos de su tarea; los métodos exigen además los `done` de su red. El objetivo es
+fijo: todos los `ok` y el objetivo de estado. Al evaluar un estado se ponen ciertos los `ok`
+de las tareas que no están en su red, y cualquier heurística clásica estima lo que falta. En
+ella, los métodos y las inlines cuestan lo que un paso: con coste 0, el plan relajado no
+distingue las descomposiciones largas de las cortas, y h_FF se pierde en dominios como
+childsnack. Las admisibles (`hmax` y `blind`) usan su coste real, 0.
+
+**Portfolio.** Sin `-c`, las tareas jerárquicas usan sus propios portfolios
+(`HTN_PORTFOLIOS`): GBFS con h_FF y acciones útiles; con 2 núcleos, más GBFS con h_add; con
+3, más la perezosa con h_FF; con 4 o más, más la de objetivos pendientes aleatoria.
+
 ## Uso desde la terminal
 
 ```bash

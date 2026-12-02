@@ -4,21 +4,29 @@
 
 PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
-JSON (phase 1), checks it and turns it into its AST (phase 2). **It does not solve it yet.** The
-hierarchical engine is in preparation, and `pyplanner solve` says so and exits with code 2.
+JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
+hierarchical progression search, and the plan comes with its decomposition (see
+[Solving](#solving)). It does not accept all of HPDL yet: time, Python code, `:maintain` and
+SIADEX's search control are left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
 pyplanner check domain.hpdl problem.hpdl      # phases 1 and 2: check the task and summarize it
+pyplanner solve domain.hpdl problem.hpdl      # search for a plan and its decomposition
 ```
 
 ```python
 from pyplanner.frontend import read_domain, read_problem
+from pyplanner.planner import solve
+from pyplanner.search import PRESETS
 
 domain = read_domain("domain.hpdl")           # .hpdl: HPDL; .pddl: PDDL; .json: already converted
 problem = read_problem("problem.hpdl", domain)
 for task in domain.tasks:
     print(task.name, [method.name for method in task.methods])
+result = solve(domain, problem, [PRESETS["gbfs-tff-pref"]])
+if result.plan is not None:
+    print(result.plan.to_ipc())
 ```
 
 The reference is the HTN-PDDL 1.1 manual. Where the manual is not precise, PyPlanner follows
@@ -116,6 +124,59 @@ On top of PDDL's (unique names, types, arities, bound variables…):
 - a typed variable can only appear in a condition;
 - an HPDL problem needs an HPDL domain.
 
+## Solving
+
+`pyplanner solve` and `solve()` do three things with an HPDL task:
+
+1. **They ground** the actions, methods and inlines that may be useful. Only what is
+   reachable from the goal network and can be realized is grounded: a method is kept if its
+   precondition is reachable and every task in its network can be realized. This also binds
+   the variables of a method that only appear in its subtasks.
+2. **They search by progression.** A state is the state of the world plus the pending task
+   network. Each step applies, on one of the first tasks of the network, an action, an inline
+   or a method (which replaces the task with the method's network). The goal is the empty
+   network in a state that satisfies the problem's `:goal`, if there is one.
+3. **They validate the plan** by replaying the steps on the network, and **rebuild its
+   decomposition**.
+
+The heuristic is the **relaxed composition**: a classical task in which each method achieves
+its task if it achieves every task in its network. h_FF, h_add or goal-count are computed on
+it, and they estimate the cost of realizing the pending tasks. A pending task that cannot be
+realized even there is a dead end. By default, a portfolio of its own for hierarchical tasks
+is launched (`pyplanner configs` shows it). The details are in
+[Search engine](search-engine.md#hierarchical-search-hpdl).
+
+**Semantics.** PyPlanner follows the manual and what SIADEX does:
+- `[ ]` is the written order: SIADEX does not backtrack over it or interleave its tasks;
+- `< >` tries every order and interleaves the subtasks of its elements;
+- a `!` task must come right after the previous one. If a compound task has `!`, the first
+  tasks of the method that decomposes it have it too;
+- an inline that does not hold makes the method fail; according to the manual, a `:!inline`
+  does not: if its condition does not hold, it does nothing;
+- `bind` of a number replaces the variable with its expression, evaluated in the same state as
+  the condition that binds it.
+
+Methods and inlines cost nothing: the cost of the plan is the cost of its actions.
+
+**The plan** is written in the format of the IPC hierarchical track: the actions with their
+identifier, `root` with the tasks of the goal network and one line per compound task, with the
+method that decomposes it and its subtasks. Names keep their declared spelling:
+
+```text
+==>
+2 cargar P1 T1
+5 tornear P1
+4 descargar P1 T1
+root 1
+1 Fabricar P1 -> en-torno 2 3 4
+3 Mecanizar P1 -> rápido 5
+<==
+; cost = 3 (unit cost)
+```
+
+With `-f json`, the plan also carries the decomposition (see
+[JSON format](json-format.md#plan-output)).
+
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
@@ -126,14 +187,33 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - object functions;
 - multiple type inheritance (`a - (either b c)`).
 
+And when solving:
+- `:maintain` (literal protection) gives a "not yet" error;
+- a numeric variable bound by `bind` can only be used in the condition that binds it, after
+  the `bind`, and in the effect of that action or inline: using it in another inline of the
+  method gives a "not yet" error;
+- so does a typed variable inside `or`, `not`, `imply` or a quantifier;
+- SIADEX's search control is not applied yet: the cut (`!`), `:sortby` and `:random` are
+  treated as their formula, so every binding and every method is considered, and the plan
+  may be one SIADEX would not give. The `solve` summary warns about it;
+- some tasks are too large to ground: a method that receives from its caller a variable that
+  nothing else restricts (such as the destination of a path) is grounded with all its values.
+  The search then ends at the memory limit.
+
 ## JSON
 
-HPDL documents carry `"language": "hpdl"` and version 8 of the format. They are described in
+HPDL documents carry `"language": "hpdl"`; what HPDL adds to the format came in its version
+8, and the decomposition of plans in version 9. They are described in
 [JSON format](json-format.md#hpdl-v8).
 
 ## Trying it with the catalog
 
 The [PDDLDomains](https://github.com/Leontes/PDDLDomains) catalog translates its HTN
 collections from HDDL to HPDL (`pddldomains translate --to hpdl`). PyPlanner's tests translate
-the smallest problem of each collection, read it with both phases and compare the structure
-with the catalog's HPDL reader (`tests/test_hpdl_corpus.py`).
+the smallest problem of each collection, read it with both phases, compare the structure with
+the catalog's HPDL reader (`tests/test_hpdl_corpus.py`) and ground it
+(`tests/test_htn_grounding.py`).
+
+By default, the translator writes HDDL's partial order as `[ ]`, which in HPDL is the written
+order. Some partial-order problems only have a solution with another order: to solve them as
+in HDDL, translate with `< >` (the translator's `parallel` option, `angles`).

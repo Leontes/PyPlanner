@@ -1,4 +1,4 @@
-"""Esquema JSON v8: los documentos HPDL lo cumplen y lo de HPDL no entra en un documento PDDL."""
+"""Esquema JSON: los documentos HPDL lo cumplen y lo de HPDL no entra en un documento PDDL."""
 
 import copy
 from typing import Any
@@ -24,7 +24,7 @@ PDDL_DOMAIN = """
 @pytest.mark.parametrize("locations", [True, False])
 def test_hpdl_documents_follow_the_schema(text: str, locations: bool) -> None:
     document = parse_hpdl(text, "f.hpdl", locations=locations)
-    assert document["version"] == SCHEMA_VERSION == 8
+    assert document["version"] == SCHEMA_VERSION == 9
     validate_document(document)
 
 

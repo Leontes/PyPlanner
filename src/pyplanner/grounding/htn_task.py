@@ -119,12 +119,14 @@ class HTNTask(GroundTask):
             orden en que están escritos.
         instances: cada método, por el índice de su pseudoacción.
         inlines: los índices de las pseudoacciones de las inlines.
+        spelling: la grafía declarada de los nombres que no están en minúsculas.
     """
 
     primitive: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     methods: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     instances: Mapping[int, MethodInstance] = field(default_factory=dict)
     inlines: frozenset[int] = frozenset()
+    spelling: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
@@ -138,6 +140,7 @@ class HTNTask(GroundTask):
             methods=grounding.methods,
             instances=grounding.instances,
             inlines=grounding.inlines,
+            spelling=grounding.spelling,
         )
 
     # --- Pasos ------------------------------------------------------------------------------
@@ -152,6 +155,10 @@ class HTNTask(GroundTask):
         """El paso con ese número (ver el módulo): la acción, renumerada si ``k > 0``."""
         action = self.actions[index % len(self.actions)]
         return action if index == action.index else _renumbered(action, index)
+
+    def shown(self, name: str) -> str:
+        """El nombre con su grafía declarada."""
+        return self.spelling.get(name, name)
 
     def options(self, leaf: GroundTaskLeaf | GroundInlineLeaf) -> tuple[int, ...]:
         """Las acciones que pueden ir en una tarea de la red: las de una primitiva, los
@@ -181,12 +188,12 @@ class HTNTask(GroundTask):
         assert isinstance(state, HTNState)
         size = len(self.actions)
         base, k = self.actions[action.index % size], action.index // size
-        path, leaf = self._locate(state.network, base.index, k)
+        path, leaf = self.locate(state.network, base.index, k)
         instance = self.instances.get(base.index)
         if instance is not None:  # un método: no cambia los hechos
             sub = instance.network
             if leaf.immediate:
-                sub = _immediate_start(sub)
+                sub = immediate_start(sub)
             return HTNState(state.facts, state.values, replace_at(state.network, path, sub)), 0.0
         successor = GroundTask.apply(self, State(state.facts, state.values), base)
         if successor is None:
@@ -224,7 +231,7 @@ class HTNTask(GroundTask):
     def relaxation(self) -> GroundTask:
         return self.composition.task
 
-    def _locate(self, network: GroundNetwork, index: int, k: int) -> Eligible:
+    def locate(self, network: GroundNetwork, index: int, k: int) -> Eligible:
         """La ``k``-ésima tarea elegible en la que puede ir la acción ``index``."""
         for path, leaf in eligible(network):
             if index in self.options(leaf):
@@ -393,15 +400,15 @@ def replace_at(network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork
     return sequence(children)
 
 
-def _immediate_start(network: GroundNetwork) -> GroundNetwork:
+def immediate_start(network: GroundNetwork) -> GroundNetwork:
     """La red con sus primeras tareas inmediatas."""
     if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
         return network if network.immediate else replace(network, immediate=True)
     if isinstance(network, GroundSequence):
         if not network.children:
             return network
-        return GroundSequence((_immediate_start(network.children[0]), *network.children[1:]))
-    return permutation(_immediate_start(child) for child in network.children)
+        return GroundSequence((immediate_start(network.children[0]), *network.children[1:]))
+    return permutation(immediate_start(child) for child in network.children)
 
 
 def _holds(action: GroundAction, state: State) -> bool:
@@ -420,4 +427,4 @@ def _renumbered(action: GroundAction, index: int) -> GroundAction:
     return step
 
 
-__all__ = ["Composition", "HTNState", "HTNTask", "eligible", "replace_at"]
+__all__ = ["Composition", "HTNState", "HTNTask", "eligible", "immediate_start", "replace_at"]
