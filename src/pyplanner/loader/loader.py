@@ -123,6 +123,15 @@ from pyplanner.schema import validate_document
 JSON = Mapping[str, Any]
 
 
+def _reject_hpdl(document: JSON) -> None:
+    """La fase 2 de HPDL (tareas, métodos y redes) todavía no está: un documento HPDL se
+    rechaza con un error claro en lugar de cargarse a medias."""
+    if document.get("language") == "hpdl":
+        raise UnsupportedFeatureError(
+            "los documentos HPDL todavía no se pueden cargar: la fase 2 de HPDL está en preparación"
+        )
+
+
 def load_domain(document: JSON) -> Domain:
     """Convierte un documento JSON de dominio en un :class:`~pyplanner.loader.ast.Domain`.
 
@@ -133,6 +142,7 @@ def load_domain(document: JSON) -> Domain:
         SemanticError: si el dominio no es coherente.
     """
     validate_document(document)
+    _reject_hpdl(document)
     ctx = _Context(document)
     if document["kind"] != "domain":
         ctx.fail("se esperaba un documento de dominio", document, "kind")
@@ -227,6 +237,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         SemanticError: si el problema no es coherente con el dominio.
     """
     validate_document(document)
+    _reject_hpdl(document)
     ctx = _Context(document)
     if document["kind"] != "problem":
         ctx.fail("se esperaba un documento de problema", document, "kind")

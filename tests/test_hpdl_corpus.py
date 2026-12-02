@@ -104,3 +104,10 @@ def test_files_are_utf8(translated: list[tuple[str, str, str]], tmp_path: Path) 
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
     assert parse_hpdl_file(path)["kind"] in ("domain", "problem"), collection
+
+
+def test_documents_follow_the_schema(translated: list[tuple[str, str, str]]) -> None:
+    from pyplanner.schema import validate_document
+
+    for collection, name, text in translated:
+        validate_document(parse_hpdl(text, f"{collection}/{name}"))

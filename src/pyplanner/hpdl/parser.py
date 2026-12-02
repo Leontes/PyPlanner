@@ -43,9 +43,10 @@ from pyplanner.errors import PDDLSyntaxError
 from pyplanner.hpdl.sexpr import Bracket, Code, Name, Text, parse_sexprs
 from pyplanner.pddl.parser import JSONDict, _Parser
 from pyplanner.pddl.sexpr import SExpr, SList, Symbol
+from pyplanner.schema import SCHEMA_VERSION
 
-#: Versión del formato JSON de los documentos HPDL.
-HPDL_SCHEMA_VERSION = 8
+#: Versión del formato JSON de los documentos HPDL (la 8 introdujo HPDL).
+HPDL_SCHEMA_VERSION = SCHEMA_VERSION
 
 #: Los requisitos de HPDL (manual de HTN-PDDL 1.1, sección 17, con la grafía de SIADEX).
 HPDL_REQUIREMENTS: frozenset[str] = frozenset(
@@ -705,6 +706,8 @@ class _HPDLParser(_Parser):
             raise PDDLSyntaxError(
                 "falta la red objetivo (:tasks-goal :tasks ...)", self._start(sections)
             )
+        if document["goal"] is None:
+            del document["goal"]  # el objetivo de estado es opcional en HPDL
         return document
 
     def _tasks_goal(self, section: SList, document: JSONDict) -> None:
