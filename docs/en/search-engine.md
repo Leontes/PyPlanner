@@ -1054,10 +1054,10 @@ collections (736 problems translated to HPDL, 60 s each). Each one contains the 
 
 | Cores | Searches | What is added |
 |-------|----------|---------------|
-| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one: 368 problems, and the only one that solves every transport problem |
-| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves childsnack and barman where the others get stuck (389) |
-| 3 | + `wastar-add-3` | WA* with h_add (393) |
-| 4 | + `gbfs-tff-pref` | GBFS with h_FF and preferred operators (394) |
+| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one: 402 problems, and the only one that solves every transport problem |
+| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves childsnack, barman and towers where the others get stuck (427) |
+| 3 | + `wastar-add-3` | WA* with h_add (431) |
+| 4 | + `gbfs-tff-pref` | GBFS with h_FF and preferred operators (432) |
 
 With 4 cores, everything that any of the seven solves is solved, so with more cores the
 4-core one is used.

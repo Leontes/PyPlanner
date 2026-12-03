@@ -329,8 +329,8 @@ DEFAULT_PORTFOLIO = PORTFOLIOS[DEFAULT_CORES]
 #:
 #: * 1 núcleo: GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual
 #:   (la única que resuelve todos los transport);
-#: * 2: + la más barata y aleatoria (tareas pendientes), que resuelve childsnack y barman
-#:   donde se atascan las demás;
+#: * 2: + la más barata y aleatoria (tareas pendientes), que resuelve childsnack, barman y
+#:   towers donde se atascan las demás;
 #: * 3: + WA* con h_add;
 #: * 4: + GBFS con h_FF y acciones útiles. Con los cuatro se resuelve todo lo que resuelve
 #:   alguna de las siete, así que con más núcleos se usa este.

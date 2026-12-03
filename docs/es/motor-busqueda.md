@@ -1061,10 +1061,10 @@ contiene al anterior:
 
 | Núcleos | Búsquedas | Qué se añade |
 |---------|-----------|--------------|
-| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual: 368 problemas, y la única que resuelve todos los transport |
-| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve childsnack y barman donde las demás se atascan (389) |
-| 3 | + `wastar-add-3` | WA* con h_add (393) |
-| 4 | + `gbfs-tff-pref` | GBFS con h_FF y acciones útiles (394) |
+| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual: 402 problemas, y la única que resuelve todos los transport |
+| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve childsnack, barman y towers donde las demás se atascan (427) |
+| 3 | + `wastar-add-3` | WA* con h_add (431) |
+| 4 | + `gbfs-tff-pref` | GBFS con h_FF y acciones útiles (432) |
 
 Con 4 núcleos se resuelve todo lo que resuelve alguna de las siete, así que con más se usa el
 de 4.
