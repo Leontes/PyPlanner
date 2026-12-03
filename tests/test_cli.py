@@ -156,6 +156,8 @@ def test_configs_lists_presets(capsys: pytest.CaptureFixture[str]) -> None:
     assert "exploración type-based" in out
     assert "astar-hmax" in out and "óptima" in out
     assert "1: bfws-tff-pref" in out
+    assert "Portfolios de las tareas jerárquicas (HPDL):" in out
+    assert "4: gbfs-tff-pref-tb, gbfs-goalcount-rnd, wastar-add-3, gbfs-tff-pref" in out
 
 
 @pytest.fixture
@@ -207,7 +209,7 @@ def obra_task(tmp_path: Path) -> tuple[Path, Path]:
 def test_solve_hpdl(obra_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["solve", "-j", "1", *map(str, obra_task)]) == 0
     captured = capsys.readouterr()
-    assert "gbfs-tff-pref" in captured.err and "métodos" in captured.err
+    assert "1 búsqueda(s): gbfs-tff-pref-tb" in captured.err and "métodos" in captured.err
     lines = captured.out.splitlines()
     assert lines[0] == "==>" and "<==" in lines
     actions = [line for line in lines[1 : lines.index("<==")] if " -> " not in line]

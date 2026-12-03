@@ -322,17 +322,23 @@ DEFAULT_PORTFOLIO = PORTFOLIOS[DEFAULT_CORES]
 
 
 #: Portfolios de las tareas jerárquicas (HPDL), por número de núcleos. Todas sus heurísticas
-#: se calculan sobre la composición relajada (ver :mod:`pyplanner.heuristics.htn`):
+#: se calculan sobre la composición relajada (ver :mod:`pyplanner.heuristics.htn`). Elegidos
+#: midiendo 7 configuraciones en las 38 colecciones HTN del catálogo PDDLDomains (las de orden
+#: total y parcial de las IPC 2020 y 2023, 736 problemas traducidos a HPDL), 60 s cada una.
+#: Cada uno contiene al anterior y añade la que más problemas resuelve de nuevo:
 #:
-#: * 1 núcleo: GBFS con h_FF y acciones útiles;
-#: * 2: + GBFS con h_add, que guía mejor en algunos dominios (childsnack);
-#: * 3: + la búsqueda perezosa con h_FF;
-#: * 4: + la más barata y aleatoria (tareas pendientes).
+#: * 1 núcleo: GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual
+#:   (la única que resuelve todos los transport);
+#: * 2: + la más barata y aleatoria (tareas pendientes), que resuelve childsnack y barman
+#:   donde se atascan las demás;
+#: * 3: + WA* con h_add;
+#: * 4: + GBFS con h_FF y acciones útiles. Con los cuatro se resuelve todo lo que resuelve
+#:   alguna de las siete, así que con más núcleos se usa este.
 HTN_PORTFOLIOS: dict[int, tuple[str, ...]] = {
-    1: ("gbfs-tff-pref",),
-    2: ("gbfs-tff-pref", "gbfs-add"),
-    3: ("gbfs-tff-pref", "gbfs-add", "lazy-ff-pref"),
-    4: ("gbfs-tff-pref", "gbfs-add", "lazy-ff-pref", "gbfs-goalcount-rnd"),
+    1: ("gbfs-tff-pref-tb",),
+    2: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd"),
+    3: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "wastar-add-3"),
+    4: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "wastar-add-3", "gbfs-tff-pref"),
 }
 
 

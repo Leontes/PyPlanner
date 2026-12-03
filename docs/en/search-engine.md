@@ -1048,9 +1048,19 @@ inlines cost one step: with cost 0, the relaxed plan does not tell long decompos
 short ones, and h_FF gets lost in domains such as childsnack. The admissible ones (`hmax` and
 `blind`) use their real cost, 0.
 
-**Portfolio.** Without `-c`, hierarchical tasks use their own portfolios (`HTN_PORTFOLIOS`):
-GBFS with h_FF and preferred operators; with 2 cores, plus GBFS with h_add; with 3, plus the
-lazy search with h_FF; with 4 or more, plus the random pending-goals search.
+**Portfolio.** Without `-c`, hierarchical tasks use their own portfolios (`HTN_PORTFOLIOS`),
+chosen by measuring 7 configurations on the catalog's 38 total- and partial-order HTN
+collections (736 problems translated to HPDL, 60 s each). Each one contains the previous one:
+
+| Cores | Searches | What is added |
+|-------|----------|---------------|
+| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one: 368 problems, and the only one that solves every transport problem |
+| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves childsnack and barman where the others get stuck (389) |
+| 3 | + `wastar-add-3` | WA* with h_add (393) |
+| 4 | + `gbfs-tff-pref` | GBFS with h_FF and preferred operators (394) |
+
+With 4 cores, everything that any of the seven solves is solved, so with more cores the
+4-core one is used.
 
 ## Command-line usage
 

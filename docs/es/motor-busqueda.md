@@ -1055,8 +1055,19 @@ distingue las descomposiciones largas de las cortas, y h_FF se pierde en dominio
 childsnack. Las admisibles (`hmax` y `blind`) usan su coste real, 0.
 
 **Portfolio.** Sin `-c`, las tareas jerárquicas usan sus propios portfolios
-(`HTN_PORTFOLIOS`): GBFS con h_FF y acciones útiles; con 2 núcleos, más GBFS con h_add; con
-3, más la perezosa con h_FF; con 4 o más, más la de objetivos pendientes aleatoria.
+(`HTN_PORTFOLIOS`), elegidos midiendo 7 configuraciones en las 38 colecciones HTN de orden
+total y parcial del catálogo (736 problemas traducidos a HPDL, 60 s cada una). Cada uno
+contiene al anterior:
+
+| Núcleos | Búsquedas | Qué se añade |
+|---------|-----------|--------------|
+| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual: 368 problemas, y la única que resuelve todos los transport |
+| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve childsnack y barman donde las demás se atascan (389) |
+| 3 | + `wastar-add-3` | WA* con h_add (393) |
+| 4 | + `gbfs-tff-pref` | GBFS con h_FF y acciones útiles (394) |
+
+Con 4 núcleos se resuelve todo lo que resuelve alguna de las siete, así que con más se usa el
+de 4.
 
 ## Uso desde la terminal
 

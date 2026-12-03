@@ -16,6 +16,7 @@ from pyplanner.planner import solve
 from pyplanner.search import (
     DEFAULT_CORES,
     DEFAULT_PORTFOLIO,
+    HTN_PORTFOLIOS,
     PORTFOLIOS,
     PRESETS,
     ConfigError,
@@ -147,6 +148,19 @@ def test_portfolios_by_cores() -> None:
 )
 def test_portfolio_for_cores(cores: int, size: int) -> None:
     assert [c.name for c in portfolio_for_cores(cores)] == list(PORTFOLIOS[size])
+
+
+@pytest.mark.parametrize(("cores", "size"), [(1, 1), (2, 2), (3, 3), (4, 4), (6, 4), (64, 4)])
+def test_hierarchical_portfolio_for_cores(cores: int, size: int) -> None:
+    configs = portfolio_for_cores(cores, hierarchical=True)
+    assert [c.name for c in configs] == list(HTN_PORTFOLIOS[size])
+
+
+def test_hierarchical_portfolios_grow() -> None:
+    sizes = sorted(HTN_PORTFOLIOS)
+    for smaller, larger in zip(sizes, sizes[1:], strict=False):
+        assert HTN_PORTFOLIOS[larger][: len(HTN_PORTFOLIOS[smaller])] == HTN_PORTFOLIOS[smaller]
+    assert all(set(names) <= set(PRESETS) for names in HTN_PORTFOLIOS.values())
 
 
 def test_portfolio_for_zero_cores() -> None:
