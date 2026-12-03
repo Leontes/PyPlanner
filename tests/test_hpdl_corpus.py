@@ -15,32 +15,16 @@ from typing import Any
 
 import pytest
 
-from pyplanner.errors import PDDLError, UndeclaredRequirementError, UnsupportedFeatureError
+from pyplanner.errors import PDDLError, UnsupportedFeatureError
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from tests.catalog import htn_instances, translated_htn, translated_htn_problems
 
 #: Lo que todavía no carga en la fase 2, por colección: el error y un trozo de su mensaje.
 #:
-#: * La traducción del catálogo (``v1.3-hpdl``) escribe ``(not (and ...))`` en los efectos
-#:   condicionales sin declarar ``:disjunctive-preconditions``, que el modo estricto exige. Es
-#:   un fallo del traductor; cuando se corrija en el catálogo, estas colecciones cargarán.
 #: * um-translog usa herencia múltiple de tipos, que PyPlanner todavía no admite.
 #: * HDDL 2.1 tiene acciones durativas, y el tiempo de HPDL todavía no se admite.
 KNOWN: dict[str, tuple[type[PDDLError], str]] = {
-    **{
-        collection: (UndeclaredRequirementError, ":disjunctive-preconditions")
-        for collection in (
-            "ipc-2020-htn-partial-order/monroe-fully-observable",
-            "ipc-2020-htn-partial-order/monroe-partially-observable",
-            "ipc-2020-htn-total-order/hiking",
-            "ipc-2020-htn-total-order/monroe-fully-observable",
-            "ipc-2020-htn-total-order/monroe-partially-observable",
-            "ipc-2020-htn-total-order/snake",
-            "ipc-2020-htn-total-order/towers",
-            "ipc-2023-htn-total-order/snake",
-        )
-    },
     "ipc-2020-htn-partial-order/um-translog": (UnsupportedFeatureError, "herencia múltiple"),
     "hddl-2.1/satellite": (UnsupportedFeatureError, "acción durativa"),
     "hddl-2.1/transport": (UnsupportedFeatureError, "acción durativa"),

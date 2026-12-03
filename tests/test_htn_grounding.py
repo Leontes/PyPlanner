@@ -231,14 +231,22 @@ def test_network_normalization() -> None:
     assert permutation([b, a]) == permutation([a, b])
 
 
-#: Colecciones del catálogo demasiado grandes para instanciarlas en los tests: freecell da
-#: unas 138 000 acciones (unos 25 s), y minecraft no cabe en memoria porque sus métodos
-#: reciben el destino de quien los llama, y de abajo arriba se prueban todos los destinos.
+#: Colecciones del catálogo demasiado grandes para instanciarlas en los tests:
+#:
+#: * freecell da unas 138 000 acciones (unos 25 s); monroe, unas 117 000 (unos 21 s cada una
+#:   de las cuatro); snake de 2023, unas 456 000 (más de 2 minutos);
+#: * minecraft no cabe en memoria: sus métodos reciben el destino de quien los llama, y de abajo
+#:   arriba se prueban todos los destinos.
 TOO_BIG = frozenset(
     {
         "ipc-2020-htn-total-order/freecell-learned-ecai-16",
         "ipc-2020-htn-total-order/minecraft-player",
         "ipc-2020-htn-total-order/minecraft-regular",
+        "ipc-2020-htn-partial-order/monroe-fully-observable",
+        "ipc-2020-htn-partial-order/monroe-partially-observable",
+        "ipc-2020-htn-total-order/monroe-fully-observable",
+        "ipc-2020-htn-total-order/monroe-partially-observable",
+        "ipc-2023-htn-total-order/snake",
     }
 )
 
