@@ -1,7 +1,7 @@
 """Grounding de las tareas HPDL: tareas compuestas, métodos y redes de tareas instanciados.
 
-La búsqueda jerárquica (:mod:`pyplanner.search.htn`) avanza por la red de tareas pendiente:
-aplica una tarea primitiva o una inline, o descompone una tarea compuesta con uno de sus
+La búsqueda jerárquica (:mod:`pyplanner.grounding.htn_task`) avanza por la red de tareas
+pendiente: aplica una tarea primitiva o una inline, o descompone una tarea compuesta con uno de sus
 métodos. Este módulo instancia todo lo que hace falta para eso aprovechando el grounding de las
 acciones (:mod:`pyplanner.grounding.grounder`):
 
@@ -17,16 +17,16 @@ acciones (:mod:`pyplanner.grounding.grounder`):
   donde se usa. ``bind`` de un objeto es una igualdad. El corte, ``:sortby`` y ``:print`` solo
   controlan la búsqueda de SIADEX: aquí cuentan como su fórmula (``:print``, como cierto). Una
   variable con tipo en un literal (``TypeTest``) estrecha el tipo del parámetro.
-* **Poda, en tres pasos.** Primero, por nombre: solo las tareas a las que se llega desde la red
-  objetivo. Después, la composición relajada (:class:`_Builder`): una instancia de un método
-  vale si su precondición es alcanzable en la relajación y todas sus tareas se pueden
-  realizar, de abajo arriba; así se ligan también las variables que solo aparecen en las
-  subtareas. Por último, de arriba abajo, solo queda lo que se alcanza desde la red objetivo.
-  La tarea se instancia entonces con esas instancias y nada más.
-
-Lo que no se poda de abajo arriba sigue siendo mucho en algunos dominios: un método que recibe
-de quien lo llama una variable que no restringe nada más (como el destino de un camino) se
-instancia con todos sus valores.
+* **Variables locales.** Una variable de un método que solo usa una de sus subtareas se elige
+  en una tarea auxiliar que la envuelve (:meth:`_Builder.split_locals`), para que las
+  elecciones independientes de las subtareas se sumen en vez de multiplicarse.
+* **Poda.** Primero, por nombre: solo las tareas a las que se llega desde la red objetivo.
+  Después, la composición relajada guiada por la demanda (:meth:`_Builder.composition`): una
+  instancia de un método vale si alguien pide su tarea con esos argumentos, su precondición es
+  alcanzable en la relajación y todas sus tareas se pueden realizar; así se ligan las variables
+  que solo aparecen en las subtareas y las que solo reciben su valor desde arriba. Por último,
+  de arriba abajo, solo queda lo que se alcanza desde la red objetivo. La tarea se instancia
+  entonces con esas instancias y nada más.
 
 Las redes instanciadas son árboles inmutables sin identificadores, para que dos estados de
 búsqueda con la misma red pendiente sean iguales. En lo clásico, ``[ ]`` es una secuencia (SIADEX
@@ -383,10 +383,37 @@ def _narrowed(parameters: tuple[Parameter, ...], tests: list[TypeTest]) -> tuple
 DONE = "@done"
 APPLIED = "@applied"
 ALLOWED = "@allowed"
+WANT = "@want"
+#: Marca del adornamiento en los nombres de los esquemas y de los hechos de demanda
+#: (``tarea@^0.2``: los argumentos 0 y 2 llegan ligados).
+ADORNED = "^"
+
+#: Un adornamiento: las posiciones de los argumentos de una tarea que llegan ligados.
+Adornment = frozenset[int]
 
 
 def _aux(prefix: str, name: str) -> str:
     return f"{prefix}{SEPARATOR}{name}"
+
+
+def _adorned(name: str, bound: Adornment) -> str:
+    return f"{name}{SEPARATOR}{ADORNED}{'.'.join(map(str, sorted(bound)))}"
+
+
+def _want(task: str, bound: Adornment) -> str:
+    return _aux(WANT, _adorned(task, bound))
+
+
+@dataclass(frozen=True)
+class _Demand:
+    """Lo que una subtarea de un método recibe ligado, con un adornamiento de su tarea: las
+    posiciones de sus argumentos (``bound``) y los átomos de la precondición que las ligan
+    (``atoms``, los conectados con la subtarea)."""
+
+    index: int
+    call: TaskCall
+    atoms: tuple[Formula, ...]
+    bound: Adornment
 
 
 @dataclass(frozen=True)
@@ -429,13 +456,16 @@ class _Selection:
 
 
 class _Builder:
-    """Instancia la tarea en dos pasadas del grounder.
+    """Instancia la tarea en dos pasadas del grounder (después de separar las variables
+    locales de los métodos y de quedarse con lo que se alcanza por nombre).
 
-    1. **Composición relajada.** Cada primitiva añade ``@done@a(args)``; cada método exige los
-       ``@done`` de sus subtareas y, si sus inlines se cumplen, añade el de su tarea. Así la
-       alcanzabilidad relajada liga las variables que solo aparecen en las subtareas (sin probar
-       todos los objetos de su tipo) y descarta lo que no se puede realizar. Después se poda de
-       arriba abajo desde la red objetivo.
+    1. **Composición relajada, guiada por la demanda.** Cada primitiva añade ``@done@a(args)``;
+       cada método exige los ``@done`` de sus subtareas y, si sus inlines se cumplen, añade el
+       de su tarea. Cada tarea, además, solo se instancia con los argumentos con que alguien la
+       pide (``@want``). Así la alcanzabilidad relajada liga las variables que solo aparecen en
+       las subtareas o que solo reciben su valor desde arriba, sin probar todos los objetos de
+       su tipo, y descarta lo que no se puede realizar. Después se poda de arriba abajo desde
+       la red objetivo.
     2. **La tarea.** Los esquemas originales, cada uno con la condición de ser una de las
        instancias que han quedado (``@allowed@esquema``, un hecho estático que el grounder
        quita de la precondición).
@@ -487,8 +517,11 @@ class _Builder:
         self.add_method(
             ROOT, "goal", 0, self.problem.goal_variables, And(), self.problem.tasks_goal
         )
+        self.split_locals()
         self.keep_relevant()
-        keys = sorted(relaxed_instances(*self.composition()))
+        origin: dict[str, str | None] = {}
+        reached = relaxed_instances(*self.composition(origin))
+        keys = sorted({(o, args) for name, args in reached if (o := origin[name]) is not None})
         composed = self.select({key: [i] for i, key in enumerate(keys)})
         allowed = {keys[i] for i in composed.actions()}
         final = self.ground(*self.restricted(allowed))
@@ -534,6 +567,178 @@ class _Builder:
             tuple(inlines),
         )
 
+    def split_locals(self) -> None:
+        """Separa las variables locales de cada método: las que solo usa una de sus subtareas.
+
+        Una variable de un método es local de una subtarea si solo aparece en ella (no en la
+        tarea, en otra subtarea ni en una inline) y todo lo que la precondición dice de ella son
+        literales que valen lo mismo cuando empieza la subtarea que cuando se aplica el método:
+        los estáticos (los que ninguna acción ni inline cambia, como los tipos) y, si ninguna
+        red tiene bloques sin orden (``< >``, donde se intercalarían otras tareas), también los
+        que no cambia nada de lo que va antes de la subtarea en la red del método. Su valor
+        puede elegirse entonces más tarde: se elige en una tarea auxiliar
+        (``tarea@método@aux<k>``) que envuelve la subtarea, con un solo método (``pick``) que
+        lleva esos literales. Así las elecciones independientes de las subtareas se suman en vez
+        de multiplicarse: un método que elige el pan y el relleno de un bocadillo para cada niño
+        ya no se instancia con todas las combinaciones de niño, pan y relleno. Las tareas
+        auxiliares no salen en la descomposición del plan.
+        """
+        static = self.static_predicates()
+        methods = [s for s in self.schemas.values() if s.kind == "method"]
+        ordered = not any(_has_permutation(s.network) for s in methods if s.network is not None)
+        effects = self.task_effects() if ordered else {}
+        for schema in methods:
+            self.split_method(schema, static, effects if ordered else None)
+
+    def task_effects(self) -> dict[str, frozenset[str]]:
+        """Los predicados que puede cambiar cada tarea: los de las acciones e inlines a las que
+        se llega al descomponerla."""
+        effects: dict[str, set[str]] = {
+            name: set(_changed(s.effect)) for name, s in self.schemas.items() if s.kind == "action"
+        }
+        methods = self.methods_by_task()
+        for task in methods:
+            effects.setdefault(task, set())
+        changed = True
+        while changed:
+            changed = False
+            for task, schemas in methods.items():
+                for method in schemas:
+                    assert method.network is not None
+                    new = set().union(*(effects.get(c.name, ()) for c in _calls(method.network)))
+                    for inline, _ in method.inlines:
+                        new.update(_changed(self.schemas[inline].effect))
+                    if not new <= effects[task]:
+                        effects[task] |= new
+                        changed = True
+        return {task: frozenset(found) for task, found in effects.items()}
+
+    def static_predicates(self) -> frozenset[str]:
+        """Los predicados que no cambia ninguna acción ni inline (ni son derivados)."""
+        changed = set(self.domain.derived_predicates)
+        for schema in self.schemas.values():
+            if schema.kind in ("action", "inline"):
+                changed.update(_changed(schema.effect))
+        return frozenset(p.name for p in self.domain.predicates) - changed
+
+    def split_method(
+        self,
+        schema: _Schema,
+        static: frozenset[str],
+        effects: Mapping[str, frozenset[str]] | None,
+    ) -> None:
+        """Separa las variables locales de un método (ver :meth:`split_locals`). Con
+        ``effects`` (lo que puede cambiar cada tarea), las redes no tienen bloques sin orden."""
+        assert schema.network is not None
+        calls = list(_calls(schema.network))
+        # Lo que puede cambiar antes de empezar cada subtarea: lo que va antes en la red.
+        before: list[set[str]] = []
+        if effects is not None:
+            seen: set[str] = set()
+            inline_names = iter(name for name, _ in schema.inlines)
+            for leaf in _leaves_in_order(schema.network):
+                if isinstance(leaf, TaskCall):
+                    before.append(set(seen))
+                    seen |= effects.get(leaf.name, frozenset())
+                else:
+                    seen.update(_changed(self.schemas[next(inline_names)].effect))
+
+        def movable(conjunct: Formula, index: int) -> bool:
+            if _static_literal(conjunct, static):
+                return True
+            if effects is None or not _literal(conjunct):
+                return False
+            return not ({a.predicate for a in _atoms_of(conjunct)} & before[index])
+
+        task_vars = {p.name for p in schema.parameters[: schema.task_arity]}
+        inline_vars = {
+            v.name
+            for name, _ in schema.inlines
+            for part in (self.schemas[name].precondition, self.schemas[name].effect)
+            for v in _all_variables(part)
+        }
+        where: dict[str, set[int]] = {}
+        for index, call in enumerate(calls):
+            for arg in call.args:
+                if isinstance(arg, Variable):
+                    where.setdefault(arg.name, set()).add(index)
+        conjuncts = list(_conjuncts(schema.precondition))
+        local = {
+            v: next(iter(calls_of))
+            for v, calls_of in where.items()
+            if len(calls_of) == 1 and v not in task_vars and v not in inline_vars
+        }
+        # Lo que la precondición dice de una variable local tiene que ser estático y no puede
+        # mezclarla con las locales de otra subtarea.
+        changed = True
+        while changed:
+            changed = False
+            for conjunct in conjuncts:
+                names = {v.name for v in _all_variables(conjunct)}
+                mine = {local[v] for v in names if v in local}
+                if not mine:
+                    continue
+                if len(mine) > 1 or not movable(conjunct, next(iter(mine))):
+                    for v in names & local.keys():
+                        del local[v]
+                    changed = True
+        if not local:
+            return
+        by_call: dict[int, set[str]] = {}
+        for v, index in local.items():
+            by_call.setdefault(index, set()).add(v)
+        # Solo sirve si el método tiene más variables (que no sean de su tarea) con las que se
+        # multiplicarían: si no, la auxiliar elegiría lo mismo que el método.
+        own = {p.name for p in schema.parameters} - task_vars
+        by_call = {i: names for i, names in by_call.items() if own - names}
+        local = {v: i for v, i in local.items() if i in by_call}
+        if not local:
+            return
+        types = {p.name: p for p in schema.parameters}
+        moved_all: list[Formula] = []
+        replacement: dict[int, TaskCall] = {}
+        for index, names in sorted(by_call.items()):
+            call = calls[index]
+            moved = [c for c in conjuncts if {v.name for v in _all_variables(c)} & names]
+            moved_all += moved
+            interface: list[str] = []
+            for part in (call, *moved):
+                for variable in _all_variables(part):
+                    if variable.name not in names and variable.name not in interface:
+                        interface.append(variable.name)
+            aux = f"{schema.name}{SEPARATOR}aux{index}"
+            outer = tuple(types[v] for v in interface)
+            inner = tuple(types[v] for v in sorted(names, key=list(types).index))
+            self.task_parameters[aux] = outer
+            self.order[(aux, "pick")] = 0
+            self.schemas[f"{aux}{SEPARATOR}pick"] = _Schema(
+                f"{aux}{SEPARATOR}pick",
+                "method",
+                (*outer, *inner),
+                And(tuple(moved)),
+                And(),
+                aux,
+                "pick",
+                TaskCall(call.name, call.args, call.primitive),
+                len(outer),
+            )
+            replacement[index] = TaskCall(
+                aux, tuple(Variable(v) for v in interface), False, call.immediate
+            )
+        removed = set(local)
+        remaining = tuple(c for c in conjuncts if c not in moved_all)
+        parameters = tuple(p for p in schema.parameters if p.name not in removed)
+        self.schemas[schema.name] = replace(
+            schema,
+            parameters=parameters,
+            precondition=And(remaining),
+            network=_replace_calls(schema.network, replacement, iter(range(len(calls)))),
+        )
+        for name, _ in schema.inlines:
+            inline = self.schemas[name]
+            kept = tuple(p for p in inline.parameters if p.name not in removed)
+            self.schemas[name] = replace(inline, parameters=kept)
+
     def keep_relevant(self) -> None:
         """Deja solo los esquemas de las tareas a las que se llega desde la red objetivo (por
         nombre, sin mirar los argumentos): las demás no pueden salir en ningún plan."""
@@ -569,17 +774,65 @@ class _Builder:
         ground, _ = ground_with_context(domain, problem, keep=keep)
         return ground
 
-    def composition(self) -> tuple[Domain, Problem]:
-        """La pasada de la composición relajada."""
+    def demand(self) -> dict[str, set[Adornment]]:
+        """Los adornamientos de cada tarea (compuesta o primitiva) a los que se llega desde la
+        red objetivo: qué posiciones de sus argumentos pueden llegarle ligadas."""
+        methods = self.methods_by_task()
+        result: dict[str, set[Adornment]] = {ROOT: {frozenset()}}
+        pending: list[tuple[str, Adornment]] = [(ROOT, frozenset())]
+        while pending:
+            task, bound = pending.pop()
+            for schema in methods.get(task, ()):
+                for demand in _demands(schema, bound):
+                    known = result.setdefault(demand.call.name, set())
+                    if demand.bound not in known:
+                        known.add(demand.bound)
+                        pending.append((demand.call.name, demand.bound))
+        return result
+
+    def methods_by_task(self) -> dict[str, list[_Schema]]:
+        methods: dict[str, list[_Schema]] = {}
+        for schema in self.schemas.values():
+            if schema.kind == "method":
+                methods.setdefault(schema.task, []).append(schema)
+        return methods
+
+    def composition(self, origin: dict[str, str | None]) -> tuple[Domain, Problem]:
+        """La pasada de la composición relajada, guiada por la demanda (como los *magic sets*
+        de Datalog).
+
+        Cada tarea, compuesta o primitiva, se copia por cada adornamiento con el que se la
+        llama, y cada copia exige su hecho ``@want``: que alguien la pida con esos argumentos.
+        Por cada subtarea de un método hay una regla más (``…@want<k>``) que la pide con lo
+        que ligan los argumentos ligados de su tarea y los átomos de la precondición
+        conectados con ella. Así una variable que solo recibe su valor desde arriba (el
+        destino de un camino, una constante que pasa el método) no se prueba con todos los
+        objetos de su tipo. ``origin`` recibe el esquema original de cada copia (``None``
+        en las reglas de la demanda).
+        """
+        demand = self.demand()
         predicates = list(self.domain.predicates)
         predicates += [Predicate(_aux(DONE, t), p) for t, p in self.task_parameters.items()]
+        for task, adornments in demand.items():
+            parameters = self.task_parameters.get(task)
+            if parameters is None:
+                parameters = self.schemas[task].parameters
+            predicates += [
+                Predicate(_want(task, bound), tuple(parameters[j] for j in sorted(bound)))
+                for bound in adornments
+            ]
         actions = []
         for schema in self.schemas.values():
             done = Atom(_aux(DONE, schema.name), schema.variables)
             if schema.kind == "action":
                 predicates.append(Predicate(done.predicate, schema.parameters))
                 effect = And((schema.effect, done))
-                actions.append(Action(schema.name, schema.parameters, schema.precondition, effect))
+                for bound in demand.get(schema.name, ()):
+                    want = Atom(_want(schema.name, bound), _at(schema.variables, bound))
+                    name = _adorned(schema.name, bound)
+                    origin[name] = schema.name
+                    precondition = And((want, schema.precondition))
+                    actions.append(Action(name, schema.parameters, precondition, effect))
             elif schema.kind == "method":
                 assert schema.network is not None
                 applied = Atom(_aux(APPLIED, schema.name), schema.variables)
@@ -594,20 +847,35 @@ class _Builder:
                     if not never_fails
                 )
                 result = When(And(inlines), task_done) if inlines else task_done
-                precondition = And((schema.precondition, *subtasks))
-                actions.append(
-                    Action(schema.name, schema.parameters, precondition, And((applied, result)))
-                )
+                for bound in demand.get(schema.task, ()):
+                    want = Atom(_want(schema.task, bound), _at(schema.variables, bound))
+                    name = _adorned(schema.name, bound)
+                    origin[name] = schema.name
+                    precondition = And((want, schema.precondition, *subtasks))
+                    effect = And((applied, result))
+                    actions.append(Action(name, schema.parameters, precondition, effect))
+                    for item in _demands(schema, bound):
+                        rule = f"{name}{SEPARATOR}{WANT[1:]}{item.index}"
+                        origin[rule] = None
+                        asked = Atom(
+                            _want(item.call.name, item.bound), _at(item.call.args, item.bound)
+                        )
+                        body = (want, *item.atoms)
+                        used = {v.name for part in (*body, asked) for v in _variables_of(part)}
+                        parameters = tuple(p for p in schema.parameters if p.name in used)
+                        actions.append(Action(rule, parameters, And(body), asked))
             else:
                 predicates.append(Predicate(done.predicate, schema.parameters))
                 applied = Atom(_aux(APPLIED, schema.owner), schema.variables)
+                origin[schema.name] = schema.name
                 precondition = And((schema.precondition, applied))
                 effect = And((schema.effect, done))
                 actions.append(Action(schema.name, schema.parameters, precondition, effect))
         domain = replace(
             self.domain, predicates=tuple(predicates), actions=tuple(actions), tasks=()
         )
-        return domain, self.problem
+        root = Atom(_want(ROOT, frozenset()), ())
+        return domain, replace(self.problem, init=self.problem.init | {root})
 
     def restricted(self, allowed: set[TaskKey]) -> tuple[Domain, Problem]:
         """La pasada de la tarea, con solo las instancias de ``allowed``."""
@@ -725,11 +993,166 @@ class _Builder:
         ]
 
 
+def _demands(schema: _Schema, bound: Adornment) -> Iterator[_Demand]:
+    """Lo que recibe ligado cada subtarea de un método cuando su tarea llega con los
+    argumentos de ``bound`` ligados.
+
+    Una variable de la subtarea queda ligada si es de esos argumentos de la tarea o si sale en
+    un átomo necesario de la precondición conectado con la subtarea: los átomos que comparten
+    alguna variable libre con ella, y los que comparten alguna con esos, y así. Los átomos que
+    no están conectados con la subtarea no cambian sus valores posibles (en la relajación), y
+    unirlos multiplicaría sus combinaciones por las de las demás subtareas.
+    """
+    assert schema.network is not None
+    names = {p.name for p in schema.parameters}
+    known = {schema.parameters[j].name for j in bound}
+    atoms = list(_necessary_atoms(schema.precondition, names))
+    for index, call in enumerate(_calls(schema.network)):
+        component = {
+            arg.name for arg in call.args if isinstance(arg, Variable) and arg.name not in known
+        }
+        chosen: list[Formula] = []
+        changed = True
+        while changed:
+            changed = False
+            for atom in atoms:
+                if atom in chosen:
+                    continue
+                variables = {v.name for v in _variables_of(atom)}
+                if variables & component:
+                    chosen.append(atom)
+                    component |= variables - known
+                    changed = True
+        bound_here = known | {v.name for atom in chosen for v in _variables_of(atom)}
+        call_bound = frozenset(
+            j
+            for j, arg in enumerate(call.args)
+            if isinstance(arg, Constant) or arg.name in bound_here
+        )
+        yield _Demand(index, call, tuple(chosen), call_bound)
+
+
+def _necessary_atoms(formula: Formula, names: set[str]) -> Iterator[Formula]:
+    """Los átomos y las igualdades de la conjunción exterior de una fórmula cuyos argumentos
+    son constantes o parámetros: se cumplen siempre que se cumple la fórmula."""
+    if isinstance(formula, And):
+        for arg in formula.args:
+            yield from _necessary_atoms(cast(Formula, arg), names)
+    elif isinstance(formula, (Atom, Equals)) and all(
+        v.name in names for v in _variables_of(formula)
+    ):
+        yield formula
+
+
+def _variables_of(formula: Formula | Effect) -> Iterator[Variable]:
+    """Las variables de un átomo o una igualdad."""
+    if isinstance(formula, Atom):
+        args: tuple[Term, ...] = formula.args
+    elif isinstance(formula, Equals):
+        args = (formula.left, formula.right)
+    else:
+        return
+    yield from (arg for arg in args if isinstance(arg, Variable))
+
+
+def _at(args: tuple[Term, ...], bound: Adornment) -> tuple[Term, ...]:
+    return tuple(args[j] for j in sorted(bound))
+
+
 def _by_key(ground: GroundTask) -> dict[TaskKey, list[int]]:
     by_key: dict[TaskKey, list[int]] = {}
     for action in ground.actions:
         by_key.setdefault((action.name, action.args), []).append(action.index)
     return by_key
+
+
+def _replace_calls(
+    network: Network, replacement: Mapping[int, TaskCall], indices: Iterator[int]
+) -> Network:
+    """La red con la tarea k-ésima (en el orden de :func:`_calls`) cambiada por
+    ``replacement[k]``, si está."""
+    if isinstance(network, TaskCall):
+        return replacement.get(next(indices), network)
+    if isinstance(network, Inline):
+        return network
+    children = tuple(_replace_calls(child, replacement, indices) for child in network.children)
+    return replace(network, children=children)
+
+
+def _has_permutation(network: Network) -> bool:
+    if isinstance(network, Permutation):
+        return True
+    if isinstance(network, (Sequence, Parallel)):
+        return any(_has_permutation(child) for child in network.children)
+    return False
+
+
+def _leaves_in_order(network: Network) -> Iterator[TaskCall | Inline]:
+    """Las tareas e inlines de una red sin bloques sin orden, en el orden en que se ejecutan."""
+    if isinstance(network, (TaskCall, Inline)):
+        yield network
+    else:
+        for child in network.children:
+            yield from _leaves_in_order(child)
+
+
+def _literal(formula: Formula) -> bool:
+    """``True`` si es un átomo, una igualdad o la negación de uno de los dos."""
+    if isinstance(formula, Not):
+        formula = formula.arg
+    return isinstance(formula, (Atom, Equals))
+
+
+def _atoms_of(formula: Formula) -> Iterator[Atom]:
+    if isinstance(formula, Not):
+        formula = formula.arg
+    if isinstance(formula, Atom):
+        yield formula
+
+
+def _conjuncts(formula: Formula) -> Iterator[Formula]:
+    """Las partes de la conjunción exterior de una fórmula (sin las conjunciones vacías)."""
+    if isinstance(formula, And):
+        for arg in formula.args:
+            yield from _conjuncts(cast(Formula, arg))
+    else:
+        yield formula
+
+
+def _static_literal(formula: Formula, static: frozenset[str]) -> bool:
+    """``True`` si es un átomo de un predicado estático, una igualdad o la negación de uno de
+    los dos: vale lo mismo en cualquier estado."""
+    if isinstance(formula, Not):
+        formula = formula.arg
+    if isinstance(formula, Atom):
+        return formula.predicate in static
+    return isinstance(formula, Equals)
+
+
+def _all_variables(node: object) -> Iterator[Variable]:
+    """Todas las variables que aparecen en una fórmula, un efecto o una tarea (también las de
+    los cuantificadores, por prudencia)."""
+    if isinstance(node, Variable):
+        yield node
+    elif isinstance(node, (tuple, list)):
+        for item in node:
+            yield from _all_variables(item)
+    elif hasattr(node, "__dataclass_fields__"):
+        for name in node.__dataclass_fields__:
+            yield from _all_variables(getattr(node, name))
+
+
+def _changed(effect: Effect) -> Iterator[str]:
+    """Los predicados que añade o borra un efecto (también en los condicionales)."""
+    if isinstance(effect, Atom):
+        yield effect.predicate
+    elif isinstance(effect, Not) and isinstance(effect.arg, Atom):
+        yield effect.arg.predicate
+    elif isinstance(effect, And):
+        for arg in effect.args:
+            yield from _changed(cast(Effect, arg))
+    elif isinstance(effect, (ForallEffect, When)):
+        yield from _changed(effect.arg)
 
 
 def _calls(network: Network) -> Iterator[TaskCall]:

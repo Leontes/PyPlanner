@@ -51,7 +51,7 @@ instanciar, y se compilan a costes con los pesos de la métrica (ver
 import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import product
+from itertools import islice, product
 from typing import NamedTuple
 
 from pyplanner.errors import UnsupportedFeatureError
@@ -134,6 +134,12 @@ from pyplanner.loader.ast import (
 
 #: Asignación de los parámetros de un esquema (nombre de la variable → objeto).
 Binding = dict[str, str]
+
+
+#: Cuántas asignaciones de un esquema se sacan del join de una vez en el punto fijo relajado.
+#: Sacarlas todas de golpe agotaba la memoria en las tareas jerárquicas grandes (15 millones en
+#: una), y sacarlas de una en una hacía el grounding clásico un 11 % más lento.
+BINDINGS_CHUNK = 10_000
 
 
 def ground(domain: Domain, problem: Problem, delta: float | None = None) -> GroundTask:
@@ -242,6 +248,7 @@ def _relaxed_fixpoint(
     normalizer: Normalizer,
     universe: "_TypedUniverse",
     init_facts: Iterable[Fact],
+    compact: bool = False,
 ) -> tuple[
     dict[tuple[str, tuple[str, ...]], "_Instance"], set[Fact], dict[str, set[tuple[str, ...]]]
 ]:
@@ -251,6 +258,10 @@ def _relaxed_fixpoint(
     llegado desde la vez anterior (``arrived`` desde ``seen``). Las instancias que aún
     pueden añadir hechos (por condiciones que no son necesarias o efectos condicionales)
     se vuelven a mirar en cada vuelta hasta que ya no les queda nada por añadir.
+
+    Con ``compact``, una instancia que ya es alcanzable y no puede añadir nada más se guarda
+    como :data:`_REACHED`: para quien solo necesita saber qué instancias son alcanzables
+    (:func:`relaxed_instances`), no hace falta guardar su precondición ni sus efectos.
     """
     reachable: dict[str, set[tuple[str, ...]]] = {}
     reached: set[Fact] = set()
@@ -267,14 +278,24 @@ def _relaxed_fixpoint(
     seen: dict[str, dict[str, int] | None] = dict.fromkeys((s.name for s in schemas), None)
     pending: list[_Instance] = []
 
+    # Los hechos nuevos se apuntan en ``reached`` en el acto, pero no pasan a ``reachable`` ni a
+    # ``arrived`` hasta que el esquema termina su join (``publish``): el join recorre
+    # ``reachable`` y sus asignaciones se sacan por bloques (ver BINDINGS_CHUNK).
+    held: list[Fact] = []
+
     def fire(instance: _Instance) -> bool:
         """Añade los hechos nuevos de ``instance``; ``True`` si añade alguno."""
         new = list(instance.newly_reachable(reached))
         for fact in new:
             reached.add(fact)
-            reachable.setdefault(fact[0], set()).add(fact[1])
-            arrived.setdefault(fact[0], []).append(fact[1])
+            held.append(fact)
         return bool(new)
+
+    def publish() -> None:
+        for predicate, args in held:
+            reachable.setdefault(predicate, set()).add(args)
+            arrived.setdefault(predicate, []).append(args)
+        held.clear()
 
     changed = True
     while changed:
@@ -291,20 +312,25 @@ def _relaxed_fixpoint(
                         delta[predicate] = set(facts[start:])
                 if not delta:
                     continue
-            # Se materializan antes de añadir hechos: el join recorre ``reachable``.
-            for binding in list(schema.bindings(reachable, universe, delta)):
-                key = (schema.name, tuple(binding[p] for p in schema.parameters))
-                if key in instances:
-                    continue
-                instance = instances[key] = _normalize(normalizer, schema, binding)
-                changed |= fire(instance)
-                if not instance.exhausted(reached):
-                    pending.append(instance)
+            bindings = schema.bindings(reachable, universe, delta)
+            while chunk := list(islice(bindings, BINDINGS_CHUNK)):
+                for binding in chunk:
+                    key = (schema.name, tuple(binding[p] for p in schema.parameters))
+                    if key in instances:
+                        continue
+                    instance = instances[key] = _normalize(normalizer, schema, binding)
+                    changed |= fire(instance)
+                    if not instance.exhausted(reached):
+                        pending.append(instance)
+                    elif compact and any(c.pos <= reached for c in instance.clauses):
+                        instances[key] = _REACHED
+            publish()
         still = []
         for instance in pending:
             changed |= fire(instance)
             if not instance.exhausted(reached):
                 still.append(instance)
+        publish()
         pending = still
     return instances, reached, reachable
 
@@ -319,7 +345,7 @@ def relaxed_instances(domain: Domain, problem: Problem) -> set[tuple[str, tuple[
     """
     setup = _prepare(domain, problem, frozenset())
     instances, reached, _ = _relaxed_fixpoint(
-        _schemas(domain), setup.normalizer, setup.universe, setup.init
+        _schemas(domain), setup.normalizer, setup.universe, setup.init, compact=True
     )
     return {
         key
@@ -1065,6 +1091,9 @@ class _Instance:
 
 #: Un candidato que nunca es aplicable (compartido: en las tareas grandes son muchos).
 _NEVER = _Instance([], [])
+#: Un candidato alcanzable que ya no puede añadir nada (ver ``compact`` en
+#: :func:`_relaxed_fixpoint`): una cláusula vacía, siempre alcanzable, y ningún efecto.
+_REACHED = _Instance([Clause()], [])
 
 
 def _build_action(

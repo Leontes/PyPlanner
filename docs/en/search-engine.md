@@ -1019,14 +1019,24 @@ task.
 **Grounding** (`grounding/htn.py`). Each method is a pseudo-action with the parameters of its
 task plus its variables, its precondition and no effect; each inline, another one with its
 condition and its effect; the goal network, the method of a root task. They are grounded in
-three steps:
-1. only the tasks reachable by name from the goal network;
-2. the **relaxed composition**: in the grounder's relaxed fixpoint (`relaxed_instances`,
-   which does not build the task), each primitive achieves a `@done` fact of its task, and
-   each method requires those of the tasks in its network and achieves the one of its own.
-   So a method is kept if its precondition is reachable and its network can be realized, and
-   the variables that only appear in its subtasks are bound by them;
-3. top-down, only what is reachable from the goal network.
+four steps:
+1. **local variables**: a method variable that only one of its subtasks uses, and about which
+   the precondition only says literals that are worth the same when the subtask starts (the
+   static ones, such as types, and, if no network has unordered blocks, those that nothing
+   before it changes), is chosen in an auxiliary task that wraps that subtask. So the
+   independent choices of the subtasks add up instead of multiplying (in childsnack, the
+   bread and the filling of each sandwich). Auxiliary tasks do not appear in the plan;
+2. only the tasks reachable by name from the goal network;
+3. the **relaxed composition**, driven by **demand** (like Datalog's *magic sets*): in the
+   grounder's relaxed fixpoint (`relaxed_instances`, which does not build the task), each
+   primitive achieves a `@done` fact of its task, and each method requires those of the tasks
+   in its network and achieves the one of its own. Besides, each task is only grounded with
+   the arguments someone asks for (`@want`): the goal network asks for its tasks, and each
+   method asks for its subtasks with what its arguments and the precondition atoms connected
+   to them bind. So a variable that only gets its value from above (the destination of a
+   path in minecraft, the constant a method passes in woodworking) is not tried with every
+   object of its type;
+4. top-down, only what is reachable from the goal network.
 
 The task is then grounded with the remaining instances, each schema with the condition of
 being one of them (a static fact that the grounder removes from the precondition).

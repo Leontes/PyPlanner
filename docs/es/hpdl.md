@@ -195,9 +195,10 @@ Y al resolver:
 - el control de la búsqueda de SIADEX todavía no se aplica: el corte (`!`), `:sortby` y
   `:random` se tratan como su fórmula, así que se consideran todas las ligaduras y todos los
   métodos, y puede salir un plan que SIADEX no daría. El resumen de `solve` lo avisa;
-- algunas tareas son demasiado grandes para instanciarlas: un método que recibe de quien lo
-  llama una variable que no restringe nada más (como el destino de un camino) se instancia
-  con todos sus valores. La búsqueda termina entonces por el límite de memoria.
+- algunas tareas son demasiado grandes para instanciarlas, aunque solo se instancia lo que
+  se pide desde la red objetivo: las que eligen entre muchas combinaciones de objetos que
+  dependen del estado (en monroe, satellite-gtohp o freecell, cientos de miles de acciones).
+  La búsqueda termina entonces por el límite de memoria.
 
 ## JSON
 

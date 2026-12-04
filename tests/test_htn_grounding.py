@@ -262,3 +262,58 @@ def test_catalog_collections() -> None:
         assert grounding.primitive, where
         grounded += 1
     assert grounded == 40 - len(KNOWN) - len(TOO_BIG)
+
+
+CAMINO = """
+(define (domain Camino)
+  (:requirements :typing :negative-preconditions :equality :htn-expansion)
+  (:types sitio color - object)
+  (:constants rojo azul verde - color)
+  (:predicates (enlace ?a ?b - sitio) (en ?a - sitio) (pintado ?a - sitio ?c - color))
+  (:action mover
+    :parameters (?a ?b - sitio)
+    :precondition (and (en ?a) (enlace ?a ?b))
+    :effect (and (not (en ?a)) (en ?b)))
+  (:action pintar
+    :parameters (?a - sitio ?c - color)
+    :precondition (en ?a)
+    :effect (pintado ?a ?c))
+  (:task ir
+    :parameters (?desde ?hasta - sitio)
+    (:method llegado :precondition (= ?desde ?hasta) :tasks ())
+    (:method paso
+      :precondition (and (!= ?desde ?hasta) (enlace ?desde ?n))
+      :tasks ((mover ?desde ?n) (pintar ?n rojo) (ir ?n ?hasta))))
+)
+"""
+
+
+def test_demand_binds_what_only_the_caller_knows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pyplanner.grounding import htn
+    from pyplanner.grounding.grounder import relaxed_instances as original
+
+    composed: list[tuple[str, tuple[str, ...]]] = []
+
+    def spy(*args: Any) -> set[tuple[str, tuple[str, ...]]]:
+        result = original(*args)
+        composed.extend(result)
+        return result
+
+    monkeypatch.setattr(htn, "relaxed_instances", spy)
+    sites = " ".join(f"S{i}" for i in range(8))
+    links = " ".join(f"(enlace S{i} S{j})" for i in range(8) for j in range(8) if i != j)
+    problem = f"""
+    (define (problem Vuelta) (:domain Camino)
+      (:objects {sites} - sitio)
+      (:init (en S0) {links})
+      (:tasks-goal :tasks ((ir S0 S7))))
+    """
+    grounding = ground_htn(*load(CAMINO, problem))
+    # Ya en la composición relajada: el destino solo llega desde la red objetivo (de abajo
+    # arriba saldrían los 64 pares), y pintar solo se pide con rojo, aunque su precondición no
+    # diga nada del color.
+    paths = [args for name, args in composed if name.startswith("ir@paso")]
+    assert paths and {args[1] for args in paths} == {"s7"}
+    colors = {args[1] for name, args in composed if name.startswith("pintar")}
+    assert colors == {"rojo"}
+    assert {key[1][1] for key in grounding.methods if key[0] == "ir"} == {"s7"}

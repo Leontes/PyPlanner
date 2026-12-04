@@ -104,3 +104,57 @@ def test_solve_hpdl_with_a_portfolio() -> None:
         c.name for c in configs
     }
     assert result.plan is not None and result.plan.cost == 2
+
+
+BOCADILLOS = """
+(define (domain Bocadillos)
+  (:requirements :typing :htn-expansion)
+  (:types nino bocadillo pan relleno - object)
+  (:predicates (esperando ?n - nino) (libre ?s - bocadillo) (hecho ?s - bocadillo)
+               (servido ?n - nino) (de_pan ?p - pan) (de_relleno ?r - relleno))
+  (:action hacer
+    :parameters (?s - bocadillo ?p - pan ?r - relleno)
+    :precondition (libre ?s)
+    :effect (and (not (libre ?s)) (hecho ?s)))
+  (:action dar
+    :parameters (?s - bocadillo ?n - nino)
+    :precondition (and (hecho ?s) (esperando ?n))
+    :effect (and (not (hecho ?s)) (not (esperando ?n)) (servido ?n)))
+  (:task servir
+    :parameters (?n - nino)
+    (:method con-pan
+      :precondition (and (esperando ?n) (libre ?s) (de_pan ?p) (de_relleno ?r))
+      :tasks ((hacer ?s ?p ?r) (dar ?s ?n))))
+)
+"""
+
+
+def test_local_variables_are_chosen_apart() -> None:
+    """El pan y el relleno solo los usa hacer, y lo que se dice de ellos es estático: se eligen
+    en una tarea auxiliar, y el método solo se instancia por niño y bocadillo."""
+    from pyplanner.hpdl.parser import parse_hpdl
+    from pyplanner.loader import load_domain, load_problem
+
+    names = " ".join(f"N{i}" for i in range(4))
+    problem_text = f"""
+    (define (problem Merienda) (:domain Bocadillos)
+      (:objects {names} - nino S0 S1 - bocadillo P0 P1 P2 - pan R0 R1 R2 - relleno)
+      (:init {" ".join(f"(esperando N{i})" for i in range(4))} (libre S0) (libre S1)
+             (de_pan P0) (de_pan P1) (de_pan P2) (de_relleno R0) (de_relleno R1) (de_relleno R2))
+      (:tasks-goal :tasks ((servir N0) (servir N1))))
+    """
+    domain = load_domain(parse_hpdl(BOCADILLOS))
+    problem = load_problem(parse_hpdl(problem_text), domain)
+    grounding = ground_htn(domain, problem)
+    serve = [i for i in grounding.instances.values() if i.task[0] == "servir"]
+    assert serve and all(len(i.binding) == 2 for i in serve)  # el niño y el bocadillo
+    picks = [i for i in grounding.instances.values() if i.task[0] == "servir@con-pan@aux0"]
+    assert len(picks) == 2 * 3 * 3  # bocadillo, pan y relleno
+    result = solve(domain, problem, [PRESETS["gbfs-tff-pref"]])
+    assert result.plan is not None and result.plan.decomposition is not None
+    decomposition = result.plan.decomposition
+    assert all("@" not in item.name for item in decomposition.tasks)
+    steps = zip(decomposition.actions, result.plan.steps, strict=True)
+    names_of = {ident: step.name for ident, step in steps}
+    for item in decomposition.tasks:
+        assert [names_of[child] for child in item.subtasks] == ["hacer", "dar"]

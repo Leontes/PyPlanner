@@ -1025,14 +1025,25 @@ instanciada.
 
 **Grounding** (`grounding/htn.py`). Cada método es una pseudoacción con los parámetros de su
 tarea más sus variables, su precondición y ningún efecto; cada inline, otra con su condición
-y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en tres pasos:
-1. solo las tareas a las que se llega por nombre desde la red objetivo;
-2. la **composición relajada**: en el punto fijo relajado del grounder
-   (`relaxed_instances`, que no construye la tarea), cada primitiva consigue un hecho
-   `@done` de su tarea, y cada método exige los de las tareas de su red y consigue el de la
-   suya. Así un método vale si su precondición es alcanzable y su red se puede realizar, y
-   las variables que solo aparecen en sus subtareas quedan ligadas por ellas;
-3. de arriba abajo, solo lo que se alcanza desde la red objetivo.
+y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en cuatro pasos:
+1. **variables locales**: una variable de un método que solo usa una de sus subtareas, y de
+   la que la precondición solo dice literales que valen lo mismo cuando empieza la subtarea
+   (los estáticos, como los tipos, y, si ninguna red tiene bloques sin orden, los que no
+   cambia nada de lo que va antes), se elige en una tarea auxiliar que envuelve esa subtarea.
+   Así las elecciones independientes de las subtareas se suman en vez de multiplicarse (en
+   childsnack, el pan y el relleno de cada bocadillo). Las tareas auxiliares no salen en el
+   plan;
+2. solo las tareas a las que se llega por nombre desde la red objetivo;
+3. la **composición relajada**, guiada por la **demanda** (como los *magic sets* de
+   Datalog): en el punto fijo relajado del grounder (`relaxed_instances`, que no construye
+   la tarea), cada primitiva consigue un hecho `@done` de su tarea, y cada método exige los
+   de las tareas de su red y consigue el de la suya. Además, cada tarea solo se instancia con
+   los argumentos con que alguien la pide (`@want`): la red objetivo pide sus tareas, y cada
+   método pide sus subtareas con lo que ligan sus argumentos y los átomos de su precondición
+   conectados con ellas. Así una variable que solo recibe su valor desde arriba (el destino
+   de un camino en minecraft, la constante que pasa un método en woodworking) no se prueba
+   con todos los objetos de su tipo;
+4. de arriba abajo, solo lo que se alcanza desde la red objetivo.
 
 La tarea se instancia después con las instancias que quedan, cada esquema con la condición
 de ser una de ellas (un hecho estático que el grounder quita de la precondición).

@@ -28,6 +28,7 @@ from itertools import count
 
 from pyplanner.grounding.htn import (
     EMPTY,
+    SEPARATOR,
     GroundInlineLeaf,
     GroundNetwork,
     GroundPermutation,
@@ -81,6 +82,7 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
     actions: list[int] = []
     root: tuple[int, ...] = ()
     tasks: list[DecomposedTask] = []
+    spliced: dict[int, tuple[int, ...]] = {}
     for index in indices:
         base, k = task.actions[index % size], index // size
         path, leaf = task.locate(network, base.index, k)
@@ -95,10 +97,14 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
         if leaf.immediate:
             sub = immediate_start(sub)
         subtasks = tuple(item.ident for item in leaves(sub) if isinstance(item, GroundTaskLeaf))
+        name, args = leaf.key
         if leaf.ident == root_leaf.ident:
             root = subtasks  # la red objetivo (el método de la tarea raíz)
+        elif SEPARATOR in name:
+            # Una tarea auxiliar del grounding (ver pyplanner.grounding.htn): no sale, y sus
+            # subtareas pasan a su padre.
+            spliced[leaf.ident] = subtasks
         else:
-            name, args = leaf.key
             shown = task.shown
             tasks.append(
                 DecomposedTask(
@@ -110,7 +116,16 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
                 )
             )
         network = replace_at(network, path, sub)
-    return Decomposition(tuple(actions), root, tuple(tasks))
+
+    def expand(idents: tuple[int, ...]) -> tuple[int, ...]:
+        return tuple(
+            child
+            for ident in idents
+            for child in (expand(spliced[ident]) if ident in spliced else (ident,))
+        )
+
+    tasks = [replace(item, subtasks=expand(item.subtasks)) for item in tasks]
+    return Decomposition(tuple(actions), expand(root), tuple(tasks))
 
 
 def ipc_lines(decomposition: Decomposition, steps: Iterable[str]) -> Iterator[str]:

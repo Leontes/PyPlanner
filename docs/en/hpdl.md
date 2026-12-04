@@ -196,9 +196,10 @@ And when solving:
 - SIADEX's search control is not applied yet: the cut (`!`), `:sortby` and `:random` are
   treated as their formula, so every binding and every method is considered, and the plan
   may be one SIADEX would not give. The `solve` summary warns about it;
-- some tasks are too large to ground: a method that receives from its caller a variable that
-  nothing else restricts (such as the destination of a path) is grounded with all its values.
-  The search then ends at the memory limit.
+- some tasks are too large to ground, even though only what the goal network asks for is
+  grounded: those that choose among many combinations of objects that depend on the state (in
+  monroe, satellite-gtohp or freecell, hundreds of thousands of actions). The search then ends
+  at the memory limit.
 
 ## JSON
 
