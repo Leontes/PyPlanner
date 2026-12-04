@@ -1260,6 +1260,16 @@ class _Schema:
             ]
             for root, members in self._members.items()
         }
+        # Lo mismo como conjuntos, para que el join descarte los hechos con valores del tipo
+        # equivocado (y no al final, con todas sus combinaciones hechas).
+        # Solo las de las variables cuyo tipo no cubre todos los objetos: con las demás no se
+        # descarta nada.
+        everything = len(universe.objects_of((OBJECT,)))
+        domains = {
+            root: frozenset(values)
+            for root, values in values_of.items()
+            if len(values) < everything
+        }
         repeated: set[tuple[str, ...]] | None = set() if len(self._alternatives) > 1 else None
         for necessary in self._alternatives:
             if delta is None:
@@ -1273,7 +1283,7 @@ class _Schema:
             for plan in plans:
                 indexes: list[dict[tuple[str, ...], list[tuple[str, ...]]] | None]
                 indexes = [None] * len(plan)
-                for partial in self._join(plan, indexes, 0, {}, reachable, delta or {}):
+                for partial in self._join(plan, indexes, 0, {}, reachable, delta or {}, domains):
                     free = [root for root in self._members if root not in partial]
                     for values in product(*(values_of[root] for root in free)):
                         roots = {**partial, **dict(zip(free, values, strict=True))}
@@ -1336,32 +1346,50 @@ class _Schema:
         binding: Binding,
         reachable: Mapping[str, set[tuple[str, ...]]],
         delta: Mapping[str, set[tuple[str, ...]]],
+        domains: Mapping[str, frozenset[str]],
     ) -> Iterator[Binding]:
         if i == len(plan):
             yield binding
             return
         atom, positions, source = plan[i]
+        # Índice de los hechos del predicado por los valores de las posiciones ligadas (con
+        # ninguna, una sola entrada). Se construye la primera vez que se necesita, solo con los
+        # hechos cuyos valores en las posiciones libres son del tipo de su variable: así el join
+        # descarta un valor del tipo equivocado antes de combinarlo con los demás átomos.
         facts = (delta if source == "new" else reachable).get(atom.predicate, ())
-        candidates: Iterable[tuple[str, ...]]
-        if positions:
-            # Índice de los hechos del predicado por los valores de las posiciones ligadas
-            # (se construye la primera vez que se necesita).
-            index = indexes[i]
-            if index is None:
+        index = indexes[i]
+        if index is None:
+            checks = [
+                (k, domains[t.name])
+                for k, t in enumerate(atom.args)
+                if isinstance(t, Variable) and k not in positions and t.name in domains
+            ]
+            if not positions and not checks:
+                index = indexes[i] = _UNINDEXED  # se recorren los hechos tal cual
+            else:
                 index = indexes[i] = {}
-                for args in facts:
+                rows: Iterable[tuple[str, ...]] = facts
+                if checks:
+                    rows = [a for a in facts if all(a[k] in domain for k, domain in checks)]
+                for args in rows:
                     index.setdefault(tuple(args[k] for k in positions), []).append(args)
-            key = tuple(_value(atom.args[k], binding) for k in positions)
-            candidates = index.get(key, ())
-        else:
+        candidates: Iterable[tuple[str, ...]]
+        if index is _UNINDEXED:
             candidates = facts
+        else:
+            candidates = index.get(tuple(_value(atom.args[k], binding) for k in positions), ())
         new = delta.get(atom.predicate, ()) if source == "old" else ()
         for args in candidates:
             if args in new:
                 continue
             extended = _unify(atom, args, binding)
             if extended is not None:
-                yield from self._join(plan, indexes, i + 1, extended, reachable, delta)
+                yield from self._join(plan, indexes, i + 1, extended, reachable, delta, domains)
+
+
+#: Marca de un paso del join sin posiciones ligadas ni tipos que comprobar: sus hechos se
+#: recorren tal cual, sin copiarlos a un índice.
+_UNINDEXED: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
 
 
 class _TypedUniverse:

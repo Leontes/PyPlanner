@@ -520,12 +520,19 @@ class _Builder:
         self.split_locals()
         self.keep_relevant()
         origin: dict[str, str | None] = {}
-        reached = relaxed_instances(*self.composition(origin))
-        keys = sorted({(o, args) for name, args in reached if (o := origin[name]) is not None})
-        composed = self.select({key: [i] for i, key in enumerate(keys)})
-        allowed = {keys[i] for i in composed.actions()}
+        allowed = self.composed(origin)
         final = self.ground(*self.restricted(allowed))
         return self.assemble(final, self.select(_by_key(final)))
+
+    def composed(self, origin: dict[str, str | None]) -> set[TaskKey]:
+        """Las instancias que quedan de la composición relajada (en una función aparte para
+        que lo que ocupa, millones de claves en las tareas grandes, se libere antes de la
+        pasada de la tarea)."""
+        reached = relaxed_instances(*self.composition(origin))
+        keys = sorted({(o, args) for name, args in reached if (o := origin[name]) is not None})
+        del reached
+        composed = self.select({key: [i] for i, key in enumerate(keys)})
+        return {keys[i] for i in composed.actions()}
 
     def add_method(
         self,
@@ -778,12 +785,13 @@ class _Builder:
         """Los adornamientos de cada tarea (compuesta o primitiva) a los que se llega desde la
         red objetivo: qué posiciones de sus argumentos pueden llegarle ligadas."""
         methods = self.methods_by_task()
+        static = self.static_predicates()
         result: dict[str, set[Adornment]] = {ROOT: {frozenset()}}
         pending: list[tuple[str, Adornment]] = [(ROOT, frozenset())]
         while pending:
             task, bound = pending.pop()
             for schema in methods.get(task, ()):
-                for demand in _demands(schema, bound):
+                for demand in _demands(schema, bound, static):
                     known = result.setdefault(demand.call.name, set())
                     if demand.bound not in known:
                         known.add(demand.bound)
@@ -811,6 +819,7 @@ class _Builder:
         en las reglas de la demanda).
         """
         demand = self.demand()
+        static = self.static_predicates()
         predicates = list(self.domain.predicates)
         predicates += [Predicate(_aux(DONE, t), p) for t, p in self.task_parameters.items()]
         for task, adornments in demand.items():
@@ -854,7 +863,7 @@ class _Builder:
                     precondition = And((want, schema.precondition, *subtasks))
                     effect = And((applied, result))
                     actions.append(Action(name, schema.parameters, precondition, effect))
-                    for item in _demands(schema, bound):
+                    for item in _demands(schema, bound, static):
                         rule = f"{name}{SEPARATOR}{WANT[1:]}{item.index}"
                         origin[rule] = None
                         asked = Atom(
@@ -993,43 +1002,67 @@ class _Builder:
         ]
 
 
-def _demands(schema: _Schema, bound: Adornment) -> Iterator[_Demand]:
+def _demands(schema: _Schema, bound: Adornment, static: frozenset[str]) -> Iterator[_Demand]:
     """Lo que recibe ligado cada subtarea de un método cuando su tarea llega con los
     argumentos de ``bound`` ligados.
 
-    Una variable de la subtarea queda ligada si es de esos argumentos de la tarea o si sale en
-    un átomo necesario de la precondición conectado con la subtarea: los átomos que comparten
-    alguna variable libre con ella, y los que comparten alguna con esos, y así. Los átomos que
-    no están conectados con la subtarea no cambian sus valores posibles (en la relajación), y
-    unirlos multiplicaría sus combinaciones por las de las demás subtareas.
+    Una variable de la subtarea queda ligada si es de esos argumentos de la tarea, una
+    constante, o si la liga una **consulta** de la precondición: un átomo estático (o una
+    igualdad) de la conjunción exterior con algún argumento ya ligado, como
+    ``(vecino ?desde ?siguiente)`` con ``?desde`` ligado. Las consultas se encadenan, pero solo
+    las conectadas con la subtarea. Un átomo que no consulta nada (uno que cambia con el estado
+    y que en la relajación es cierto casi siempre, o uno sin argumentos ligados) no liga: sus
+    combinaciones serían muchas más que las que se pueden realizar, y esa posición se instancia
+    de abajo arriba, como sin la demanda.
     """
     assert schema.network is not None
     names = {p.name for p in schema.parameters}
     known = {schema.parameters[j].name for j in bound}
     atoms = list(_necessary_atoms(schema.precondition, names))
+    lookups = [
+        a for a in atoms if isinstance(a, Equals) or (isinstance(a, Atom) and a.predicate in static)
+    ]
     for index, call in enumerate(_calls(schema.network)):
         component = {
             arg.name for arg in call.args if isinstance(arg, Variable) and arg.name not in known
         }
-        chosen: list[Formula] = []
         changed = True
         while changed:
             changed = False
             for atom in atoms:
+                variables = {v.name for v in _variables_of(atom)}
+                if variables & component and not variables - known <= component:
+                    component |= variables - known
+                    changed = True
+        chosen: list[Formula] = []
+        bound_here = set(known)
+        changed = True
+        while changed:
+            changed = False
+            for atom in lookups:
                 if atom in chosen:
                     continue
                 variables = {v.name for v in _variables_of(atom)}
-                if variables & component:
+                if not variables <= bound_here | component or variables <= bound_here:
+                    continue
+                if _has_constant(atom) or variables & bound_here:
                     chosen.append(atom)
-                    component |= variables - known
+                    bound_here |= variables
                     changed = True
-        bound_here = known | {v.name for atom in chosen for v in _variables_of(atom)}
         call_bound = frozenset(
             j
             for j, arg in enumerate(call.args)
             if isinstance(arg, Constant) or arg.name in bound_here
         )
         yield _Demand(index, call, tuple(chosen), call_bound)
+
+
+def _has_constant(formula: Formula) -> bool:
+    if isinstance(formula, Atom):
+        return any(isinstance(arg, Constant) for arg in formula.args)
+    if isinstance(formula, Equals):
+        return isinstance(formula.left, Constant) or isinstance(formula.right, Constant)
+    return False
 
 
 def _necessary_atoms(formula: Formula, names: set[str]) -> Iterator[Formula]:

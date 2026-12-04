@@ -1032,10 +1032,13 @@ four steps:
    primitive achieves a `@done` fact of its task, and each method requires those of the tasks
    in its network and achieves the one of its own. Besides, each task is only grounded with
    the arguments someone asks for (`@want`): the goal network asks for its tasks, and each
-   method asks for its subtasks with what its arguments and the precondition atoms connected
-   to them bind. So a variable that only gets its value from above (the destination of a
-   path in minecraft, the constant a method passes in woodworking) is not tried with every
-   object of its type;
+   method asks for its subtasks with what its arguments, its constants and the **lookups** of
+   its precondition bind (the static atoms with some argument already bound, such as the
+   neighbours of a cell). So a variable that only gets its value from above (the destination
+   of a path in minecraft, the constant a method passes in woodworking) is not tried with
+   every object of its type. What no lookup binds is grounded bottom-up: an atom that changes
+   with the state is almost always true in the relaxation, and asking for all its
+   combinations would cost more than it saves;
 4. top-down, only what is reachable from the goal network.
 
 The task is then grounded with the remaining instances, each schema with the condition of

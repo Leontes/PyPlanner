@@ -1039,10 +1039,13 @@ y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en cu
    la tarea), cada primitiva consigue un hecho `@done` de su tarea, y cada método exige los
    de las tareas de su red y consigue el de la suya. Además, cada tarea solo se instancia con
    los argumentos con que alguien la pide (`@want`): la red objetivo pide sus tareas, y cada
-   método pide sus subtareas con lo que ligan sus argumentos y los átomos de su precondición
-   conectados con ellas. Así una variable que solo recibe su valor desde arriba (el destino
-   de un camino en minecraft, la constante que pasa un método en woodworking) no se prueba
-   con todos los objetos de su tipo;
+   método pide sus subtareas con lo que ligan sus argumentos, sus constantes y las
+   **consultas** de su precondición (los átomos estáticos con algún argumento ya ligado, como
+   los vecinos de una casilla). Así una variable que solo recibe su valor desde arriba (el
+   destino de un camino en minecraft, la constante que pasa un método en woodworking) no se
+   prueba con todos los objetos de su tipo. Lo que no liga una consulta se instancia de abajo
+   arriba: un átomo que cambia con el estado es cierto casi siempre en la relajación, y pedir
+   todas sus combinaciones costaría más que lo que ahorra;
 4. de arriba abajo, solo lo que se alcanza desde la red objetivo.
 
 La tarea se instancia después con las instancias que quedan, cada esquema con la condición
