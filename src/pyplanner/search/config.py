@@ -324,21 +324,24 @@ DEFAULT_PORTFOLIO = PORTFOLIOS[DEFAULT_CORES]
 #: Portfolios de las tareas jerárquicas (HPDL), por número de núcleos. Todas sus heurísticas
 #: se calculan sobre la composición relajada (ver :mod:`pyplanner.heuristics.htn`). Elegidos
 #: midiendo 7 configuraciones en las 38 colecciones HTN del catálogo PDDLDomains (las de orden
-#: total y parcial de las IPC 2020 y 2023, 736 problemas traducidos a HPDL), 60 s cada una.
-#: Cada uno contiene al anterior y añade la que más problemas resuelve de nuevo:
+#: total y parcial de las IPC 2020 y 2023, 736 problemas traducidos a HPDL, 716 que cargan),
+#: 60 s cada una. Cada uno contiene al anterior y añade la que más problemas resuelve de nuevo
+#: (y, con cada número de núcleos, es la mejor combinación de las siete):
 #:
 #: * 1 núcleo: GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual
-#:   (la única que resuelve todos los transport);
-#: * 2: + la más barata y aleatoria (tareas pendientes), que resuelve childsnack, barman y
-#:   towers donde se atascan las demás;
-#: * 3: + WA* con h_add;
-#: * 4: + GBFS con h_FF y acciones útiles. Con los cuatro se resuelve todo lo que resuelve
-#:   alguna de las siete, así que con más núcleos se usa este.
+#:   (451 problemas; la única que resuelve todos los transport);
+#: * 2: + la más barata y aleatoria (tareas pendientes), que resuelve barman, towers y
+#:   childsnack donde se atascan las demás (467);
+#: * 3: + GBFS con h_add, sobre todo en multiarm-blocksworld (478);
+#: * 4: + BFWS con h_FF y acciones útiles (480);
+#: * 5: + WA* con h_add (481). Con los cinco se resuelve todo lo que resuelve alguna de las
+#:   siete, así que con más núcleos se usa este.
 HTN_PORTFOLIOS: dict[int, tuple[str, ...]] = {
     1: ("gbfs-tff-pref-tb",),
     2: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd"),
-    3: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "wastar-add-3"),
-    4: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "wastar-add-3", "gbfs-tff-pref"),
+    3: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "gbfs-add"),
+    4: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "gbfs-add", "bfws-tff-pref"),
+    5: ("gbfs-tff-pref-tb", "gbfs-goalcount-rnd", "gbfs-add", "bfws-tff-pref", "wastar-add-3"),
 }
 
 

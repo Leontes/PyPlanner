@@ -1063,17 +1063,20 @@ short ones, and h_FF gets lost in domains such as childsnack. The admissible one
 
 **Portfolio.** Without `-c`, hierarchical tasks use their own portfolios (`HTN_PORTFOLIOS`),
 chosen by measuring 7 configurations on the catalog's 38 total- and partial-order HTN
-collections (736 problems translated to HPDL, 60 s each). Each one contains the previous one:
+collections (736 problems translated to HPDL, 716 of which load; 60 s each). Each one
+contains the previous one, and with each number of cores it is the best combination of the
+seven:
 
 | Cores | Searches | What is added |
 |-------|----------|---------------|
-| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one: 402 problems, and the only one that solves every transport problem |
-| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves childsnack, barman and towers where the others get stuck (427) |
-| 3 | + `wastar-add-3` | WA* with h_add (431) |
-| 4 | + `gbfs-tff-pref` | GBFS with h_FF and preferred operators (432) |
+| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one: 451 problems, and the only one that solves every transport problem |
+| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves barman, towers and childsnack where the others get stuck (467) |
+| 3 | + `gbfs-add` | GBFS with h_add, mostly in multiarm-blocksworld (478) |
+| 4 | + `bfws-tff-pref` | BFWS with h_FF and preferred operators (480) |
+| 5 | + `wastar-add-3` | WA* with h_add (481) |
 
-With 4 cores, everything that any of the seven solves is solved, so with more cores the
-4-core one is used.
+With 5 cores, everything that any of the seven solves is solved, so with more cores the
+5-core one is used.
 
 ## Command-line usage
 

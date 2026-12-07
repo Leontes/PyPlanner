@@ -150,7 +150,9 @@ def test_portfolio_for_cores(cores: int, size: int) -> None:
     assert [c.name for c in portfolio_for_cores(cores)] == list(PORTFOLIOS[size])
 
 
-@pytest.mark.parametrize(("cores", "size"), [(1, 1), (2, 2), (3, 3), (4, 4), (6, 4), (64, 4)])
+@pytest.mark.parametrize(
+    ("cores", "size"), [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 5), (64, 5)]
+)
 def test_hierarchical_portfolio_for_cores(cores: int, size: int) -> None:
     configs = portfolio_for_cores(cores, hierarchical=True)
     assert [c.name for c in configs] == list(HTN_PORTFOLIOS[size])

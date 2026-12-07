@@ -157,7 +157,7 @@ def test_configs_lists_presets(capsys: pytest.CaptureFixture[str]) -> None:
     assert "astar-hmax" in out and "óptima" in out
     assert "1: bfws-tff-pref" in out
     assert "Portfolios de las tareas jerárquicas (HPDL):" in out
-    assert "4: gbfs-tff-pref-tb, gbfs-goalcount-rnd, wastar-add-3, gbfs-tff-pref" in out
+    assert "5: gbfs-tff-pref-tb, gbfs-goalcount-rnd, gbfs-add, bfws-tff-pref, wastar-add-3" in out
 
 
 @pytest.fixture

@@ -1070,18 +1070,20 @@ childsnack. Las admisibles (`hmax` y `blind`) usan su coste real, 0.
 
 **Portfolio.** Sin `-c`, las tareas jerárquicas usan sus propios portfolios
 (`HTN_PORTFOLIOS`), elegidos midiendo 7 configuraciones en las 38 colecciones HTN de orden
-total y parcial del catálogo (736 problemas traducidos a HPDL, 60 s cada una). Cada uno
-contiene al anterior:
+total y parcial del catálogo (736 problemas traducidos a HPDL, de los que cargan 716; 60 s
+cada una). Cada uno contiene al anterior, y con cada número de núcleos es la mejor combinación
+de las siete:
 
 | Núcleos | Búsquedas | Qué se añade |
 |---------|-----------|--------------|
-| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual: 402 problemas, y la única que resuelve todos los transport |
-| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve childsnack, barman y towers donde las demás se atascan (427) |
-| 3 | + `wastar-add-3` | WA* con h_add (431) |
-| 4 | + `gbfs-tff-pref` | GBFS con h_FF y acciones útiles (432) |
+| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual: 451 problemas, y la única que resuelve todos los transport |
+| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve barman, towers y childsnack donde las demás se atascan (467) |
+| 3 | + `gbfs-add` | GBFS con h_add, sobre todo en multiarm-blocksworld (478) |
+| 4 | + `bfws-tff-pref` | BFWS con h_FF y acciones útiles (480) |
+| 5 | + `wastar-add-3` | WA* con h_add (481) |
 
-Con 4 núcleos se resuelve todo lo que resuelve alguna de las siete, así que con más se usa el
-de 4.
+Con 5 núcleos se resuelve todo lo que resuelve alguna de las siete, así que con más se usa el
+de 5.
 
 ## Uso desde la terminal
 
