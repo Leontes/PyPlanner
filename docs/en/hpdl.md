@@ -6,8 +6,9 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
-[Solving](#solving)). It does not accept all of HPDL yet: time, Python code, `:maintain` and
-SIADEX's search control are left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
+[Solving](#solving)). It does not accept all of HPDL yet: time, Python code and SIADEX's
+search control in formulas are left out (see
+[What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -153,6 +154,15 @@ is launched (`pyplanner configs` shows it). The details are in
   tasks of the method that decomposes it have it too;
 - an inline that does not hold makes the method fail; according to the manual, a `:!inline`
   does not: if its condition does not hold, it does nothing;
+- with a method cut, `(! (:method …) …)`, only the first method, in the written order, whose
+  precondition holds is used, but with all its bindings. Even if its network cannot be
+  realized, it discards the following ones;
+- with `:random`, methods are tried in a shuffled order. SIADEX shuffles them with the time;
+  PyPlanner uses a fixed seed, so every run gives the same plan;
+- according to the manual, `(:maintain <atom>)` makes the atom true and protects it: while
+  it is protected, no action or inline that deletes it can be applied (with a conditional
+  delete, if its condition holds). `(not (:maintain <atom>))` removes the protection, and an
+  action that removes it can delete the atom in the same step;
 - `bind` of a number replaces the variable with its expression, evaluated in the same state as
   the condition that binds it.
 
@@ -188,14 +198,13 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
-- `:maintain` (literal protection) gives a "not yet" error;
 - a numeric variable bound by `bind` can only be used in the condition that binds it, after
   the `bind`, and in the effect of that action or inline: using it in another inline of the
   method gives a "not yet" error;
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
-- SIADEX's search control is not applied yet: the cut (`!`), `:sortby` and `:random` are
-  treated as their formula, so every binding and every method is considered, and the plan
-  may be one SIADEX would not give. The `solve` summary warns about it;
+- SIADEX's search control in formulas is not applied yet: the cut `(! φ)` and `:sortby` are
+  treated as their formula, so every binding of them is considered, and the plan may be one
+  SIADEX would not give. The `solve` summary warns about it;
 - some tasks are too large to ground, even though only what the goal network asks for is
   grounded: those that choose among many combinations of objects that depend on the state (in
   monroe, satellite-gtohp or freecell, hundreds of thousands of actions). The search then ends

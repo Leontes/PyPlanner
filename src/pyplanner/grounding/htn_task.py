@@ -120,6 +120,8 @@ class HTNTask(GroundTask):
         instances: cada método, por el índice de su pseudoacción.
         inlines: los índices de las pseudoacciones de las inlines.
         spelling: la grafía declarada de los nombres que no están en minúsculas.
+        cut: las tareas con corte de métodos: de ellas solo se usa el primer método, en el
+            orden de ``methods``, con alguna instancia aplicable (y todas sus ligaduras).
     """
 
     primitive: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -127,6 +129,7 @@ class HTNTask(GroundTask):
     instances: Mapping[int, MethodInstance] = field(default_factory=dict)
     inlines: frozenset[int] = frozenset()
     spelling: Mapping[str, str] = field(default_factory=dict)
+    cut: frozenset[str] = frozenset()
 
     @classmethod
     def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
@@ -141,6 +144,7 @@ class HTNTask(GroundTask):
             instances=grounding.instances,
             inlines=grounding.inlines,
             spelling=grounding.spelling,
+            cut=grounding.cut,
         )
 
     # --- Pasos ------------------------------------------------------------------------------
@@ -176,11 +180,20 @@ class HTNTask(GroundTask):
         seen: dict[int, int] = {}
         steps: list[GroundAction] = []
         for _, leaf in eligible(state.network):
+            # Con corte de métodos, solo el primer método con alguna instancia aplicable.
+            chosen: str | None = None
+            cut = isinstance(leaf, GroundTaskLeaf) and leaf.key[0] in self.cut
             for index in self.options(leaf):
                 k = seen.get(index, 0)
                 seen[index] = k + 1
                 action = actions[index]
+                if cut:
+                    method = self.instances[index].name
+                    if chosen is not None and method != chosen:
+                        continue
                 if _holds(action, state):
+                    if cut:
+                        chosen = self.instances[index].name
                     steps.append(action if k == 0 else _renumbered(action, index + k * size))
         return iter(steps)
 

@@ -270,3 +270,130 @@ def test_unit_costs_keep_methods_free(task: HTNTask) -> None:
     assert isinstance(unit, HTNTask)
     for action in unit.actions:
         assert action.cost == (1.0 if unit.is_step(action) else 0.0)
+
+
+# --- :maintain ----------------------------------------------------------------------------
+
+GRUA = """
+(define (domain Grua)
+  (:requirements :typing :negative-preconditions :htn-expansion)
+  (:types maquina)
+  (:predicates (cargada ?m - maquina) (vacia ?m - maquina))
+  (:action cargar :parameters (?m - maquina) :precondition () :effect (:maintain (cargada ?m)))
+  (:action vaciar
+    :parameters (?m - maquina) :precondition ()
+    :effect (and (not (cargada ?m)) (vacia ?m)))
+  (:action soltar
+    :parameters (?m - maquina) :precondition ()
+    :effect (not (:maintain (cargada ?m))))
+  (:action descargar
+    :parameters (?m - maquina) :precondition ()
+    :effect (and (not (:maintain (cargada ?m))) (not (cargada ?m))))
+  (:task Antes :parameters (?m - maquina)
+    (:method m :tasks ((cargar ?m) (vaciar ?m) (soltar ?m))))
+  (:task Despues :parameters (?m - maquina)
+    (:method m :tasks ((cargar ?m) (soltar ?m) (vaciar ?m))))
+  (:task Cualquiera :parameters (?m - maquina)
+    (:method antes :tasks ((Antes ?m)))
+    (:method despues :tasks ((Despues ?m))))
+  (:task Junta :parameters (?m - maquina)
+    (:method m :tasks ((cargar ?m) (descargar ?m))))
+)
+"""
+
+
+def grua(task: str) -> HTNTask:
+    problem = f"""
+    (define (problem Uno) (:domain Grua)
+      (:objects M1 - maquina) (:init) (:tasks-goal :tasks (({task} M1))))
+    """
+    domain = load_domain(parse_hpdl(GRUA))
+    return HTNTask.from_grounding(ground_htn(domain, load_problem(parse_hpdl(problem), domain)))
+
+
+def plan_of(task: HTNTask) -> list[str] | None:
+    result = search(task, SearchConfig("gbfs-hadd", "gbfs", "hadd"))
+    if result.plan is None:
+        return None
+    return [a.name for a in (task.action_at(i) for i in result.plan) if task.is_step(a)]
+
+
+def test_maintain_protects_until_released() -> None:
+    # Vaciar borraría la carga, que está protegida hasta soltarla.
+    assert plan_of(grua("Antes")) is None
+    assert plan_of(grua("Despues")) == ["cargar", "soltar", "vaciar"]
+    assert plan_of(grua("Cualquiera")) == ["cargar", "soltar", "vaciar"]
+
+
+def test_maintain_can_be_released_and_deleted_at_once() -> None:
+    assert plan_of(grua("Junta")) == ["cargar", "descargar"]
+
+
+def test_maintain_grounding() -> None:
+    task = grua("Cualquiera")
+    vaciar = next(a for a in task.actions if a.name == "vaciar")
+    names = {task.facts[f].predicate for f in vaciar.neg_facts}
+    assert names == {"@protected@cargada"}
+    cargar = next(a for a in task.actions if a.name == "cargar")
+    added = {task.facts[f].predicate for f in cargar.add_facts}
+    assert added == {"cargada", "@protected@cargada"}
+
+
+# --- Corte de métodos y :random -----------------------------------------------------------
+
+CORTE = """
+(define (domain Corte)
+  (:requirements :typing :htn-expansion)
+  (:types obj)
+  (:constants X1 X2 - obj)
+  (:predicates (p ?x - obj) (bueno ?x - obj) (usado ?x - obj) (otro-hecho))
+  (:action usar :parameters (?x - obj) :precondition (bueno ?x) :effect (usado ?x))
+  (:action otro :parameters () :precondition () :effect (otro-hecho))
+  (:task CON :parameters ()
+    (! (:method m1 :precondition (p ?x) :tasks ((usar ?x)))
+       (:method m2 :precondition () :tasks ((otro)))))
+  (:task SIN :parameters ()
+    (:method m1 :precondition (p ?x) :tasks ((usar ?x)))
+    (:method m2 :precondition () :tasks ((otro))))
+  (:task AZAR :parameters ()
+    (! :random
+       (:method m1 :precondition () :tasks ((usar X1)))
+       (:method m2 :precondition () :tasks ((otro)))
+       (:method m3 :precondition () :tasks ((usar X2))))))
+"""
+
+
+def corte(init: str, task: str, domain: str = CORTE) -> HTNTask:
+    problem = f"""
+    (define (problem Uno) (:domain Corte)
+      (:init (p X1) (p X2) {init}) (:tasks-goal :tasks (({task}))))
+    """
+    loaded = load_domain(parse_hpdl(domain))
+    return HTNTask.from_grounding(ground_htn(loaded, load_problem(parse_hpdl(problem), loaded)))
+
+
+@pytest.mark.parametrize(
+    ("init", "task", "plan"),
+    [
+        # Como SIADEX (caso c11): m1 se cumple y descarta m2, con todas sus ligaduras.
+        ("(bueno X2)", "CON", ["usar"]),
+        ("(bueno X1)", "CON", ["usar"]),
+        # m1 se cumple, pero ninguna de sus ligaduras sirve: m2 ya está descartado.
+        ("", "CON", None),
+        # Sin corte, m2 sigue disponible.
+        ("", "SIN", ["otro"]),
+    ],
+)
+def test_method_cut(init: str, task: str, plan: list[str] | None) -> None:
+    assert plan_of(corte(init, task)) == plan
+
+
+def test_random_methods_are_shuffled_reproducibly() -> None:
+    first = corte("(bueno X1) (bueno X2)", "AZAR")
+    order = [first.instances[i].name for i in first.methods[("azar", ())]]
+    assert sorted(order) == ["m1", "m2", "m3"]
+    again = corte("(bueno X1) (bueno X2)", "AZAR")
+    assert [again.instances[i].name for i in again.methods[("azar", ())]] == order
+    # Con corte, gana el primero del orden barajado.
+    expected = {"m1": ["usar"], "m2": ["otro"], "m3": ["usar"]}[order[0]]
+    assert plan_of(first) == expected

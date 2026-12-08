@@ -101,7 +101,9 @@ def test_root_keeps_only_realizable_bindings(grounding: HTNGrounding) -> None:
 
 
 def test_methods_in_written_order_with_their_bindings(grounding: HTNGrounding) -> None:
-    # lejos liga ?s solo por sus subtareas: los sitios a los que se puede llevar V1.
+    # lejos liga ?s solo por sus subtareas: los sitios a los que se puede llevar V1. Y también
+    # P, aunque no se pueda llevar allí: colocar tiene corte de métodos, y un método cuya
+    # precondición se cumple descarta los siguientes aunque su red no se pueda realizar.
     assert methods(grounding, "colocar", "v1") == [
         ("aqui", ("v1", "a")),
         ("aqui", ("v1", "b")),
@@ -109,6 +111,7 @@ def test_methods_in_written_order_with_their_bindings(grounding: HTNGrounding) -
         ("lejos", ("v1", "a")),
         ("lejos", ("v1", "b")),
         ("lejos", ("v1", "c")),
+        ("lejos", ("v1", "p")),
     ]
     assert [name for name, _ in methods(grounding, "todo", "v1", "v1")] == ["ambas", "marcar"]
 
@@ -170,8 +173,13 @@ def test_typed_variable_narrows_the_parameter() -> None:
 
 
 def test_search_control_is_reported(grounding: HTNGrounding) -> None:
-    (note,) = grounding.task.notes
-    assert "el corte" in note and "SIADEX" in note
+    # El corte de métodos ya se aplica; :sortby (en el Taller) todavía no.
+    assert not grounding.task.notes
+    from tests.test_hpdl_loader import DOMAIN as TALLER
+    from tests.test_hpdl_loader import PROBLEM as LUNES
+
+    (note,) = ground_htn(*load(TALLER, LUNES)).task.notes
+    assert ":sortby" in note and "SIADEX" in note
 
 
 def test_bind_of_a_number_is_substituted() -> None:
@@ -188,7 +196,6 @@ def test_bind_of_a_number_is_substituted() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (("(montada ?p)", "(:maintain (montada ?p))"), "protección"),
         (
             (
                 "(:method marcar\n      :tasks",

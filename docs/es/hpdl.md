@@ -6,8 +6,9 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: el tiempo, el código Python, `:maintain` y el control de la
-búsqueda de SIADEX quedan fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Todavía no admite todo HPDL: el tiempo, el código Python y el control de la búsqueda de
+SIADEX en las fórmulas quedan fuera (ver
+[Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -152,6 +153,15 @@ propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles
   lo llevan las primeras tareas del método con que se descompone;
 - una inline que no se cumple hace fallar el método; una `:!inline`, según el manual, no:
   si su condición no se cumple, no hace nada;
+- con corte de métodos, `(! (:method …) …)`, solo se usa el primer método, en el orden
+  escrito, cuya precondición se cumple, pero con todas sus ligaduras. Aunque su red no se
+  pueda realizar, descarta los siguientes;
+- con `:random`, los métodos se prueban en un orden barajado. SIADEX los baraja con la hora;
+  PyPlanner, con una semilla fija, así que cada ejecución da el mismo plan;
+- `(:maintain <átomo>)`, según el manual, hace cierto el átomo y lo protege: mientras está
+  protegido, no se puede aplicar una acción ni una inline que lo borre (con un borrado
+  condicional, si se cumple su condición). `(not (:maintain <átomo>))` quita la protección,
+  y una acción que la quita puede borrar el átomo en el mismo paso;
 - `bind` de un número sustituye la variable por su expresión, evaluada en el mismo estado
   que la condición que la liga.
 
@@ -187,14 +197,13 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
-- `:maintain` (la protección de literales) da un error de «todavía no»;
 - una variable numérica de `bind` solo se puede usar en la condición que la liga, después del
   `bind`, y en el efecto de esa acción o inline: usarla en otra inline del método da un error
   de «todavía no»;
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
-- el control de la búsqueda de SIADEX todavía no se aplica: el corte (`!`), `:sortby` y
-  `:random` se tratan como su fórmula, así que se consideran todas las ligaduras y todos los
-  métodos, y puede salir un plan que SIADEX no daría. El resumen de `solve` lo avisa;
+- el control de la búsqueda de SIADEX en las fórmulas todavía no se aplica: el corte
+  `(! φ)` y `:sortby` se tratan como su fórmula, así que se consideran todas sus ligaduras, y
+  puede salir un plan que SIADEX no daría. El resumen de `solve` lo avisa;
 - algunas tareas son demasiado grandes para instanciarlas, aunque solo se instancia lo que
   se pide desde la red objetivo: las que eligen entre muchas combinaciones de objetos que
   dependen del estado (en monroe, satellite-gtohp o freecell, cientos de miles de acciones).

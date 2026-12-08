@@ -26,7 +26,7 @@ claro.
 **HPDL.** PyPlanner lee también HPDL (HTN-PDDL), el lenguaje jerárquico del planificador
 SIADEX: tareas compuestas, métodos y redes de tareas. Las resuelve con una búsqueda jerárquica
 por progresión, y el plan sale con su descomposición. Todavía no admite el tiempo de HPDL, el
-código Python, `:maintain` ni el control de la búsqueda de SIADEX ([HPDL](docs/es/hpdl.md)).
+código Python ni el control de la búsqueda de SIADEX en las fórmulas ([HPDL](docs/es/hpdl.md)).
 
 ## Características
 

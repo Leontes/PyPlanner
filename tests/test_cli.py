@@ -186,11 +186,30 @@ def test_check_hpdl(hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[
     assert "red objetivo con 1 tareas y 1 variables" in out
 
 
-def test_solve_hpdl_says_what_is_not_supported_yet(
+def test_solve_hpdl_with_maintain(
     hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # El Taller usa :maintain, que la búsqueda jerárquica todavía no admite.
-    assert main(["solve", "-q", *map(str, hpdl_task)]) == EXIT_INVALID_INPUT
+    # El Taller protege con :maintain lo que carga.
+    assert main(["solve", "-q", "-j", "1", *map(str, hpdl_task)]) == 0
+    assert "cargar P1 T1" in capsys.readouterr().out
+
+
+def test_solve_hpdl_says_what_is_not_supported_yet(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.test_htn_grounding import DOMAIN as OBRA
+    from tests.test_htn_grounding import PROBLEM as LUNES
+
+    # Una variable numérica que liga la precondición del método, usada en una de sus inlines.
+    domain = OBRA.replace(
+        "(:method marcar\n      :tasks",
+        "(:method marcar\n      :precondition (bind ?k (peso ?a))\n      :tasks",
+    ).replace("(and (bind ?k (peso ?a)) (> ?k 1) (< (carga) 100))", "(> ?k 1)")
+    assert domain != OBRA
+    (tmp_path / "obra.hpdl").write_text(domain, encoding="utf-8")
+    (tmp_path / "lunes.hpdl").write_text(LUNES, encoding="utf-8")
+    code = main(["solve", "-q", str(tmp_path / "obra.hpdl"), str(tmp_path / "lunes.hpdl")])
+    assert code == EXIT_INVALID_INPUT
     assert "todavía no se admite" in capsys.readouterr().err
 
 

@@ -37,6 +37,7 @@ intercalado.
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from random import Random
 from typing import Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
@@ -217,13 +218,15 @@ class HTNGrounding:
         primitive: las acciones de cada tarea primitiva (varias si su precondición es
             disyuntiva).
         methods: los métodos de cada tarea compuesta, por índice de acción, en el orden en que
-            están escritos.
+            están escritos (barajado, con una semilla fija, en las tareas ``:random``).
         instances: cada método, por índice de su acción.
         inlines: los índices de las acciones de las inlines.
         root: la tarea raíz, cuyos métodos son las formas de ligar las variables de la red
             objetivo.
         spelling: la grafía declarada de los nombres que no están en minúsculas, para
             escribir los planes con ella.
+        cut: las tareas con corte de métodos (``(! (:method …) …)``): de ellas solo se usa el
+            primer método, en el orden de ``methods``, que tenga alguna instancia aplicable.
     """
 
     task: GroundTask
@@ -233,6 +236,7 @@ class HTNGrounding:
     inlines: frozenset[int]
     root: TaskKey = (ROOT, ())
     spelling: Mapping[str, str] = field(default_factory=dict)
+    cut: frozenset[str] = frozenset()
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -352,13 +356,12 @@ def lower_effect(
     """El efecto con las variables numéricas sustituidas por su expresión.
 
     ``substitution`` son las que liga la condición evaluada en el mismo estado (la precondición
-    de la acción o la condición de la inline). Todavía no puede usar ``:maintain``.
+    de la acción o la condición de la inline). ``:maintain`` y su liberación se dejan como
+    están: las traduce :meth:`_Builder.protect`.
     """
     scope = dict(substitution or {})
     if isinstance(effect, (Maintain, Release)):
-        raise UnsupportedFeatureError(
-            f"todavía no se admite {effect} en la búsqueda jerárquica (la protección de literales)"
-        )
+        return effect
     if isinstance(effect, And):
         return And(tuple(lower_effect(cast(Effect, arg), scope, control) for arg in effect.args))
     if isinstance(effect, ForallEffect):
@@ -384,6 +387,7 @@ DONE = "@done"
 APPLIED = "@applied"
 ALLOWED = "@allowed"
 WANT = "@want"
+PROTECTED = "@protected"
 #: Marca del adornamiento en los nombres de los esquemas y de los hechos de demanda
 #: (``tarea@^0.2``: los argumentos 0 y 2 llegan ligados).
 ADORNED = "^"
@@ -449,6 +453,8 @@ class _Selection:
     primitive: dict[TaskKey, tuple[int, ...]]
     instances: dict[int, MethodInstance]
     inlines: set[int]
+    #: Las tareas que se alcanzan desde la red objetivo.
+    tasks: set[TaskKey] = field(default_factory=set)
 
     def actions(self) -> list[int]:
         primitive = {i for indices in self.primitive.values() for i in indices}
@@ -478,8 +484,15 @@ class _Builder:
         self.task_parameters: dict[str, tuple[Parameter, ...]] = {ROOT: ()}
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
         self.order: dict[tuple[str, str], int] = {}
-        #: El control de la búsqueda de SIADEX que aparece (todavía no se aplica).
+        #: El control de la búsqueda de SIADEX de las fórmulas que aparece (todavía no se
+        #: aplica: el corte y :sortby).
         self.control: set[str] = set()
+        #: Las tareas con corte de métodos y las de métodos en orden aleatorio.
+        self.cut: set[str] = set()
+        self.random: set[str] = set()
+        #: Las reglas de la composición que solo exigen la precondición de un método de una
+        #: tarea con corte, y su método.
+        self.precondition_rules: dict[str, str] = {}
 
     def build(self) -> HTNGrounding:
         for action in self.domain.actions:
@@ -496,9 +509,9 @@ class _Builder:
         for task in self.domain.tasks:
             self.task_parameters[task.name] = task.parameters
             if task.cut:
-                self.control.add("cut")
+                self.cut.add(task.name)
             if task.random:
-                self.control.add("random")
+                self.random.add(task.name)
             for position, method in enumerate(task.methods):
                 tests = []
                 precondition = lower_formula(method.precondition, {}, tests, control=self.control)
@@ -517,6 +530,7 @@ class _Builder:
         self.add_method(
             ROOT, "goal", 0, self.problem.goal_variables, And(), self.problem.tasks_goal
         )
+        self.protect()
         self.split_locals()
         self.keep_relevant()
         origin: dict[str, str | None] = {}
@@ -530,9 +544,21 @@ class _Builder:
         pasada de la tarea)."""
         reached = relaxed_instances(*self.composition(origin))
         keys = sorted({(o, args) for name, args in reached if (o := origin[name]) is not None})
+        # Con corte de métodos, un método cuya precondición se cumple descarta los siguientes
+        # aunque su red no se pueda realizar: esas instancias también se quedan.
+        blocking = {
+            (self.precondition_rules[name], args)
+            for name, args in reached
+            if name in self.precondition_rules
+        }
         del reached
         composed = self.select({key: [i] for i, key in enumerate(keys)})
-        return {keys[i] for i in composed.actions()}
+        allowed = {keys[i] for i in composed.actions()}
+        for name, args in blocking:
+            schema = self.schemas[name]
+            if (schema.task, args[: schema.task_arity]) in composed.tasks:
+                allowed.add((name, args))
+        return allowed
 
     def add_method(
         self,
@@ -573,6 +599,43 @@ class _Builder:
             task_arity,
             tuple(inlines),
         )
+
+    def protect(self) -> None:
+        """Traduce ``:maintain`` (según el manual: hace cierto el literal y lo protege) con un
+        hecho auxiliar por literal protegido (``@protected@p``).
+
+        ``(:maintain (p x))`` añade ``(p x)`` y ``(@protected@p x)``, y ``(not (:maintain
+        (p x)))`` borra ``(@protected@p x)``. Una acción o una inline que borraría un literal
+        protegido no es aplicable: su precondición exige que no lo esté (con un borrado
+        condicional, que no lo esté si se cumple su condición). Si la misma acción quita la
+        protección del literal que borra, puede borrarlo.
+        """
+        protected = {
+            item.atom.predicate
+            for schema in self.schemas.values()
+            if schema.kind in ("action", "inline")
+            for item in _maintained(schema.effect)
+        }
+        if not protected:
+            return
+        types = {p.name: p.parameters for p in self.domain.predicates}
+        extra = tuple(Predicate(_aux(PROTECTED, name), types[name]) for name in sorted(protected))
+        self.domain = replace(self.domain, predicates=(*self.domain.predicates, *extra))
+        for name, schema in list(self.schemas.items()):
+            if schema.kind not in ("action", "inline"):
+                continue
+            released = {
+                (item.atom.predicate, item.atom.args)
+                for item in _maintained(schema.effect)
+                if isinstance(item, Release)
+            }
+            guards = tuple(_guards(schema.effect, frozenset(protected), released))
+            effect = _unprotected(schema.effect)
+            if guards or effect is not schema.effect:
+                precondition = (
+                    And((schema.precondition, *guards)) if guards else schema.precondition
+                )
+                self.schemas[name] = replace(schema, precondition=precondition, effect=effect)
 
     def split_locals(self) -> None:
         """Separa las variables locales de cada método: las que solo usa una de sus subtareas.
@@ -863,6 +926,13 @@ class _Builder:
                     precondition = And((want, schema.precondition, *subtasks))
                     effect = And((applied, result))
                     actions.append(Action(name, schema.parameters, precondition, effect))
+                    if schema.task in self.cut:
+                        # Con corte, también las que solo cumplen la precondición.
+                        rule = f"{name}{SEPARATOR}pre"
+                        origin[rule] = None
+                        self.precondition_rules[rule] = schema.name
+                        needed = And((want, schema.precondition))
+                        actions.append(Action(rule, schema.parameters, needed, And()))
                     for item in _demands(schema, bound, static):
                         rule = f"{name}{SEPARATOR}{WANT[1:]}{item.index}"
                         origin[rule] = None
@@ -913,13 +983,19 @@ class _Builder:
             if schema.kind == "action":
                 primitive[(name, args)] = tuple(indices)
             elif schema.kind == "method":
-                instance = self.instance(schema, args, by_key)
+                instance = self.instance(schema, args, by_key, schema.task in self.cut)
                 if instance is not None:
                     for index in indices:  # una por disyunto de la precondición
                         candidates[index] = instance
         valid = _realizable(primitive, candidates)
         reachable = _reachable_from((ROOT, ()), candidates, valid)
-        used = {i: inst for i, inst in candidates.items() if i in valid and inst.task in reachable}
+        # Las de las tareas con corte se quedan aunque no se puedan realizar: si su
+        # precondición se cumple, descartan los métodos siguientes (ver composed).
+        used = {
+            i: inst
+            for i, inst in candidates.items()
+            if (i in valid or inst.task[0] in self.cut) and inst.task in reachable
+        }
         inlines = {
             index
             for instance in used.values()
@@ -928,13 +1004,22 @@ class _Builder:
             for index in leaf.actions
         }
         return _Selection(
-            {key: indices for key, indices in primitive.items() if key in reachable}, used, inlines
+            {key: indices for key, indices in primitive.items() if key in reachable},
+            used,
+            inlines,
+            reachable,
         )
 
     def instance(
-        self, schema: _Schema, args: tuple[str, ...], by_key: Mapping[TaskKey, list[int]]
+        self,
+        schema: _Schema,
+        args: tuple[str, ...],
+        by_key: Mapping[TaskKey, list[int]],
+        blocking: bool = False,
     ) -> MethodInstance | None:
-        """El método instanciado, o ``None`` si alguna de sus inlines no tiene instancia."""
+        """El método instanciado, o ``None`` si alguna de sus inlines no tiene instancia. Con
+        ``blocking`` (un método de una tarea con corte), una inline sin instancia queda como
+        una inline sin acciones, que no se puede aplicar."""
         assert schema.network is not None
         binding = dict(zip((p.name for p in schema.parameters), args, strict=True))
         inlines = iter(schema.inlines)
@@ -945,7 +1030,9 @@ class _Builder:
                 return GroundTaskLeaf(key, network.immediate)
             if isinstance(network, Inline):
                 indices = by_key.get((next(inlines)[0], args))
-                return GroundInlineLeaf(tuple(indices), network.immediate) if indices else None
+                if not indices:
+                    return GroundInlineLeaf((), network.immediate) if blocking else None
+                return GroundInlineLeaf(tuple(indices), network.immediate)
             children = []
             for child in network.children:
                 ground = instantiate(child)
@@ -981,6 +1068,9 @@ class _Builder:
             key=lambda item: (self.order[(item[1].task[0], item[1].name)], item[0]),
         ):
             methods.setdefault(instance.task, []).append(index)
+        for key, indices in methods.items():
+            if key[0] in self.random:
+                methods[key] = _shuffled(key, indices, instances)
         return HTNGrounding(
             task,
             {key: tuple(renumber[i] for i in v) for key, v in selection.primitive.items()},
@@ -988,18 +1078,36 @@ class _Builder:
             instances,
             frozenset(renumber[i] for i in selection.inlines),
             spelling=dict((*self.domain.spelling, *self.problem.spelling)),
+            cut=frozenset(self.cut),
         )
 
     def notes(self) -> list[str]:
-        names = {"cut": "el corte", "sortby": ":sortby", "random": ":random"}
-        found = [names[c] for c in ("cut", "sortby", "random") if c in self.control]
+        names = {"cut": "el corte en una fórmula", "sortby": ":sortby"}
+        found = [names[c] for c in ("cut", "sortby") if c in self.control]
         if not found:
             return []
         return [
-            f"todavía no se aplica el control de la búsqueda de SIADEX ({', '.join(found)}): se "
-            "tienen en cuenta todas las ligaduras y todos los métodos, en cualquier orden, así "
-            "que puede salir un plan que SIADEX no daría"
+            f"todavía no se aplica el control de la búsqueda de SIADEX en las fórmulas "
+            f"({', '.join(found)}): se tienen en cuenta todas sus ligaduras, en cualquier orden, "
+            "así que puede salir un plan que SIADEX no daría"
         ]
+
+
+#: La semilla con la que se barajan los métodos de las tareas ``:random``: SIADEX los baraja
+#: con la hora, y así cada ejecución da el mismo plan.
+RANDOM_SEED = 0
+
+
+def _shuffled(
+    key: TaskKey, indices: list[int], instances: Mapping[int, MethodInstance]
+) -> list[int]:
+    """Los métodos de una instancia de una tarea ``:random`` en un orden barajado: los métodos
+    (por nombre) se barajan con una semilla que depende de :data:`RANDOM_SEED` y de la
+    instancia, y las instancias de cada método conservan su orden."""
+    names = list(dict.fromkeys(instances[i].name for i in indices))
+    Random(f"{RANDOM_SEED}:{key[0]}:{' '.join(key[1])}").shuffle(names)
+    position = {name: k for k, name in enumerate(names)}
+    return sorted(indices, key=lambda i: position[instances[i].name])
 
 
 def _demands(schema: _Schema, bound: Adornment, static: frozenset[str]) -> Iterator[_Demand]:
@@ -1110,6 +1218,54 @@ def _replace_calls(
         return network
     children = tuple(_replace_calls(child, replacement, indices) for child in network.children)
     return replace(network, children=children)
+
+
+def _maintained(effect: Effect) -> Iterator[Maintain | Release]:
+    """Los ``:maintain`` y sus liberaciones de un efecto (también los condicionales)."""
+    if isinstance(effect, (Maintain, Release)):
+        yield effect
+    elif isinstance(effect, And):
+        for arg in effect.args:
+            yield from _maintained(cast(Effect, arg))
+    elif isinstance(effect, (ForallEffect, When)):
+        yield from _maintained(effect.arg)
+
+
+def _unprotected(effect: Effect) -> Effect:
+    """El efecto sin ``:maintain``: el literal y su hecho de protección (ver
+    :meth:`_Builder.protect`). Sin ``:maintain``, el mismo objeto."""
+    if isinstance(effect, Maintain):
+        mark = Atom(_aux(PROTECTED, effect.atom.predicate), effect.atom.args)
+        return And((effect.atom, mark))
+    if isinstance(effect, Release):
+        return Not(Atom(_aux(PROTECTED, effect.atom.predicate), effect.atom.args))
+    if isinstance(effect, And):
+        args = tuple(_unprotected(cast(Effect, arg)) for arg in effect.args)
+        same = all(new is old for new, old in zip(args, effect.args, strict=True))
+        return effect if same else And(args)
+    if isinstance(effect, (ForallEffect, When)):
+        arg = _unprotected(effect.arg)
+        return effect if arg is effect.arg else replace(effect, arg=arg)
+    return effect
+
+
+def _guards(
+    effect: Effect, protected: frozenset[str], released: set[tuple[str, tuple[Term, ...]]]
+) -> Iterator[Formula]:
+    """Lo que tiene que cumplirse para que el efecto no borre un literal protegido."""
+    if isinstance(effect, Not) and isinstance(effect.arg, Atom):
+        atom = effect.arg
+        if atom.predicate in protected and (atom.predicate, atom.args) not in released:
+            yield Not(Atom(_aux(PROTECTED, atom.predicate), atom.args))
+    elif isinstance(effect, And):
+        for arg in effect.args:
+            yield from _guards(cast(Effect, arg), protected, released)
+    elif isinstance(effect, When):
+        for guard in _guards(effect.arg, protected, released):
+            yield Or((Not(effect.condition), guard))
+    elif isinstance(effect, ForallEffect):
+        for guard in _guards(effect.arg, protected, released):
+            yield Forall(effect.parameters, guard)
 
 
 def _has_permutation(network: Network) -> bool:
