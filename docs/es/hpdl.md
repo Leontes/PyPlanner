@@ -178,7 +178,9 @@ propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles
   condicional, si se cumple su condición). `(not (:maintain <átomo>))` quita la protección,
   y una acción que la quita puede borrar el átomo en el mismo paso;
 - `bind` de un número sustituye la variable por su expresión, evaluada en el mismo estado
-  que la condición que la liga.
+  que la condición que la liga. Si la liga la precondición de un método y la usa una de sus
+  inlines, vale lo que valía al aplicar el método. Si la expresión no tiene valor, el `bind`
+  falla, como en SIADEX.
 
 Los métodos y las inlines no cuestan nada: el coste del plan es el de sus acciones.
 
@@ -213,8 +215,9 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 
 Y al resolver:
 - una variable numérica de `bind` solo se puede usar en la condición que la liga, después del
-  `bind`, y en el efecto de esa acción o inline: usarla en otra inline del método da un error
-  de «todavía no»;
+  `bind`, en el efecto de esa acción o inline y, si la liga la precondición de un método, en
+  sus inlines: usarla en otra parte (en otra inline, si la liga una inline) da un error de
+  «todavía no»;
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
 - el corte y `:sortby` en la condición de un efecto condicional (`when`) todavía no se
   aplican: se tienen en cuenta todas sus ligaduras. El resumen de `solve` lo avisa;

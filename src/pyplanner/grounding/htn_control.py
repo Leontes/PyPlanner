@@ -100,6 +100,8 @@ class Controlled:
             menos los que liga por primera vez (en una inline) o todos (en una acción).
         cut_inline: si es la condición de una ``:!inline``.
         task: la tarea compuesta, en la precondición de un método (vacío en otro caso).
+        captured: en una inline, las variables numéricas que liga la precondición de su
+            método, con la función auxiliar que lleva su valor.
     """
 
     formula: Formula
@@ -107,6 +109,7 @@ class Controlled:
     bound: tuple[str, ...]
     cut_inline: bool = False
     task: str = ""
+    captured: tuple[tuple[str, str], ...] = ()
 
 
 def has_control(formula: Formula) -> bool:
@@ -330,7 +333,11 @@ class Control:
         (ver el módulo)."""
         controlled = self.formulas[action.name]
         own = dict(zip(controlled.parameters, action.args, strict=True))
-        binding = {name: own[name] for name in controlled.bound}
+        binding: dict[str, Value] = {name: own[name] for name in controlled.bound}
+        for name, function in controlled.captured:
+            value = state.values[self.variable_index[(function, ())]]
+            if value is not None:
+                binding[name] = value
         free = [name for name in controlled.parameters if name not in binding]
         found = False
         for solution in self.solve(controlled.formula, binding, state):

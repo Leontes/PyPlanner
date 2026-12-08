@@ -38,9 +38,10 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
 from itertools import groupby
-from typing import Any
+from typing import Any, cast
 
 from pyplanner.grounding.htn import (
+    CAPTURED,
     EMPTY,
     SEPARATOR,
     GroundInlineLeaf,
@@ -56,6 +57,7 @@ from pyplanner.grounding.htn import (
     sequence,
 )
 from pyplanner.grounding.htn_control import Control
+from pyplanner.grounding.numeric import NumericCondition, variables_of
 from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State, mask_of
 from pyplanner.loader.ast import Atom, Constant
 
@@ -63,6 +65,8 @@ from pyplanner.loader.ast import Atom, Constant
 #: de un paso. En el plan no cuestan nada, pero cada uno es un paso de la búsqueda, y con coste
 #: 0 el plan relajado no distingue las descomposiciones largas de las cortas.
 STEP_COST = 1.0
+#: El prefijo de las variables auxiliares de los bind que capturan los métodos.
+CAPTURED_PREFIX = f"{CAPTURED}{SEPARATOR}"
 #: Las heurísticas admisibles, que usan la composición con el coste real (0) de los métodos.
 ADMISSIBLE = frozenset({"blind", "hmax"})
 
@@ -219,6 +223,8 @@ class HTNTask(GroundTask):
             # Con corte de métodos, solo el primer método con alguna instancia aplicable.
             chosen: str | None = None
             cut = isinstance(leaf, GroundTaskLeaf) and leaf.key[0] in self.cut
+            # Una inline con valores capturados por su método se evalúa con ellos.
+            view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
             for index in options:
                 k = seen.get(index, 0)
                 seen[index] = k + 1
@@ -227,10 +233,10 @@ class HTNTask(GroundTask):
                     method = self.instances[index].name
                     if chosen is not None and method != chosen:
                         continue
-                if _holds(action, state) and (
+                if _ready(action, view, self.instances) and (
                     control is None
                     or action.name not in control.checked
-                    or control.allows(action, state)
+                    or control.allows(action, view)
                 ):
                     if cut:
                         chosen = self.instances[index].name
@@ -255,9 +261,9 @@ class HTNTask(GroundTask):
                 ordered, holds = control.method_order(
                     name, key, indices, lambda i: dict(self.instances[i].binding), state
                 )
-                chosen = [i for i in ordered if _holds(actions[i], state)]
+                chosen = [i for i in ordered if _ready(actions[i], state, self.instances)]
             else:
-                chosen = [i for i in indices if _holds(actions[i], state)]
+                chosen = [i for i in indices if _ready(actions[i], state, self.instances)]
                 holds = bool(chosen)
             found.extend(chosen)
             if holds and key[0] in self.cut:
@@ -272,18 +278,30 @@ class HTNTask(GroundTask):
         instance = self.instances.get(base.index)
         if instance is not None:  # un método: no cambia los hechos
             sub = instance.network
+            if base.numeric:  # los bind que usan sus inlines: su valor, a la red
+                captured = tuple(
+                    (a.variable, cast(float, a.new_value(state.values))) for a in base.numeric
+                )
+                sub = _with_captured(sub, captured)
             if leaf.immediate:
                 sub = immediate_start(sub)
             network = replace_at(state.network, path, sub)
             return HTNState(state.facts, state.values, network, state.order), 0.0
-        successor = GroundTask.apply(self, State(state.facts, state.values), base)
+        view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
+        successor = GroundTask.apply(self, State(view.facts, view.values), base)
         if successor is None:
             return None, base.cost
+        values = successor.values
+        if isinstance(leaf, GroundInlineLeaf) and leaf.captured:
+            emptied = list(values)
+            for variable, _ in leaf.captured:
+                emptied[variable] = None
+            values = tuple(emptied)
         network = replace_at(state.network, path, EMPTY)
         order = state.order
         if self.control is not None and self.control.ordered_mask:
-            order = self.control.next_order(order, state, base, successor.facts)
-        return HTNState(successor.facts, successor.values, network, order), base.cost
+            order = self.control.next_order(order, view, base, successor.facts)
+        return HTNState(successor.facts, values, network, order), base.cost
 
     def apply(self, state: State, action: GroundAction) -> State | None:
         return self.transition(state, action)[0]
@@ -389,6 +407,12 @@ def _composition(task: HTNTask) -> Composition:
                 keys.setdefault(leaf.key, len(keys))
             else:
                 inlines.setdefault(leaf.actions, len(inlines))
+    # Las variables auxiliares de los bind que capturan los métodos para sus inlines: en los
+    # estados no tienen valor (lo lleva la red), así que la relajación no exige lo que se
+    # dice de ellas.
+    captured = frozenset(
+        i for i, term in enumerate(task.variables) if term.function.startswith(CAPTURED_PREFIX)
+    )
     first = len(task.facts)
     count = len(keys) + len(inlines)
     done = {key: first + i for key, i in keys.items()}
@@ -428,7 +452,10 @@ def _composition(task: HTNTask) -> Composition:
             fact = realizes[action.index]
             add = (*action.add_facts, fact, ok(fact))
             cost = STEP_COST if action.index in task.inlines else action.cost
-            actions.append(replace(action, add_facts=add, cost=cost))
+            changed = replace(action, add_facts=add, cost=cost)
+            if captured and action.index in task.inlines:
+                changed = _uncaptured(changed, captured)
+            actions.append(changed)
     all_ok = tuple(range(first + count, first + 2 * count))
     goal = tuple(
         Condition((*clause.pos_facts, *all_ok), clause.neg_facts, clause.numeric)
@@ -493,6 +520,55 @@ def immediate_start(network: GroundNetwork) -> GroundNetwork:
             return network
         return GroundSequence((immediate_start(network.children[0]), *network.children[1:]))
     return permutation(immediate_start(child) for child in network.children)
+
+
+def _uncaptured(action: GroundAction, captured: frozenset[int]) -> GroundAction:
+    """La acción sin las condiciones numéricas sobre las variables ``captured``."""
+
+    def kept(conditions: tuple[NumericCondition, ...]) -> tuple[NumericCondition, ...]:
+        return tuple(c for c in conditions if not variables_of(c.expression) & captured)
+
+    conditional = tuple(
+        replace(e, condition=replace(e.condition, numeric=kept(e.condition.numeric)))
+        for e in action.conditional
+    )
+    return replace(action, numeric_pre=kept(action.numeric_pre), conditional=conditional)
+
+
+def _filled(state: HTNState, leaf: GroundInlineLeaf) -> HTNState:
+    """El estado con los valores que ha capturado el método de la inline ``leaf`` (ver
+    :meth:`pyplanner.grounding.htn._Builder.add_method`); fuera de la inline, esas variables
+    auxiliares no tienen valor."""
+    if not leaf.captured:
+        return state
+    values = list(state.values)
+    for variable, value in leaf.captured:
+        values[variable] = value
+    return HTNState(state.facts, tuple(values), state.network, state.order)
+
+
+def _with_captured(
+    network: GroundNetwork, captured: tuple[tuple[int, float], ...]
+) -> GroundNetwork:
+    """La red de un método con los valores capturados en sus inlines."""
+    if isinstance(network, GroundInlineLeaf):
+        return replace(network, captured=captured)
+    if isinstance(network, GroundTaskLeaf):
+        return network
+    children = [_with_captured(child, captured) for child in network.children]
+    if isinstance(network, GroundPermutation):
+        return permutation(children)
+    return sequence(children)
+
+
+def _ready(action: GroundAction, state: State, methods: Mapping[int, MethodInstance]) -> bool:
+    """``True`` si el paso se puede dar: se cumple su precondición y, si es un método que
+    captura valores para sus inlines (``methods``: los métodos), están definidos."""
+    return _holds(action, state) and (
+        not action.numeric
+        or action.index not in methods
+        or all(a.new_value(state.values) is not None for a in action.numeric)
+    )
 
 
 def _holds(action: GroundAction, state: State) -> bool:

@@ -791,6 +791,10 @@ class _Context:
             return Maintain(atom) if op == "maintain" else Release(atom)
         if op in NUMERIC_EFFECTS:
             value = node["value"]
+            if isinstance(value, str) and scope.variables.get(fold(value)) == (NUMBER,):
+                # HPDL: una variable que liga bind a un número (en assign, el lector no sabe
+                # si es un objeto).
+                value = {"op": "variable", "name": value}
             if isinstance(value, str) or value["op"] == "undefined":
                 # Un objeto o undefined: solo vale para una función de objetos, y esas ya se
                 # han compilado a predicados.

@@ -1060,7 +1060,11 @@ Los pasos van sobre las primeras tareas de la red: una acción, una inline o un 
 cambia la tarea por su red. Si alguna de las primeras tareas es inmediata (`!`), solo esas.
 Una misma acción puede servir para dos tareas distintas de la red, con sucesores distintos:
 el paso se numera entonces por encima de las acciones (`acción + k·N`), y
-`GroundTask.action_at` lo descodifica.
+`GroundTask.action_at` lo descodifica. Un `bind` numérico de la precondición de un método que
+usan sus inlines se asigna a una variable auxiliar (`@captured@…`): al aplicar el método, su
+valor pasa a las inlines de la red (`GroundInlineLeaf.captured`), y la variable solo tiene
+valor mientras se aplica la inline, así que no distingue estados. La composición relajada no
+exige lo que dicen de ella las inlines.
 
 **Control de la búsqueda en las fórmulas** (`grounding/htn_control.py`). El corte `(! φ)` y
 `:sortby` se instancian como su fórmula, y en la búsqueda `Control` evalúa sobre el estado,

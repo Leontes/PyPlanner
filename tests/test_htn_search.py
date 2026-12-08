@@ -4,10 +4,12 @@ import pytest
 
 from pyplanner.grounding.htn import (
     EMPTY,
+    GroundInlineLeaf,
     GroundPermutation,
     GroundSequence,
     GroundTaskLeaf,
     ground_htn,
+    leaves,
     permutation,
     sequence,
 )
@@ -596,3 +598,69 @@ def test_tasks_with_search_control_survive_pickle() -> None:
     task = orden("(p b) (p c)", "(poner a) (Primero)")
     restored = pickle.loads(pickle.dumps(task))
     assert restored.init == task.init and steps_of(restored) == ["poner a", "anotar b"]
+
+
+# --- bind de un número usado en una inline del método --------------------------------------------
+
+CAPTURA = """
+(define (domain Captura)
+  (:requirements :typing :htn-expansion :fluents)
+  (:predicates (alto) (bajo))
+  (:functions (nivel) (guardado))
+  (:action subir :parameters () :precondition () :effect (increase (nivel) 10))
+  (:action fin :parameters () :precondition (bajo) :effect ())
+  (:action comprobar :parameters () :precondition (= (guardado) 1) :effect ())
+  (:task Medir :parameters ()
+    (:method m :precondition (bind ?v (nivel))
+      :tasks ((subir) (:inline (< ?v 5) (bajo)) (fin))))
+  (:task Guardar :parameters ()
+    (:method m :precondition (bind ?v (nivel))
+      :tasks ((subir) (:inline () (assign (guardado) ?v)) (comprobar))))
+  (:task Mirar :parameters ()
+    (:method m :precondition (and (bind ?v (nivel)) (> ?v 0))
+      :tasks ((:inline (> ?v 5) (alto)) (fin)))
+    (:method n :precondition () :tasks ((subir))))
+)
+"""
+
+
+def captura(init: str, tasks: str) -> HTNTask:
+    problem = f"""
+    (define (problem Uno) (:domain Captura) (:init {init}) (:tasks-goal :tasks ({tasks})))
+    """
+    return hpdl_task(CAPTURA, problem)
+
+
+@pytest.mark.parametrize(
+    ("init", "tasks", "plan"),
+    [
+        # El valor es el de cuando se aplica el método (1), no el de cuando llega la inline (11).
+        ("(= (nivel) 1)", "(Medir)", ["subir", "fin"]),
+        ("(= (nivel) 1)", "(Guardar)", ["subir", "comprobar"]),
+        # Sin valor, el bind falla (como en SIADEX) y no hay método.
+        ("", "(Medir)", None),
+        # El método se aplica con ?v = 1, y su inline falla.
+        ("(= (nivel) 1)", "(Mirar)", ["subir"]),
+    ],
+)
+def test_bind_captured_by_the_method(init: str, tasks: str, plan: list[str] | None) -> None:
+    assert steps_of(captura(init, tasks)) == plan
+
+
+def test_captured_values_go_with_the_network() -> None:
+    task = captura("(= (nivel) 1)", "(Medir)")
+    state = task.init
+    (root,) = task.applicable(state)
+    state = task.apply(state, root)
+    assert isinstance(state, HTNState)
+    (method,) = task.applicable(state)
+    state = task.apply(state, method)
+    assert isinstance(state, HTNState)
+    (inline,) = (leaf for leaf in leaves(state.network) if isinstance(leaf, GroundInlineLeaf))
+    assert [value for _, value in inline.captured] == [1.0]
+    # Fuera de la inline, la variable auxiliar no tiene valor: no distingue estados.
+    assert all(
+        state.values[i] is None
+        for i, term in enumerate(task.variables)
+        if term.function.startswith("@captured")
+    )

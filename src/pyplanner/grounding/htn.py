@@ -65,9 +65,11 @@ from pyplanner.loader.ast import (
     Equals,
     Exists,
     Expression,
+    FluentTerm,
     Forall,
     ForallEffect,
     Formula,
+    Function,
     Imply,
     Inline,
     Maintain,
@@ -134,10 +136,13 @@ class GroundInlineLeaf:
     actions: tuple[int, ...]
     immediate: bool = False
     ident: int = field(default=-1, compare=False, repr=False)
+    #: Los valores que ha capturado su método de los ``bind`` de su precondición: por variable
+    #: numérica auxiliar (su índice en la tarea), el valor al aplicar el método.
+    captured: tuple[tuple[int, float], ...] = ()
 
     @property
     def order(self) -> OrderKey:
-        return (1, self.actions, self.immediate)
+        return (1, self.actions, self.immediate, self.captured)
 
 
 @dataclass(frozen=True)
@@ -349,7 +354,8 @@ def _substitute(expression: Expression, substitution: Mapping[str, Expression]) 
         if value is None:
             raise UnsupportedFeatureError(
                 f"todavía no se admite usar la variable numérica '{expression.variable}' antes "
-                "de su bind ni fuera de la condición que la liga y su efecto"
+                "de su bind ni fuera de la condición que la liga, su efecto y, si es la "
+                "precondición de un método, sus inlines"
             )
         return value
     if isinstance(expression, Arithmetic):
@@ -399,6 +405,9 @@ APPLIED = "@applied"
 ALLOWED = "@allowed"
 WANT = "@want"
 PROTECTED = "@protected"
+#: Las variables numéricas auxiliares con lo que liga ``bind`` en la precondición de un método
+#: para sus inlines (``@captured@tarea@método@v``).
+CAPTURED = "@captured"
 #: Marca del adornamiento en los nombres de los esquemas y de los hechos de demanda
 #: (``tarea@^0.2``: los argumentos 0 y 2 llegan ligados).
 ADORNED = "^"
@@ -504,6 +513,8 @@ class _Builder:
         self.controlled: dict[str, Controlled] = {}
         #: Los parámetros y los átomos que añade, en el orden escrito, cada acción e inline.
         self.added: dict[str, tuple[tuple[str, ...], tuple[Atom, ...]]] = {}
+        #: Las variables numéricas auxiliares de los bind que capturan los métodos.
+        self.captured_functions: list[Function] = []
         #: Las tareas con corte de métodos y las de métodos en orden aleatorio.
         self.cut: set[str] = set()
         self.random: set[str] = set()
@@ -533,7 +544,8 @@ class _Builder:
                 self.random.add(task.name)
             for position, method in enumerate(task.methods):
                 tests = []
-                precondition = lower_formula(method.precondition, {}, tests)
+                numbers: dict[str, Expression] = {}
+                precondition = lower_formula(method.precondition, numbers, tests)
                 parameters = _narrowed((*task.parameters, *method.variables), tests)
                 self.order[(task.name, method.name)] = position
                 if has_control(method.precondition):
@@ -551,12 +563,16 @@ class _Builder:
                     precondition,
                     method.network,
                     method.precondition,
+                    numbers,
                 )
         assert self.problem.tasks_goal is not None
         self.order[(ROOT, "goal")] = 0
         self.add_method(
             ROOT, "goal", 0, self.problem.goal_variables, And(), self.problem.tasks_goal
         )
+        if self.captured_functions:
+            functions = (*self.domain.functions, *self.captured_functions)
+            self.domain = replace(self.domain, functions=functions)
         self.protect()
         self.split_locals()
         self.keep_relevant()
@@ -596,11 +612,31 @@ class _Builder:
         precondition: Formula,
         network: Network,
         written: Formula | None = None,
+        numbers: Mapping[str, Expression] | None = None,
     ) -> None:
         """Añade el esquema de un método y los de sus inlines. ``written`` es la precondición
-        tal como está escrita (``precondition``, ya traducida para el grounder)."""
+        tal como está escrita (``precondition``, ya traducida para el grounder), y ``numbers``,
+        lo que liga en ella ``bind`` a un número.
+
+        El valor de un ``bind`` de la precondición que usa una inline es el de cuando se
+        aplica el método: el método lo asigna a una variable auxiliar (``@captured@…``), que
+        es la que usa la inline, y la búsqueda lo lleva en la red pendiente
+        (:attr:`GroundInlineLeaf.captured`). Si el valor no está definido, el método no se
+        puede aplicar."""
         name = f"{task}{SEPARATOR}{method}"
         names = tuple(p.name for p in parameters)
+        used = {
+            item.variable.name
+            for inline in _inlines(network)
+            for item in _all_nodes((inline.condition, inline.effect))
+            if isinstance(item, VariableValue)
+        }
+        captured = {
+            variable: FluentTerm(_aux(CAPTURED, f"{name}{SEPARATOR}{variable.lstrip('?')}"))
+            for variable in (numbers or {})
+            if variable in used
+        }
+        self.captured_functions += [Function(term.function) for term in captured.values()]
         # Lo que está ligado antes de cada inline: la tarea, la precondición y lo anterior de
         # la red, en el orden escrito.
         known = {*names[:task_arity], *(v.name for v in _all_variables(written or And()))}
@@ -613,14 +649,18 @@ class _Builder:
         for k, inline in enumerate(_inlines(network)):
             inline_name = f"{name}{SEPARATOR}{k}"
             tests: list[TypeTest] = []
-            substitution: dict[str, Expression] = {}
+            substitution: dict[str, Expression] = dict(captured)
             top = not inline.cut  # una variable con tipo estrecha la inline si puede fallar
             condition = lower_formula(inline.condition, substitution, tests, top)
             effect = lower_effect(inline.effect, substitution, self.control)
             if has_control(inline.condition):
                 bound = tuple(n for n in names if n in before[k])
                 self.controlled[inline_name] = Controlled(
-                    inline.condition, names, bound, inline.cut
+                    inline.condition,
+                    names,
+                    bound,
+                    inline.cut,
+                    captured=tuple((v, term.function) for v, term in captured.items()),
                 )
             self.added[inline_name] = (names, added_atoms(inline.effect))
             if inline.cut:  # :!inline nunca falla: sin precondición, con el efecto condicionado
@@ -632,12 +672,16 @@ class _Builder:
                 schema = _Schema(inline_name, "inline", narrowed, condition, effect, owner=name)
             self.schemas[inline_name] = schema
             inlines.append((inline_name, inline.cut))
+        assigned = tuple(
+            NumericEffect("assign", term, (numbers or {})[variable])
+            for variable, term in captured.items()
+        )
         self.schemas[name] = _Schema(
             name,
             "method",
             parameters,
             precondition,
-            And(),
+            And(assigned),
             task,
             method,
             network,
@@ -979,7 +1023,9 @@ class _Builder:
                         # detrás: el método empieza (@applied, que exigen sus inlines) con su
                         # precondición y se realiza con sus tareas.
                         origin[rule] = None
-                        actions.append(Action(rule, schema.parameters, started, applied))
+                        # Con lo que capturan sus bind para las inlines (ver add_method).
+                        begun = And((applied, schema.effect))
+                        actions.append(Action(rule, schema.parameters, started, begun))
                         precondition = And((applied, *subtasks))
                         actions.append(Action(name, schema.parameters, precondition, result))
                     else:
@@ -1387,6 +1433,17 @@ def _static_literal(formula: Formula, static: frozenset[str]) -> bool:
     if isinstance(formula, Atom):
         return formula.predicate in static
     return isinstance(formula, Equals)
+
+
+def _all_nodes(node: object) -> Iterator[object]:
+    """Todos los nodos de una fórmula, un efecto o una red (y de tuplas de ellos)."""
+    if isinstance(node, (tuple, list)):
+        for item in node:
+            yield from _all_nodes(item)
+    elif hasattr(node, "__dataclass_fields__"):
+        yield node
+        for name in node.__dataclass_fields__:
+            yield from _all_nodes(getattr(node, name))
 
 
 def _all_variables(node: object) -> Iterator[Variable]:

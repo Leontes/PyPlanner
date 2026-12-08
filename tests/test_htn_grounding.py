@@ -216,13 +216,8 @@ def test_bind_of_a_number_is_substituted() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (
-            (
-                "(:method marcar\n      :tasks",
-                "(:method marcar\n      :precondition (bind ?k (peso ?a))\n      :tasks",
-            ),
-            "variable numérica",
-        ),
+        # La ?k que liga una inline, en otra inline.
+        (("(:!inline (lista) (aviso))", "(:!inline (> ?k 0) (aviso))"), "variable numérica"),
         (("(en ?p ?s) :tasks ((montar", "(or (en ?p ?s - Patio) (lista)) :tasks ((montar"), "or"),
     ],
 )
@@ -230,9 +225,6 @@ def test_not_yet_supported(change: tuple[str, str], message: str) -> None:
     old, new = change
     assert old in DOMAIN
     text = DOMAIN.replace(old, new)
-    if "marcar\n      :precondition" in text:
-        # la inline usa la ?k del método, no una suya
-        text = text.replace("(and (bind ?k (peso ?a)) (> ?k 1) (< (carga) 100))", "(> ?k 1)")
     with pytest.raises(UnsupportedFeatureError, match=message):
         ground_htn(*load(text))
 

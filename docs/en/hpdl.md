@@ -179,7 +179,9 @@ is launched (`pyplanner configs` shows it). The details are in
   delete, if its condition holds). `(not (:maintain <atom>))` removes the protection, and an
   action that removes it can delete the atom in the same step;
 - `bind` of a number replaces the variable with its expression, evaluated in the same state as
-  the condition that binds it.
+  the condition that binds it. If a method precondition binds it and one of its inlines uses
+  it, it keeps the value it had when the method was applied. If the expression has no value,
+  the `bind` fails, as in SIADEX.
 
 Methods and inlines cost nothing: the cost of the plan is the cost of its actions.
 
@@ -214,8 +216,9 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 
 And when solving:
 - a numeric variable bound by `bind` can only be used in the condition that binds it, after
-  the `bind`, and in the effect of that action or inline: using it in another inline of the
-  method gives a "not yet" error;
+  the `bind`, in the effect of that action or inline and, if a method precondition binds it,
+  in the method's inlines: using it anywhere else (in another inline, if an inline binds it)
+  gives a "not yet" error;
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
 - the cut and `:sortby` in the condition of a conditional effect (`when`) are not applied
   yet: every binding of them is considered. The `solve` summary warns about it;

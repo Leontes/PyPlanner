@@ -1054,7 +1054,11 @@ equal. Steps work on the first tasks of the network: an action, an inline or a m
 replaces the task with its network. If one of the first tasks is immediate (`!`), only those.
 The same action may fit two different tasks of the network, with different successors: the
 step is then numbered above the actions (`action + k·N`), and `GroundTask.action_at` decodes
-it.
+it. A numeric `bind` in a method precondition used by its inlines is assigned to an auxiliary
+variable (`@captured@…`): when the method is applied, its value goes to the inlines of the
+network (`GroundInlineLeaf.captured`), and the variable only has a value while the inline is
+applied, so it does not tell states apart. The relaxed composition does not require what the
+inlines say about it.
 
 **Search control in formulas** (`grounding/htn_control.py`). The cut `(! φ)` and `:sortby` are
 grounded as their formula, and during the search `Control` evaluates the formulas that carry
