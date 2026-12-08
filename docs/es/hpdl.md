@@ -158,6 +158,21 @@ propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles
   pueda realizar, descarta los siguientes;
 - con `:random`, los métodos se prueban en un orden barajado. SIADEX los baraja con la hora;
   PyPlanner, con una semilla fija, así que cada ejecución da el mismo plan;
+- el corte en una fórmula, `(! φ)`, se queda con la primera ligadura de φ dadas las variables
+  ya ligadas (el `once` de Prolog, que es lo que hace SIADEX): si después falla algo, un
+  literal posterior o una subtarea, no se prueba otra ligadura de lo que liga el corte, pero
+  sí las de lo ligado antes. Si la precondición de un método falla así, se prueba el método
+  siguiente (salvo con corte de métodos). En una inline, el corte se aplica a las variables
+  que liga ella; una `:!inline` cuya condición no da ninguna ligadura no hace nada;
+- `(:sortby ?v :asc|:desc … φ)` ordena las ligaduras de φ por sus claves, una detrás de
+  otra y cada una en su sentido: los números por su valor y los objetos por su nombre;
+- **el orden de las ligaduras** es un orden declarado: el de `:init`, tal como está escrito,
+  y después el orden en que cada hecho se ha hecho cierto por última vez (un hecho que se
+  añade va al final, aunque ya fuera cierto; los que añade una acción, en el orden escrito
+  de su efecto). `:sortby` deja los empates en ese orden. SIADEX guarda el estado en una
+  tabla hash y liga en el orden en que la recorre, que depende de su tamaño: en los estados
+  pequeños suele coincidir con este, pero no siempre. Fuera de un corte, el orden solo decide
+  qué alternativas se prueban antes;
 - `(:maintain <átomo>)`, según el manual, hace cierto el átomo y lo protege: mientras está
   protegido, no se puede aplicar una acción ni una inline que lo borre (con un borrado
   condicional, si se cumple su condición). `(not (:maintain <átomo>))` quita la protección,
@@ -201,9 +216,8 @@ Y al resolver:
   `bind`, y en el efecto de esa acción o inline: usarla en otra inline del método da un error
   de «todavía no»;
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
-- el control de la búsqueda de SIADEX en las fórmulas todavía no se aplica: el corte
-  `(! φ)` y `:sortby` se tratan como su fórmula, así que se consideran todas sus ligaduras, y
-  puede salir un plan que SIADEX no daría. El resumen de `solve` lo avisa;
+- el corte y `:sortby` en la condición de un efecto condicional (`when`) todavía no se
+  aplican: se tienen en cuenta todas sus ligaduras. El resumen de `solve` lo avisa;
 - algunas tareas son demasiado grandes para instanciarlas, aunque solo se instancia lo que
   se pide desde la red objetivo: las que eligen entre muchas combinaciones de objetos que
   dependen del estado (en monroe, satellite-gtohp o freecell, cientos de miles de acciones).

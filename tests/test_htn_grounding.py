@@ -172,14 +172,34 @@ def test_typed_variable_narrows_the_parameter() -> None:
     assert aqui == [("v1", "p")]
 
 
-def test_search_control_is_reported(grounding: HTNGrounding) -> None:
-    # El corte de métodos ya se aplica; :sortby (en el Taller) todavía no.
-    assert not grounding.task.notes
+def test_search_control_is_applied(grounding: HTNGrounding) -> None:
+    # El corte de métodos y :sortby (en el Taller) se aplican: sin notas.
+    assert not grounding.task.notes and grounding.control is None
     from tests.test_hpdl_loader import DOMAIN as TALLER
     from tests.test_hpdl_loader import PROBLEM as LUNES
 
-    (note,) = ground_htn(*load(TALLER, LUNES)).task.notes
-    assert ":sortby" in note and "SIADEX" in note
+    taller = ground_htn(*load(TALLER, LUNES))
+    assert not taller.task.notes
+    assert taller.control is not None and taller.control.method_tasks
+
+
+def test_search_control_in_a_conditional_effect_is_reported() -> None:
+    text = """
+    (define (domain Avisos)
+      (:requirements :typing :htn-expansion :conditional-effects)
+      (:types sitio)
+      (:predicates (abierto ?s - sitio) (avisado ?s - sitio))
+      (:action avisar :parameters (?s - sitio) :precondition ()
+        :effect (when (! (abierto ?s)) (avisado ?s)))
+      (:task Notificar :parameters (?s - sitio)
+        (:method uno :precondition () :tasks ((avisar ?s)))))
+    """
+    problem = """
+    (define (problem Hoy) (:domain Avisos) (:objects S1 - sitio) (:init (abierto S1))
+      (:tasks-goal :tasks ((Notificar S1))))
+    """
+    (note,) = ground_htn(*load(text, problem)).task.notes
+    assert "efectos condicionales" in note and "el corte" in note
 
 
 def test_bind_of_a_number_is_substituted() -> None:
@@ -324,3 +344,26 @@ def test_demand_binds_what_only_the_caller_knows(monkeypatch: pytest.MonkeyPatch
     colors = {args[1] for name, args in composed if name.startswith("pintar")}
     assert colors == {"rojo"}
     assert {key[1][1] for key in grounding.methods if key[0] == "ir"} == {"s7"}
+
+
+def test_inline_effects_reach_the_tasks_after_them() -> None:
+    """Lo que añade una inline puede hacer falta en una tarea que va detrás: la relajación
+    tiene que dejar aplicar la inline antes de realizar esa tarea."""
+    text = """
+    (define (domain Señales)
+      (:requirements :typing :htn-expansion)
+      (:types sitio)
+      (:predicates (abierto ?s - sitio) (marcado ?s - sitio))
+      (:action cerrar :parameters (?s - sitio) :precondition (marcado ?s) :effect ())
+      (:task Revisar :parameters (?s - sitio)
+        (:method uno :precondition ()
+          :tasks ((:inline (abierto ?s) (marcado ?s)) (cerrar ?s)))))
+    """
+    problem = """
+    (define (problem Hoy) (:domain Señales) (:objects S1 S2 - sitio) (:init (abierto S1))
+      (:tasks-goal :tasks ((Revisar S1))))
+    """
+    grounding = ground_htn(*load(text, problem))
+    assert [i.binding for i in grounding.instances.values() if i.task[0] == "revisar"] == [
+        (("?s", "s1"),)
+    ]

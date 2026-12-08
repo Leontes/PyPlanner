@@ -315,7 +315,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         predicates, {**constant_types, **{o.name: o.types for o in objects}}, functions=functions
     )
 
-    init: set[Atom] = set()
+    init: dict[Atom, None] = {}  # en el orden escrito
     negated: list[tuple[Atom, JSON, str]] = []
     values: dict[FluentTerm, float] = {}
     timed: dict[tuple[float, Atom], TimedLiteral] = {}
@@ -341,7 +341,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
                     path,
                 )
         else:
-            init.add(ctx.basic_atom(node, path, scope, "el estado inicial"))
+            init.setdefault(ctx.basic_atom(node, path, scope, "el estado inicial"))
     for atom, node, path in negated:
         if atom in init:
             ctx.fail(f"el estado inicial declara {atom} cierto y falso a la vez", node, path)
@@ -390,6 +390,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         goal_variables=variables,
         language="hpdl" if hpdl else "pddl",
         spelling=_spelling(document),
+        init_order=tuple(init) if hpdl else (),
     )
 
 

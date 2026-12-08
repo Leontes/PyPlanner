@@ -200,11 +200,11 @@ def test_solve_hpdl_says_what_is_not_supported_yet(
     from tests.test_htn_grounding import DOMAIN as OBRA
     from tests.test_htn_grounding import PROBLEM as LUNES
 
-    # Una variable numérica que liga la precondición del método, usada en una de sus inlines.
+    # Una variable con tipo dentro de un not.
     domain = OBRA.replace(
-        "(:method marcar\n      :tasks",
-        "(:method marcar\n      :precondition (bind ?k (peso ?a))\n      :tasks",
-    ).replace("(and (bind ?k (peso ?a)) (> ?k 1) (< (carga) 100))", "(> ?k 1)")
+        "(:method ya :precondition (en ?p ?b)",
+        "(:method ya :precondition (and (en ?p ?b) (not (en ?q - pieza ?b)))",
+    )
     assert domain != OBRA
     (tmp_path / "obra.hpdl").write_text(domain, encoding="utf-8")
     (tmp_path / "lunes.hpdl").write_text(LUNES, encoding="utf-8")

@@ -159,6 +159,21 @@ is launched (`pyplanner configs` shows it). The details are in
   realized, it discards the following ones;
 - with `:random`, methods are tried in a shuffled order. SIADEX shuffles them with the time;
   PyPlanner uses a fixed seed, so every run gives the same plan;
+- a cut in a formula, `(! φ)`, keeps the first binding of φ given the variables already bound
+  (Prolog's `once`, which is what SIADEX does): if something fails afterwards, a later
+  literal or a subtask, no other binding of what the cut binds is tried, but the bindings of
+  what was bound before it still are. If a method precondition fails this way, the next
+  method is tried (except with a method cut). In an inline, the cut applies to the variables
+  the inline binds; a `:!inline` whose condition gives no binding does nothing;
+- `(:sortby ?v :asc|:desc … φ)` orders the bindings of φ by its keys, one after the other and
+  each in its own direction: numbers by value and objects by name;
+- **the order of bindings** is a declared order: the order of `:init`, as written, and then
+  the order in which each fact last became true (an added fact goes to the end, even if it
+  was already true; the facts added by one action, in the written order of its effect).
+  `:sortby` leaves ties in that order. SIADEX stores the state in a hash table and binds in
+  the order it traverses it, which depends on its size: in small states it usually matches
+  this order, but not always. Outside a cut, the order only decides which alternatives are
+  tried first;
 - according to the manual, `(:maintain <atom>)` makes the atom true and protects it: while
   it is protected, no action or inline that deletes it can be applied (with a conditional
   delete, if its condition holds). `(not (:maintain <atom>))` removes the protection, and an
@@ -202,9 +217,8 @@ And when solving:
   the `bind`, and in the effect of that action or inline: using it in another inline of the
   method gives a "not yet" error;
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
-- SIADEX's search control in formulas is not applied yet: the cut `(! φ)` and `:sortby` are
-  treated as their formula, so every binding of them is considered, and the plan may be one
-  SIADEX would not give. The `solve` summary warns about it;
+- the cut and `:sortby` in the condition of a conditional effect (`when`) are not applied
+  yet: every binding of them is considered. The `solve` summary warns about it;
 - some tasks are too large to ground, even though only what the goal network asks for is
   grounded: those that choose among many combinations of objects that depend on the state (in
   monroe, satellite-gtohp or freecell, hundreds of thousands of actions). The search then ends

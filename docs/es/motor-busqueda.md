@@ -1032,7 +1032,8 @@ y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en cu
    cambia nada de lo que va antes), se elige en una tarea auxiliar que envuelve esa subtarea.
    Así las elecciones independientes de las subtareas se suman en vez de multiplicarse (en
    childsnack, el pan y el relleno de cada bocadillo). Las tareas auxiliares no salen en el
-   plan;
+   plan. No se separan las de un método con control de la búsqueda en su precondición ni
+   las de una tarea con corte de métodos, porque su precondición tiene que evaluarse entera;
 2. solo las tareas a las que se llega por nombre desde la red objetivo;
 3. la **composición relajada**, guiada por la **demanda** (como los *magic sets* de
    Datalog): en el punto fijo relajado del grounder (`relaxed_instances`, que no construye
@@ -1045,7 +1046,9 @@ y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en cu
    destino de un camino en minecraft, la constante que pasa un método en woodworking) no se
    prueba con todos los objetos de su tipo. Lo que no liga una consulta se instancia de abajo
    arriba: un átomo que cambia con el estado es cierto casi siempre en la relajación, y pedir
-   todas sus combinaciones costaría más que lo que ahorra;
+   todas sus combinaciones costaría más que lo que ahorra. Un método con inlines empieza
+   (`@applied`, que exigen sus inlines) con su precondición y se realiza con sus tareas: así
+   lo que añade una inline sirve a las tareas que van detrás;
 4. de arriba abajo, solo lo que se alcanza desde la red objetivo.
 
 La tarea se instancia después con las instancias que quedan, cada esquema con la condición
@@ -1058,6 +1061,16 @@ cambia la tarea por su red. Si alguna de las primeras tareas es inmediata (`!`),
 Una misma acción puede servir para dos tareas distintas de la red, con sucesores distintos:
 el paso se numera entonces por encima de las acciones (`acción + k·N`), y
 `GroundTask.action_at` lo descodifica.
+
+**Control de la búsqueda en las fórmulas** (`grounding/htn_control.py`). El corte `(! φ)` y
+`:sortby` se instancian como su fórmula, y en la búsqueda `Control` evalúa sobre el estado,
+como Prolog, las fórmulas que los llevan: de un método solo valen las instancias cuya
+ligadura sale de evaluar su precondición, y en ese orden; de una inline o una acción, las que
+salen de evaluar su condición con lo ya ligado. El orden de las ligaduras es el de `:init` y
+después el orden en que cada hecho se ha hecho cierto (ver [HPDL](hpdl.md#resolver)), y solo
+decide algo dentro de un corte: el estado lleva además (`HTNState.order`) el orden de los
+hechos de los predicados que aparecen dentro de alguno, y dos estados con los mismos hechos
+en otro orden son distintos.
 
 **Heurística** (`heuristics/htn.py`). La composición relajada como tarea clásica: además de
 los hechos del estado, `done` y `ok` por cada tarea. Las primitivas, las inlines y los métodos

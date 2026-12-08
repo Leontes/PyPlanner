@@ -397,3 +397,202 @@ def test_random_methods_are_shuffled_reproducibly() -> None:
     # Con corte, gana el primero del orden barajado.
     expected = {"m1": ["usar"], "m2": ["otro"], "m3": ["usar"]}[order[0]]
     assert plan_of(first) == expected
+
+
+# --- El corte en las fórmulas y :sortby ----------------------------------------------------------
+
+
+def hpdl_task(domain_text: str, problem_text: str) -> HTNTask:
+    domain = load_domain(parse_hpdl(domain_text))
+    problem = load_problem(parse_hpdl(problem_text), domain)
+    return HTNTask.from_grounding(ground_htn(domain, problem))
+
+
+def steps_of(task: HTNTask) -> list[str] | None:
+    """Las acciones del plan, con sus argumentos (``None`` si no hay plan)."""
+    result = search(task, SearchConfig("gbfs-hadd", "gbfs", "hadd"))
+    if result.plan is None:
+        return None
+    actions = (task.action_at(i) for i in result.plan)
+    return [" ".join((a.name, *a.args)) for a in actions if task.is_step(a)]
+
+
+CORTE_FORMULA = """
+(define (domain CorteFormula)
+  (:requirements :typing :htn-expansion)
+  (:types obj val)
+  (:constants a b - obj y1 y2 - val)
+  (:predicates (p ?x - obj) (q ?y - val) (pp ?x - obj ?y - val) (r ?x - obj) (ok ?x - obj)
+               (hecho ?x - obj) (marca ?x - obj))
+  (:action usar :parameters (?x - obj) :precondition (ok ?x) :effect (hecho ?x))
+  (:action otro :parameters () :precondition () :effect ())
+  (:action fin :parameters () :precondition (marca b) :effect ())
+  (:action revisar :parameters () :precondition (and (! (p ?x - obj)) (r ?x)) :effect ())
+  (:action ver :parameters () :precondition (and (p ?x - obj) (r ?x)) :effect ())
+  (:task T1 :parameters () (:method m :precondition (! (p ?x)) :tasks ((usar ?x))))
+  (:task T2 :parameters ()
+    (:method m :precondition (and (q ?y) (! (pp ?x ?y))) :tasks ((usar ?x))))
+  (:task T3 :parameters () (:method m :precondition (and (! (p ?x)) (r ?x)) :tasks ((usar ?x))))
+  (:task T4 :parameters () (:method m :precondition (p ?x) :tasks ((usar ?x))))
+  (:task T5 :parameters ()
+    (:method m :precondition (and (! (p ?x)) (r ?x)) :tasks ((usar ?x)))
+    (:method n :precondition () :tasks ((otro))))
+  (:task T6 :parameters ()
+    (! (:method m :precondition (! (p ?x)) :tasks ((usar ?x)))
+       (:method n :precondition () :tasks ((otro)))))
+  (:task T7 :parameters ()
+    (:method m :precondition () :tasks ((:inline (! (p ?x)) (marca ?x)) (usar ?x))))
+  (:task T8 :parameters ()
+    (:method m :precondition () :tasks ((:inline (p ?x) (marca ?x)) (usar ?x))))
+  (:task T9 :parameters ()
+    (:method m :precondition () :tasks ((:!inline (and (! (p ?x)) (r ?x)) (marca ?x)) (fin))))
+  (:task T10 :parameters ()
+    (:method m :precondition () :tasks ((:!inline (and (p ?x) (r ?x)) (marca ?x)) (fin))))
+)
+"""
+
+
+@pytest.mark.parametrize(
+    ("tasks", "plan"),
+    [
+        # Como SIADEX (caso c31): el corte se queda con la primera ligadura, (p a), aunque
+        # después falle la subtarea (T1) o un literal posterior (T3).
+        ("(T1)", None),
+        # Lo ligado antes del corte sigue siendo una alternativa.
+        ("(T2)", ["usar b"]),
+        ("(T3)", None),
+        ("(T4)", ["usar b"]),
+        # Si la precondición falla así, se prueba el método siguiente...
+        ("(T5)", ["otro"]),
+        # ...salvo con corte de métodos: el primero se cumple y descarta el segundo.
+        ("(T6)", None),
+        # En una inline, el corte se queda con la primera ligadura de lo que liga ella.
+        ("(T7)", None),
+        ("(T8)", ["usar b"]),
+        # Una :!inline cuya condición no da ninguna ligadura no hace nada.
+        ("(T9)", None),
+        ("(T10)", ["fin"]),
+        # En una acción: con el corte, (r a) falla y no hay otra ligadura.
+        ("(revisar)", None),
+        ("(ver)", ["ver"]),
+    ],
+)
+def test_cut_in_formulas(tasks: str, plan: list[str] | None) -> None:
+    problem = f"""
+    (define (problem Uno) (:domain CorteFormula)
+      (:init (p a) (p b) (q y1) (q y2) (pp a y1) (pp b y2) (r b) (ok b))
+      (:tasks-goal :tasks ({tasks})))
+    """
+    assert steps_of(hpdl_task(CORTE_FORMULA, problem)) == plan
+
+
+ORDEN = """
+(define (domain Orden)
+  (:requirements :typing :htn-expansion :fluents)
+  (:types obj)
+  (:constants a b c d - obj)
+  (:predicates (p ?x - obj) (anotado ?x - obj) (q ?x - obj ?y - obj))
+  (:functions (valor ?x - obj) (peso ?x - obj))
+  (:action anotar :parameters (?x - obj) :precondition () :effect (anotado ?x))
+  (:action anotar2 :parameters (?x ?y - obj) :precondition () :effect (anotado ?y))
+  (:action poner :parameters (?x - obj) :precondition () :effect (p ?x))
+  (:action quitar :parameters (?x - obj) :precondition () :effect (not (p ?x)))
+  (:action poner-ba :parameters () :precondition () :effect (and (p b) (p a)))
+  (:action poner-ab :parameters () :precondition () :effect (and (p a) (p b)))
+  (:task Primero :parameters () (:method m :precondition (! (p ?x)) :tasks ((anotar ?x))))
+  (:task Mayor :parameters () (:method m
+    :precondition (! (:sortby ?v :desc (and (p ?x) (bind ?v (valor ?x)))))
+    :tasks ((anotar ?x))))
+  (:task Menor :parameters () (:method m
+    :precondition (! (:sortby ?v :asc (and (p ?x) (bind ?v (valor ?x)))))
+    :tasks ((anotar ?x))))
+  (:task Ultimo :parameters () (:method m
+    :precondition (! (:sortby ?x :desc (p ?x)))
+    :tasks ((anotar ?x))))
+  (:task Dos :parameters () (:method m
+    :precondition (! (:sortby ?v :asc ?w :desc
+                       (and (p ?x) (bind ?v (valor ?x)) (bind ?w (peso ?x)))))
+    :tasks ((anotar ?x))))
+  (:task Pares :parameters () (:method m
+    :precondition (! (:sortby ?x :asc (q ?x ?y)))
+    :tasks ((anotar2 ?x ?y))))
+  (:task Todos :parameters () (:method m
+    :precondition (:sortby ?v :desc (and (p ?x) (bind ?v (valor ?x))))
+    :tasks ((anotar ?x))))
+)
+"""
+
+
+def orden(init: str, tasks: str) -> HTNTask:
+    problem = f"""
+    (define (problem Uno) (:domain Orden) (:init {init}) (:tasks-goal :tasks ({tasks})))
+    """
+    return hpdl_task(ORDEN, problem)
+
+
+VALUES = "(= (valor a) 1) (= (valor b) 5) (= (valor c) 5) (= (valor d) 2)"
+
+
+@pytest.mark.parametrize(
+    ("init", "tasks", "plan"),
+    [
+        # El orden de :init y, después, el orden en que cada hecho se hizo cierto por última
+        # vez (como SIADEX en el caso c30).
+        ("(p b)", "(poner a) (Primero)", ["poner a", "anotar b"]),
+        ("(p b) (p c)", "(poner a) (Primero)", ["poner a", "anotar b"]),
+        ("(p a) (p b)", "(quitar a) (poner a) (Primero)", ["quitar a", "poner a", "anotar b"]),
+        ("", "(poner c) (poner a) (Primero)", ["poner c", "poner a", "anotar c"]),
+        # Añadir un hecho que ya era cierto lo pasa al final.
+        ("(p a) (p b)", "(poner a) (Primero)", ["poner a", "anotar b"]),
+        # Los que añade una acción, en el orden escrito de su efecto.
+        ("", "(poner-ba) (Primero)", ["poner-ba", "anotar b"]),
+        ("", "(poner-ab) (Primero)", ["poner-ab", "anotar a"]),
+        # :sortby, con los empates en el orden del estado.
+        (f"(p c) (p a) (p d) (p b) {VALUES}", "(Mayor)", ["anotar c"]),
+        (f"(p b) (p d) (p a) (p c) {VALUES}", "(Mayor)", ["anotar b"]),
+        (f"(p c) (p a) (p d) (p b) {VALUES}", "(Menor)", ["anotar a"]),
+        # Los objetos, por su nombre.
+        ("(p a) (p c) (p b)", "(Ultimo)", ["anotar c"]),
+        ("(q b a) (q a d) (q a c) (q b b)", "(Pares)", ["anotar2 a d"]),
+        # Varias claves, cada una en su sentido.
+        (
+            "(p c) (p a) (p d) (p b) (= (valor a) 1) (= (valor b) 1) (= (valor c) 1) "
+            "(= (valor d) 2) (= (peso a) 1) (= (peso b) 3) (= (peso c) 3) (= (peso d) 9)",
+            "(Dos)",
+            ["anotar c"],
+        ),
+    ],
+)
+def test_binding_order(init: str, tasks: str, plan: list[str]) -> None:
+    assert steps_of(orden(init, tasks)) == plan
+
+
+def test_state_carries_the_order_of_facts_inside_cuts() -> None:
+    task = orden("(p c) (p a) (anotado b)", "(poner b) (Primero)")
+    control = task.control
+    assert control is not None and control.ordered == {"p"}
+    init = task.init
+    assert isinstance(init, HTNState)
+    assert [control.fact_of[i] for i in init.order] == [("p", ("c",)), ("p", ("a",))]
+    # Mismos hechos en otro orden: otro estado.
+    assert init != HTNState(init.facts, init.values, init.network, init.order[::-1])
+
+
+def test_sortby_without_cut_orders_the_methods() -> None:
+    task = orden(
+        "(p a) (p b) (p c) (p d) (= (valor a) 1) (= (valor b) 5) (= (valor c) 3) (= (valor d) 2)",
+        "(Todos)",
+    )
+    (root,) = task.applicable(task.init)
+    state = task.apply(task.init, root)
+    assert state is not None
+    chosen = [dict(task.instances[a.index].binding)["?x"] for a in task.applicable(state)]
+    assert chosen == ["b", "c", "d", "a"]
+
+
+def test_tasks_with_search_control_survive_pickle() -> None:
+    import pickle
+
+    task = orden("(p b) (p c)", "(poner a) (Primero)")
+    restored = pickle.loads(pickle.dumps(task))
+    assert restored.init == task.init and steps_of(restored) == ["poner a", "anotar b"]

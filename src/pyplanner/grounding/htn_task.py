@@ -37,6 +37,7 @@ import copy
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
+from itertools import groupby
 from typing import Any
 
 from pyplanner.grounding.htn import (
@@ -54,6 +55,7 @@ from pyplanner.grounding.htn import (
     permutation,
     sequence,
 )
+from pyplanner.grounding.htn_control import Control
 from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State, mask_of
 from pyplanner.loader.ast import Atom, Constant
 
@@ -72,18 +74,26 @@ class HTNState(State):
     """Un estado de la búsqueda jerárquica: los hechos, los valores y la red pendiente.
 
     A diferencia de :class:`State`, se compara también por la red: dos estados con los mismos
-    hechos y distinta red pendiente son distintos.
+    hechos y distinta red pendiente son distintos. Con corte en las fórmulas, también por
+    ``order``: el orden en que se han hecho ciertos los hechos de los predicados que aparecen
+    dentro de un corte (ver :mod:`pyplanner.grounding.htn_control`).
     """
 
     network: GroundNetwork
+    order: tuple[int, ...]
     _hash: int
 
     def __new__(
-        cls, facts: int, values: tuple[float | None, ...] = (), network: GroundNetwork = EMPTY
+        cls,
+        facts: int,
+        values: tuple[float | None, ...] = (),
+        network: GroundNetwork = EMPTY,
+        order: tuple[int, ...] = (),
     ) -> "HTNState":
         self = super().__new__(cls, facts, values)
         self.network = network
-        self._hash = hash((facts, values, network))
+        self.order = order
+        self._hash = hash((facts, values, network, order))
         return self
 
     def __eq__(self, other: object) -> bool:
@@ -93,6 +103,7 @@ class HTNState(State):
             self._hash == other._hash
             and tuple.__eq__(self, other)
             and self.network == other.network
+            and self.order == other.order
         )
 
     def __ne__(self, other: object) -> bool:
@@ -103,10 +114,11 @@ class HTNState(State):
 
     def __reduce__(self) -> tuple[type["HTNState"], tuple[Any, ...]]:
         # Con la red: el portfolio pasa la tarea a los procesos de spawn con pickle.
-        return (HTNState, (self.facts, self.values, self.network))
+        return (HTNState, (self.facts, self.values, self.network, self.order))
 
     def __repr__(self) -> str:
-        return f"HTNState(facts={self.facts}, values={self.values}, network={self.network})"
+        order = f", order={self.order}" if self.order else ""
+        return f"HTNState(facts={self.facts}, values={self.values}, network={self.network}{order})"
 
 
 @dataclass(frozen=True)
@@ -122,6 +134,8 @@ class HTNTask(GroundTask):
         spelling: la grafía declarada de los nombres que no están en minúsculas.
         cut: las tareas con corte de métodos: de ellas solo se usa el primer método, en el
             orden de ``methods``, con alguna instancia aplicable (y todas sus ligaduras).
+        control: el control de la búsqueda en las fórmulas (el corte y ``:sortby``), si lo
+            hay (ver :mod:`pyplanner.grounding.htn_control`).
     """
 
     primitive: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -130,13 +144,18 @@ class HTNTask(GroundTask):
     inlines: frozenset[int] = frozenset()
     spelling: Mapping[str, str] = field(default_factory=dict)
     cut: frozenset[str] = frozenset()
+    control: Control | None = None
 
     @classmethod
     def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
         """La tarea de búsqueda de un grounding jerárquico: empieza con la tarea raíz."""
         task = grounding.task
         values: dict[str, Any] = {f.name: getattr(task, f.name) for f in fields(GroundTask)}
-        values["init"] = HTNState(task.init.facts, task.init.values, GroundTaskLeaf(grounding.root))
+        control = grounding.control
+        order = control.initial_order(task.init.facts) if control is not None else ()
+        values["init"] = HTNState(
+            task.init.facts, task.init.values, GroundTaskLeaf(grounding.root), order
+        )
         return cls(
             **values,
             primitive=grounding.primitive,
@@ -145,6 +164,7 @@ class HTNTask(GroundTask):
             inlines=grounding.inlines,
             spelling=grounding.spelling,
             cut=grounding.cut,
+            control=control,
         )
 
     # --- Pasos ------------------------------------------------------------------------------
@@ -179,11 +199,27 @@ class HTNTask(GroundTask):
         size = len(actions)
         seen: dict[int, int] = {}
         steps: list[GroundAction] = []
+        control = self.control
         for _, leaf in eligible(state.network):
+            options = self.options(leaf)
+            if (
+                control is not None
+                and isinstance(leaf, GroundTaskLeaf)
+                and leaf.key[0] in control.method_tasks
+            ):
+                number = {}
+                for index in options:
+                    number[index] = k = seen.get(index, 0)
+                    seen[index] = k + 1
+                for index in self._controlled_methods(leaf.key, options, state):
+                    k = number[index]
+                    action = actions[index]
+                    steps.append(action if k == 0 else _renumbered(action, index + k * size))
+                continue
             # Con corte de métodos, solo el primer método con alguna instancia aplicable.
             chosen: str | None = None
             cut = isinstance(leaf, GroundTaskLeaf) and leaf.key[0] in self.cut
-            for index in self.options(leaf):
+            for index in options:
                 k = seen.get(index, 0)
                 seen[index] = k + 1
                 action = actions[index]
@@ -191,11 +227,42 @@ class HTNTask(GroundTask):
                     method = self.instances[index].name
                     if chosen is not None and method != chosen:
                         continue
-                if _holds(action, state):
+                if _holds(action, state) and (
+                    control is None
+                    or action.name not in control.checked
+                    or control.allows(action, state)
+                ):
                     if cut:
                         chosen = self.instances[index].name
                     steps.append(action if k == 0 else _renumbered(action, index + k * size))
         return iter(steps)
+
+    def _controlled_methods(
+        self, key: TaskKey, options: tuple[int, ...], state: HTNState
+    ) -> list[int]:
+        """Los métodos aplicables de una tarea con algún método con control de la búsqueda:
+        los de cada método con control, en el orden en que salen de evaluar su precondición
+        (ver :mod:`pyplanner.grounding.htn_control`). Con corte de métodos, solo los del primer
+        método cuya precondición se cumple."""
+        control = self.control
+        assert control is not None
+        actions = self.actions
+        found: list[int] = []
+        for method, group in groupby(options, key=lambda i: self.instances[i].name):
+            indices = list(group)
+            name = f"{key[0]}{SEPARATOR}{method}"
+            if name in control.formulas:
+                ordered, holds = control.method_order(
+                    name, key, indices, lambda i: dict(self.instances[i].binding), state
+                )
+                chosen = [i for i in ordered if _holds(actions[i], state)]
+            else:
+                chosen = [i for i in indices if _holds(actions[i], state)]
+                holds = bool(chosen)
+            found.extend(chosen)
+            if holds and key[0] in self.cut:
+                break
+        return found
 
     def transition(self, state: State, action: GroundAction) -> tuple[State | None, float]:
         assert isinstance(state, HTNState)
@@ -207,12 +274,16 @@ class HTNTask(GroundTask):
             sub = instance.network
             if leaf.immediate:
                 sub = immediate_start(sub)
-            return HTNState(state.facts, state.values, replace_at(state.network, path, sub)), 0.0
+            network = replace_at(state.network, path, sub)
+            return HTNState(state.facts, state.values, network, state.order), 0.0
         successor = GroundTask.apply(self, State(state.facts, state.values), base)
         if successor is None:
             return None, base.cost
         network = replace_at(state.network, path, EMPTY)
-        return HTNState(successor.facts, successor.values, network), base.cost
+        order = state.order
+        if self.control is not None and self.control.ordered_mask:
+            order = self.control.next_order(order, state, base, successor.facts)
+        return HTNState(successor.facts, successor.values, network, order), base.cost
 
     def apply(self, state: State, action: GroundAction) -> State | None:
         return self.transition(state, action)[0]

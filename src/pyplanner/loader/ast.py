@@ -1012,3 +1012,6 @@ class Problem:
     goal_variables: tuple[Parameter, ...] = ()
     language: str = "pddl"
     spelling: tuple[tuple[str, str], ...] = ()
+    #: HPDL: los hechos de ``init`` en el orden en que están escritos (el control de la
+    #: búsqueda los liga en ese orden; ver :mod:`pyplanner.grounding.htn_control`).
+    init_order: tuple[Atom, ...] = ()

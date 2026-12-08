@@ -1025,7 +1025,9 @@ four steps:
    static ones, such as types, and, if no network has unordered blocks, those that nothing
    before it changes), is chosen in an auxiliary task that wraps that subtask. So the
    independent choices of the subtasks add up instead of multiplying (in childsnack, the
-   bread and the filling of each sandwich). Auxiliary tasks do not appear in the plan;
+   bread and the filling of each sandwich). Auxiliary tasks do not appear in the plan. The
+   variables of a method with search control in its precondition, or of a task with a method
+   cut, are not split, because its precondition must be evaluated as a whole;
 2. only the tasks reachable by name from the goal network;
 3. the **relaxed composition**, driven by **demand** (like Datalog's *magic sets*): in the
    grounder's relaxed fixpoint (`relaxed_instances`, which does not build the task), each
@@ -1038,7 +1040,9 @@ four steps:
    of a path in minecraft, the constant a method passes in woodworking) is not tried with
    every object of its type. What no lookup binds is grounded bottom-up: an atom that changes
    with the state is almost always true in the relaxation, and asking for all its
-   combinations would cost more than it saves;
+   combinations would cost more than it saves. A method with inlines starts (`@applied`,
+   which its inlines require) with its precondition and is realized with its tasks: so what
+   an inline adds serves the tasks after it;
 4. top-down, only what is reachable from the goal network.
 
 The task is then grounded with the remaining instances, each schema with the condition of
@@ -1051,6 +1055,16 @@ replaces the task with its network. If one of the first tasks is immediate (`!`)
 The same action may fit two different tasks of the network, with different successors: the
 step is then numbered above the actions (`action + k·N`), and `GroundTask.action_at` decodes
 it.
+
+**Search control in formulas** (`grounding/htn_control.py`). The cut `(! φ)` and `:sortby` are
+grounded as their formula, and during the search `Control` evaluates the formulas that carry
+them on the state, like Prolog: of a method, only the instances whose binding comes out of
+evaluating its precondition count, in that order; of an inline or an action, those that come
+out of evaluating its condition with what is already bound. The order of bindings is that of
+`:init` and then the order in which each fact became true (see [HPDL](hpdl.md#solving)), and
+it only decides something inside a cut: the state also carries (`HTNState.order`) the order of
+the facts of the predicates that appear inside one, and two states with the same facts in a
+different order are different.
 
 **Heuristic** (`heuristics/htn.py`). The relaxed composition as a classical task: besides the
 state facts, `done` and `ok` for each task. Primitives, inlines and methods achieve both of

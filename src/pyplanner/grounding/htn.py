@@ -14,9 +14,10 @@ acciones (:mod:`pyplanner.grounding.grounder`):
 * **La red objetivo** es la red de un método de una tarea raíz cuyas variables son las de la red
   objetivo: cada instancia es una forma de ligarlas.
 * **Fórmulas de HPDL.** ``bind`` de un número define su variable: se sustituye por la expresión
-  donde se usa. ``bind`` de un objeto es una igualdad. El corte, ``:sortby`` y ``:print`` solo
-  controlan la búsqueda de SIADEX: aquí cuentan como su fórmula (``:print``, como cierto). Una
-  variable con tipo en un literal (``TypeTest``) estrecha el tipo del parámetro.
+  donde se usa. ``bind`` de un objeto es una igualdad. El corte y ``:sortby`` se instancian
+  como su fórmula, y en la búsqueda se evalúan sobre el estado
+  (:mod:`pyplanner.grounding.htn_control`); ``:print`` cuenta como cierto. Una variable con
+  tipo en un literal (``TypeTest``) estrecha el tipo del parámetro.
 * **Variables locales.** Una variable de un método que solo usa una de sus subtareas se elige
   en una tarea auxiliar que la envuelve (:meth:`_Builder.split_locals`), para que las
   elecciones independientes de las subtareas se sumen en vez de multiplicarse.
@@ -42,6 +43,13 @@ from typing import Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding.grounder import ground_with_context, relaxed_instances
+from pyplanner.grounding.htn_control import (
+    Control,
+    Controlled,
+    added_atoms,
+    cut_predicates,
+    has_control,
+)
 from pyplanner.grounding.task import GroundAction, GroundTask
 from pyplanner.loader.ast import (
     Action,
@@ -227,6 +235,8 @@ class HTNGrounding:
             escribir los planes con ella.
         cut: las tareas con corte de métodos (``(! (:method …) …)``): de ellas solo se usa el
             primer método, en el orden de ``methods``, que tenga alguna instancia aplicable.
+        control: el control de la búsqueda en las fórmulas (el corte y ``:sortby``), si lo
+            hay (ver :mod:`pyplanner.grounding.htn_control`).
     """
 
     task: GroundTask
@@ -237,6 +247,7 @@ class HTNGrounding:
     root: TaskKey = (ROOT, ())
     spelling: Mapping[str, str] = field(default_factory=dict)
     cut: frozenset[str] = frozenset()
+    control: Control | None = None
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -467,11 +478,12 @@ class _Builder:
 
     1. **Composición relajada, guiada por la demanda.** Cada primitiva añade ``@done@a(args)``;
        cada método exige los ``@done`` de sus subtareas y, si sus inlines se cumplen, añade el
-       de su tarea. Cada tarea, además, solo se instancia con los argumentos con que alguien la
-       pide (``@want``). Así la alcanzabilidad relajada liga las variables que solo aparecen en
-       las subtareas o que solo reciben su valor desde arriba, sin probar todos los objetos de
-       su tipo, y descarta lo que no se puede realizar. Después se poda de arriba abajo desde
-       la red objetivo.
+       de su tarea. Un método con inlines empieza antes (``@applied``, que exigen sus inlines)
+       con su precondición, para que lo que añaden sus inlines sirva a sus tareas. Cada tarea,
+       además, solo se instancia con los argumentos con que alguien la pide (``@want``). Así
+       la alcanzabilidad relajada liga las variables que solo aparecen en las subtareas o que
+       solo reciben su valor desde arriba, sin probar todos los objetos de su tipo, y descarta
+       lo que no se puede realizar. Después se poda de arriba abajo desde la red objetivo.
     2. **La tarea.** Los esquemas originales, cada uno con la condición de ser una de las
        instancias que han quedado (``@allowed@esquema``, un hecho estático que el grounder
        quita de la precondición).
@@ -484,9 +496,14 @@ class _Builder:
         self.task_parameters: dict[str, tuple[Parameter, ...]] = {ROOT: ()}
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
         self.order: dict[tuple[str, str], int] = {}
-        #: El control de la búsqueda de SIADEX de las fórmulas que aparece (todavía no se
-        #: aplica: el corte y :sortby).
+        #: El control de la búsqueda (el corte y :sortby) en las condiciones de los efectos
+        #: condicionales, donde todavía no se aplica.
         self.control: set[str] = set()
+        #: Las fórmulas con control de la búsqueda que se evalúan en la búsqueda (ver
+        #: :mod:`pyplanner.grounding.htn_control`), por esquema.
+        self.controlled: dict[str, Controlled] = {}
+        #: Los parámetros y los átomos que añade, en el orden escrito, cada acción e inline.
+        self.added: dict[str, tuple[tuple[str, ...], tuple[Atom, ...]]] = {}
         #: Las tareas con corte de métodos y las de métodos en orden aleatorio.
         self.cut: set[str] = set()
         self.random: set[str] = set()
@@ -498,11 +515,13 @@ class _Builder:
         for action in self.domain.actions:
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = {}
-            precondition = lower_formula(
-                action.precondition, substitution, tests, control=self.control
-            )
+            precondition = lower_formula(action.precondition, substitution, tests)
             effect = lower_effect(action.effect, substitution, self.control)
             parameters = _narrowed(action.parameters, tests)
+            names = tuple(p.name for p in action.parameters)
+            if has_control(action.precondition):
+                self.controlled[action.name] = Controlled(action.precondition, names, names)
+            self.added[action.name] = (names, added_atoms(action.effect))
             self.schemas[action.name] = _Schema(
                 action.name, "action", parameters, precondition, effect
             )
@@ -514,9 +533,16 @@ class _Builder:
                 self.random.add(task.name)
             for position, method in enumerate(task.methods):
                 tests = []
-                precondition = lower_formula(method.precondition, {}, tests, control=self.control)
+                precondition = lower_formula(method.precondition, {}, tests)
                 parameters = _narrowed((*task.parameters, *method.variables), tests)
                 self.order[(task.name, method.name)] = position
+                if has_control(method.precondition):
+                    self.controlled[f"{task.name}{SEPARATOR}{method.name}"] = Controlled(
+                        method.precondition,
+                        tuple(p.name for p in parameters),
+                        tuple(p.name for p in task.parameters),
+                        task=task.name,
+                    )
                 self.add_method(
                     task.name,
                     method.name,
@@ -524,6 +550,7 @@ class _Builder:
                     parameters,
                     precondition,
                     method.network,
+                    method.precondition,
                 )
         assert self.problem.tasks_goal is not None
         self.order[(ROOT, "goal")] = 0
@@ -568,16 +595,34 @@ class _Builder:
         parameters: tuple[Parameter, ...],
         precondition: Formula,
         network: Network,
+        written: Formula | None = None,
     ) -> None:
+        """Añade el esquema de un método y los de sus inlines. ``written`` es la precondición
+        tal como está escrita (``precondition``, ya traducida para el grounder)."""
         name = f"{task}{SEPARATOR}{method}"
+        names = tuple(p.name for p in parameters)
+        # Lo que está ligado antes de cada inline: la tarea, la precondición y lo anterior de
+        # la red, en el orden escrito.
+        known = {*names[:task_arity], *(v.name for v in _all_variables(written or And()))}
+        before: list[frozenset[str]] = []
+        for leaf in _leaves_in_order(network):
+            if isinstance(leaf, Inline):
+                before.append(frozenset(known))
+            known.update(v.name for v in _all_variables(leaf))
         inlines = []
         for k, inline in enumerate(_inlines(network)):
             inline_name = f"{name}{SEPARATOR}{k}"
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = {}
             top = not inline.cut  # una variable con tipo estrecha la inline si puede fallar
-            condition = lower_formula(inline.condition, substitution, tests, top, self.control)
+            condition = lower_formula(inline.condition, substitution, tests, top)
             effect = lower_effect(inline.effect, substitution, self.control)
+            if has_control(inline.condition):
+                bound = tuple(n for n in names if n in before[k])
+                self.controlled[inline_name] = Controlled(
+                    inline.condition, names, bound, inline.cut
+                )
+            self.added[inline_name] = (names, added_atoms(inline.effect))
             if inline.cut:  # :!inline nunca falla: sin precondición, con el efecto condicionado
                 schema = _Schema(
                     inline_name, "inline", parameters, And(), When(condition, effect), owner=name
@@ -658,6 +703,10 @@ class _Builder:
         ordered = not any(_has_permutation(s.network) for s in methods if s.network is not None)
         effects = self.task_effects() if ordered else {}
         for schema in methods:
+            # Con control de la búsqueda, la precondición se evalúa entera en la búsqueda, y con
+            # corte de métodos, el método se elige si se cumple entera.
+            if schema.name in self.controlled or schema.task in self.cut:
+                continue
             self.split_method(schema, static, effects if ordered else None)
 
     def task_effects(self) -> dict[str, frozenset[str]]:
@@ -923,16 +972,25 @@ class _Builder:
                     want = Atom(_want(schema.task, bound), _at(schema.variables, bound))
                     name = _adorned(schema.name, bound)
                     origin[name] = schema.name
-                    precondition = And((want, schema.precondition, *subtasks))
-                    effect = And((applied, result))
-                    actions.append(Action(name, schema.parameters, precondition, effect))
+                    started = And((want, schema.precondition))
+                    rule = f"{name}{SEPARATOR}pre"
+                    if schema.inlines:
+                        # Lo que añade una inline puede hacer falta en las tareas que van
+                        # detrás: el método empieza (@applied, que exigen sus inlines) con su
+                        # precondición y se realiza con sus tareas.
+                        origin[rule] = None
+                        actions.append(Action(rule, schema.parameters, started, applied))
+                        precondition = And((applied, *subtasks))
+                        actions.append(Action(name, schema.parameters, precondition, result))
+                    else:
+                        precondition = And((want, schema.precondition, *subtasks))
+                        actions.append(Action(name, schema.parameters, precondition, result))
                     if schema.task in self.cut:
                         # Con corte, también las que solo cumplen la precondición.
-                        rule = f"{name}{SEPARATOR}pre"
-                        origin[rule] = None
                         self.precondition_rules[rule] = schema.name
-                        needed = And((want, schema.precondition))
-                        actions.append(Action(rule, schema.parameters, needed, And()))
+                        if not schema.inlines:
+                            origin[rule] = None
+                            actions.append(Action(rule, schema.parameters, started, And()))
                     for item in _demands(schema, bound, static):
                         rule = f"{name}{SEPARATOR}{WANT[1:]}{item.index}"
                         origin[rule] = None
@@ -1079,17 +1137,30 @@ class _Builder:
             frozenset(renumber[i] for i in selection.inlines),
             spelling=dict((*self.domain.spelling, *self.problem.spelling)),
             cut=frozenset(self.cut),
+            control=self.search_control(task),
         )
 
+    def search_control(self, task: GroundTask) -> Control | None:
+        """El control de la búsqueda de las fórmulas con corte o ``:sortby``, si las hay."""
+        if not self.controlled:
+            return None
+        static = self.static_predicates()
+        ordered = {p for c in self.controlled.values() for p in cut_predicates(c.formula)} - static
+        effects = {
+            name: (parameters, atoms)
+            for name, (parameters, atoms) in self.added.items()
+            if any(atom.predicate in ordered for atom in atoms)
+        }
+        return Control(self.controlled, effects, ordered, task, self.domain, self.problem)
+
     def notes(self) -> list[str]:
-        names = {"cut": "el corte en una fórmula", "sortby": ":sortby"}
+        names = {"cut": "el corte", "sortby": ":sortby"}
         found = [names[c] for c in ("cut", "sortby") if c in self.control]
         if not found:
             return []
         return [
-            f"todavía no se aplica el control de la búsqueda de SIADEX en las fórmulas "
-            f"({', '.join(found)}): se tienen en cuenta todas sus ligaduras, en cualquier orden, "
-            "así que puede salir un plan que SIADEX no daría"
+            "todavía no se aplica el control de la búsqueda en las condiciones de los efectos "
+            f"condicionales ({', '.join(found)}): se tienen en cuenta todas sus ligaduras"
         ]
 
 

@@ -94,6 +94,11 @@ def subtract(left: NumExpr, right: NumExpr) -> NumExpr:
     return make("-", [left, right])
 
 
+def apply_operation(op: str, values: Sequence[float]) -> float | None:
+    """El resultado de una operación aritmética sobre números (``None`` si divide por 0)."""
+    return _apply(op, values)
+
+
 def _apply(op: str, values: Sequence[float]) -> float | None:
     if op == "+":
         return sum(values)
