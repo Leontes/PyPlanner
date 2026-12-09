@@ -54,7 +54,8 @@ what SIADEX does, except where SIADEX has bugs, where it follows the manual or P
   - `(:sortby ?v :asc|:desc φ)`, which orders the bindings;
   - `(bind ?v <expression>)`;
   - `(:print …)`, which is always true;
-  - the inequality `!=`;
+  - the inequality `!=`. With a numeric function on one side, `=` and `!=` compare numbers:
+    `(= (valor ?x) ?v)`, with `?v` bound to a number by `bind`;
   - typed variables inside a literal (`(at ?y - piece)`), which restrict the binding to that
     type.
 - **In effects:** `(:maintain <atom>)` makes the atom true and protects it, and

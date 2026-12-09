@@ -21,7 +21,15 @@ from pyplanner.grounding.htn import (
 from pyplanner.grounding.numeric import evaluate
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
-from pyplanner.loader.ast import Comparison, Domain, FluentTerm, Problem, TypeTest
+from pyplanner.loader.ast import (
+    Comparison,
+    Domain,
+    FluentTerm,
+    Not,
+    Problem,
+    TypeTest,
+    VariableValue,
+)
 from tests.catalog import translated_htn, translated_htn_problems
 from tests.test_hpdl_corpus import KNOWN, load_pair
 
@@ -224,6 +232,31 @@ def test_variables_of_a_when_condition_are_its_own() -> None:
     # En una inline, tampoco son variables del método.
     (repartir,) = (t for t in domain.tasks if t.name == "repartir")
     assert repartir.methods[0].variables == ()
+
+
+IGUALDAD = """
+(define (domain Igualdad)
+  (:requirements :typing :htn-expansion :fluents)
+  (:types obj)
+  (:predicates (objeto ?x - obj))
+  (:functions (valor ?x - obj) (ultimo))
+  (:action es :parameters (?x - obj) :precondition () :effect ())
+  (:task Leer :parameters ()
+    (:method igual :precondition (and (bind ?v (ultimo)) (objeto ?x) (= (valor ?x) ?v))
+      :tasks ((es ?x)))
+    (:method distinto :precondition (and (bind ?v (ultimo)) (objeto ?x) (!= ?v (valor ?x)))
+      :tasks ((es ?x)))))
+"""
+
+
+def test_equality_with_a_number_bound_by_bind_is_numeric() -> None:
+    # Sin :equality: con una función numérica a un lado, = y != comparan números.
+    domain = load_domain(parse_hpdl(IGUALDAD))
+    (leer,) = domain.tasks
+    igual, distinto = (m.precondition.args[2] for m in leer.methods)  # type: ignore[attr-defined]
+    assert isinstance(igual, Comparison) and igual.comparator == "="
+    assert isinstance(igual.right, VariableValue) and igual.right.variable.name == "?v"
+    assert isinstance(distinto, Not) and isinstance(distinto.arg, Comparison)
 
 
 @pytest.mark.parametrize(

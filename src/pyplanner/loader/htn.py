@@ -29,7 +29,7 @@ herencia múltiple de tipos.
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.loader.ast import (
@@ -422,6 +422,56 @@ def action_variables(
                     UnsupportedFeatureError,
                 )
     return objects, numeric
+
+
+def numeric_equalities(document: JSON) -> JSON:
+    """El dominio con cada ``(= (f …) ?v)`` o ``(!= (f …) ?v)`` sobre una función numérica
+    ``f`` convertido en una comparación numérica: en HPDL, ``?v`` es una variable que liga
+    ``bind`` a un número. La fase 1 no sabe qué funciones son numéricas y lo lee como una
+    igualdad de objetos (las funciones de objetos llevan tipo)."""
+    numeric = {fold(f["name"]) for f in document.get("functions", []) if "type" not in f}
+    if not numeric:
+        return document
+
+    def is_numeric(arg: Any) -> bool:
+        return (
+            isinstance(arg, Mapping)
+            and arg.get("op") == "fluent"
+            and fold(arg["function"]) in numeric
+        )
+
+    def expression(arg: Any) -> Any:
+        return {"op": "variable", "name": arg} if isinstance(arg, str) else arg
+
+    def convert(node: Any) -> Any:
+        if isinstance(node, list):
+            items = [convert(item) for item in node]
+            return node if all(a is b for a, b in zip(items, node, strict=True)) else items
+        if not isinstance(node, Mapping):
+            return node
+        args = node.get("args")
+        if (
+            node.get("op") in ("=", "!=")
+            and isinstance(args, list)
+            and len(args) == 2
+            and any(is_numeric(arg) for arg in args)
+            and all(
+                is_numeric(arg) or (isinstance(arg, str) and arg.startswith("?")) for arg in args
+            )
+        ):
+            converted = {
+                "op": "compare",
+                "comparator": node["op"],
+                "left": expression(args[0]),
+                "right": expression(args[1]),
+            }
+            if "loc" in node:
+                converted["loc"] = node["loc"]
+            return converted
+        changed = {key: convert(value) for key, value in node.items()}
+        return node if all(changed[k] is node[k] for k in node) else changed
+
+    return cast(JSON, convert(document))
 
 
 def when_variables(

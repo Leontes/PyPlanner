@@ -711,6 +711,9 @@ CONDICIONALES = """
     (:method m :precondition (and (objeto ?x) (= (valor ?x) (ultimo))) :tasks ((es ?x))))
   (:task LeerCuenta :parameters ()
     (:method m :precondition (and (objeto ?x) (= (valor ?x) (cuenta))) :tasks ((es ?x))))
+  (:task LeerConBind :parameters ()
+    (:method m :precondition (and (bind ?v (ultimo)) (objeto ?x) (= (valor ?x) ?v))
+      :tasks ((es ?x))))
   (:task PrimeroQ :parameters () (:method m :precondition (! (q ?x)) :tasks ((es ?x))))
   (:task EnInline :parameters ()
     (:method m :precondition ()
@@ -749,6 +752,7 @@ def _seen(*marked: str) -> list[str]:
         # De varias asignaciones vale la última: con :sortby, la de la clave mayor o menor...
         ("(anotar-asc) (LeerUltimo)", ["anotar-asc", "es c"]),
         ("(anotar-desc) (LeerUltimo)", ["anotar-desc", "es b"]),
+        ("(anotar-desc) (LeerConBind)", ["anotar-desc", "es b"]),
         # ...y sin él, la última en el orden de :init.
         ("(anotar) (LeerUltimo)", ["anotar", "es b"]),
         # Los increase se suman, uno por ligadura.

@@ -126,6 +126,7 @@ from pyplanner.loader.htn import (
     action_variables,
     check_supported,
     goal_variables,
+    numeric_equalities,
     when_variables,
 )
 from pyplanner.loader.object_fluents import (
@@ -163,6 +164,7 @@ def load_domain(document: JSON) -> Domain:
         ctx.fail("se esperaba un documento de dominio", document, "kind")
     hpdl = document.get("language") == "hpdl"
     if hpdl:
+        document = numeric_equalities(document)
         check_supported(ctx, document)
         requirements = ctx.hpdl_requirements(document)
         ctx.check_declared_hpdl(document, requirements)

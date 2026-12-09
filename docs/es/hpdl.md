@@ -53,7 +53,8 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
   - `(:sortby ?v :asc|:desc φ)`, que ordena las ligaduras;
   - `(bind ?v <expresión>)`;
   - `(:print …)`, que siempre es cierto;
-  - la desigualdad `!=`;
+  - la desigualdad `!=`. Con una función numérica a un lado, `=` y `!=` comparan números:
+    `(= (valor ?x) ?v)`, con `?v` ligada por `bind` a un número;
   - variables con tipo dentro de un literal (`(en ?y - pieza)`), que restringen la ligadura a
     ese tipo.
 - **En los efectos:** `(:maintain <átomo>)` hace cierto el átomo y lo protege, y
