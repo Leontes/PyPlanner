@@ -17,7 +17,9 @@ acciones (:mod:`pyplanner.grounding.grounder`):
   donde se usa. ``bind`` de un objeto es una igualdad. El corte y ``:sortby`` se instancian
   como su fórmula, y en la búsqueda se evalúan sobre el estado
   (:mod:`pyplanner.grounding.htn_control`); ``:print`` cuenta como cierto. Una variable con
-  tipo en un literal (``TypeTest``) estrecha el tipo del parámetro.
+  tipo en un literal (``TypeTest``) estrecha el tipo del parámetro. Un ``when`` cuya condición
+  liga variables propias es un ``forall`` de ellas sobre el ``when``; si el orden de sus
+  ligaduras importa, lo aplica la búsqueda (:meth:`_Builder.search_whens`).
 * **Variables locales.** Una variable de un método que solo usa una de sus subtareas se elige
   en una tarea auxiliar que la envuelve (:meth:`_Builder.split_locals`), para que las
   elecciones independientes de las subtareas se sumen en vez de multiplicarse.
@@ -36,7 +38,7 @@ intercalado.
 """
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import cached_property
 from random import Random
 from typing import Any, cast
@@ -46,6 +48,7 @@ from pyplanner.grounding.grounder import ground_with_context, relaxed_instances
 from pyplanner.grounding.htn_control import (
     Control,
     Controlled,
+    ControlledWhen,
     added_atoms,
     cut_predicates,
     has_control,
@@ -253,6 +256,7 @@ class HTNGrounding:
     spelling: Mapping[str, str] = field(default_factory=dict)
     cut: frozenset[str] = frozenset()
     control: Control | None = None
+    when_effects: Mapping[int, GroundAction] = field(default_factory=dict)
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -279,25 +283,19 @@ def lower_formula(
     substitution: dict[str, Expression],
     tests: list[TypeTest],
     top: bool = True,
-    control: set[str] | None = None,
 ) -> Formula:
     """La fórmula sin las construcciones de HPDL que el grounder no conoce.
 
     ``substitution`` acumula las variables numéricas que define ``bind`` (en el orden de una
     conjunción, como las evalúa SIADEX); ``tests``, las variables con tipo de la conjunción
-    exterior, que estrechan el tipo de su parámetro; ``control``, las construcciones que
-    controlan la búsqueda de SIADEX (``"cut"``, ``"sortby"``), que aquí cuentan como su fórmula.
+    exterior, que estrechan el tipo de su parámetro. El corte y ``:sortby``, que controlan la
+    búsqueda de SIADEX, cuentan aquí como su fórmula.
     """
-    found: set[str] = set() if control is None else control
 
     def lower(
         formula: Formula, substitution: dict[str, Expression], tests: list[TypeTest], top: bool
     ) -> Formula:
-        if isinstance(formula, Cut):
-            found.add("cut")
-            return lower(formula.arg, substitution, tests, top)
-        if isinstance(formula, SortBy):
-            found.add("sortby")
+        if isinstance(formula, (Cut, SortBy)):
             return lower(formula.arg, substitution, tests, top)
         if isinstance(formula, Print):
             return And()
@@ -365,31 +363,108 @@ def _substitute(expression: Expression, substitution: Mapping[str, Expression]) 
     return expression
 
 
+@dataclass(frozen=True)
+class _OwnWhen(ForallEffect):
+    """Un ``when`` con variables propias, ya traducido para el grounder: un ``forall`` de esas
+    variables sobre el ``when``. ``index`` es su posición entre los de su esquema
+    (:attr:`_Builder.own`)."""
+
+    index: int = -1
+
+
+@dataclass(frozen=True)
+class _Own:
+    """Un ``when`` con variables propias de un esquema, para aplicarlo en la búsqueda.
+
+    Attributes:
+        condition: su condición tal como está escrita (con el corte y ``:sortby``), con las
+            variables numéricas de fuera sustituidas por su expresión.
+        effect: su efecto, ya traducido.
+        written: su efecto tal como está escrito.
+        variables: sus variables propias (las de objetos).
+    """
+
+    condition: Formula
+    effect: Effect
+    written: Effect
+    variables: tuple[str, ...]
+
+
 def lower_effect(
     effect: Effect,
     substitution: Mapping[str, Expression] | None = None,
-    control: set[str] | None = None,
+    own: list[_Own] | None = None,
+    nested: bool = False,
 ) -> Effect:
     """El efecto con las variables numéricas sustituidas por su expresión.
 
     ``substitution`` son las que liga la condición evaluada en el mismo estado (la precondición
     de la acción o la condición de la inline). ``:maintain`` y su liberación se dejan como
     están: las traduce :meth:`_Builder.protect`.
+
+    Un ``when`` con variables propias se aplica una vez por cada ligadura de su condición: es
+    un ``forall`` de ellas sobre el ``when`` (:class:`_OwnWhen`). ``own`` recoge, en el orden
+    escrito, los que no están dentro de otro ``forall`` o ``when`` (``nested``), que la
+    búsqueda puede aplicar con el control de la búsqueda (:meth:`_Builder.search_whens`).
     """
     scope = dict(substitution or {})
     if isinstance(effect, (Maintain, Release)):
         return effect
     if isinstance(effect, And):
-        return And(tuple(lower_effect(cast(Effect, arg), scope, control) for arg in effect.args))
+        args = (lower_effect(cast(Effect, arg), scope, own, nested) for arg in effect.args)
+        return And(tuple(args))
     if isinstance(effect, ForallEffect):
-        return ForallEffect(effect.parameters, lower_effect(effect.arg, scope, control))
+        return ForallEffect(effect.parameters, lower_effect(effect.arg, scope, own, True))
     if isinstance(effect, When):
+        outer = dict(scope)
+        names = {p.name for p in effect.variables}
         tests: list[TypeTest] = []
-        condition = lower_formula(effect.condition, scope, tests, False, control)
-        return When(condition, lower_effect(effect.arg, scope, control))
+        condition = lower_formula(effect.condition, scope, tests, bool(names))
+        for test in tests:
+            if not (isinstance(test.term, Variable) and test.term.name in names):
+                raise UnsupportedFeatureError(
+                    f"todavía no se admite una variable con tipo ({test}) en la condición de "
+                    "un when, salvo las que liga ella"
+                )
+        lowered = When(condition, lower_effect(effect.arg, scope, own, True))
+        if not names:
+            return lowered
+        parameters = _narrowed(effect.variables, tests)
+        if nested or own is None:
+            if has_control(effect.condition):
+                raise UnsupportedFeatureError(
+                    "todavía no se admiten el corte ni :sortby en la condición de un when con "
+                    "variables propias dentro de un forall o de otro when"
+                )
+            return ForallEffect(parameters, lowered)
+        written = _map_values(effect.condition, outer) if outer else effect.condition
+        variables = tuple(p.name for p in effect.variables)
+        own.append(_Own(cast(Formula, written), lowered.arg, effect.arg, variables))
+        return _OwnWhen(parameters, lowered, len(own) - 1)
     if isinstance(effect, NumericEffect):
         return replace(effect, value=_substitute(effect.value, scope))
     return effect
+
+
+def _map_values(node: object, substitution: Mapping[str, Expression]) -> object:
+    """``node`` con las variables numéricas de ``substitution`` sustituidas por su expresión
+    (y lo demás, igual)."""
+    if isinstance(node, VariableValue):
+        return substitution.get(node.variable.name, node)
+    if isinstance(node, tuple):
+        mapped = tuple(_map_values(item, substitution) for item in node)
+        return node if all(a is b for a, b in zip(mapped, node, strict=True)) else mapped
+    if is_dataclass(node) and not isinstance(node, type):
+        changes = {}
+        for item in fields(node):
+            if not item.init:
+                continue
+            value = getattr(node, item.name)
+            new = _map_values(value, substitution)
+            if new is not value:
+                changes[item.name] = new
+        return replace(node, **changes) if changes else node
+    return node
 
 
 def _narrowed(parameters: tuple[Parameter, ...], tests: list[TypeTest]) -> tuple[Parameter, ...]:
@@ -405,6 +480,8 @@ APPLIED = "@applied"
 ALLOWED = "@allowed"
 WANT = "@want"
 PROTECTED = "@protected"
+#: Las acciones auxiliares con los ``when`` que se aplican en la búsqueda (``@when@esquema``).
+WHEN = "@when"
 #: Las variables numéricas auxiliares con lo que liga ``bind`` en la precondición de un método
 #: para sus inlines (``@captured@tarea@método@v``).
 CAPTURED = "@captured"
@@ -495,7 +572,9 @@ class _Builder:
        lo que no se puede realizar. Después se poda de arriba abajo desde la red objetivo.
     2. **La tarea.** Los esquemas originales, cada uno con la condición de ser una de las
        instancias que han quedado (``@allowed@esquema``, un hecho estático que el grounder
-       quita de la precondición).
+       quita de la precondición). Los ``when`` que aplica la búsqueda van aparte, en una
+       acción auxiliar con los mismos parámetros y precondición (``@when@esquema``), que no es
+       un paso: da sus efectos a la alcanzabilidad y a la composición relajada.
     """
 
     def __init__(self, domain: Domain, problem: Problem) -> None:
@@ -505,9 +584,16 @@ class _Builder:
         self.task_parameters: dict[str, tuple[Parameter, ...]] = {ROOT: ()}
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
         self.order: dict[tuple[str, str], int] = {}
-        #: El control de la búsqueda (el corte y :sortby) en las condiciones de los efectos
-        #: condicionales, donde todavía no se aplica.
-        self.control: set[str] = set()
+        #: Los when con variables propias de cada acción e inline (ver lower_effect), y la
+        #: condición de las :!inline, que los guarda.
+        self.own: dict[str, list[_Own]] = {}
+        self.guards: dict[str, Formula] = {}
+        #: Los que se aplican en la búsqueda (ver search_whens), por esquema: sus posiciones en
+        #: own y lo que necesita el control de la búsqueda.
+        self.split: dict[str, frozenset[int]] = {}
+        self.whens: dict[str, tuple[ControlledWhen, ...]] = {}
+        #: Los predicados cuyos hechos llevan su orden en el estado (ver Control).
+        self.ordered: frozenset[str] = frozenset()
         #: Las fórmulas con control de la búsqueda que se evalúan en la búsqueda (ver
         #: :mod:`pyplanner.grounding.htn_control`), por esquema.
         self.controlled: dict[str, Controlled] = {}
@@ -527,7 +613,10 @@ class _Builder:
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = {}
             precondition = lower_formula(action.precondition, substitution, tests)
-            effect = lower_effect(action.effect, substitution, self.control)
+            own: list[_Own] = []
+            effect = lower_effect(action.effect, substitution, own)
+            if own:
+                self.own[action.name] = own
             parameters = _narrowed(action.parameters, tests)
             names = tuple(p.name for p in action.parameters)
             if has_control(action.precondition):
@@ -576,10 +665,13 @@ class _Builder:
         self.protect()
         self.split_locals()
         self.keep_relevant()
+        self.search_whens()
         origin: dict[str, str | None] = {}
         allowed = self.composed(origin)
         final = self.ground(*self.restricted(allowed))
-        return self.assemble(final, self.select(_by_key(final)))
+        by_key = _by_key(final)
+        auxiliary = {key: by_key.pop(key) for key in list(by_key) if key[0].startswith(WHEN)}
+        return self.assemble(final, self.select(by_key), auxiliary)
 
     def composed(self, origin: dict[str, str | None]) -> set[TaskKey]:
         """Las instancias que quedan de la composición relajada (en una función aparte para
@@ -652,7 +744,14 @@ class _Builder:
             substitution: dict[str, Expression] = dict(captured)
             top = not inline.cut  # una variable con tipo estrecha la inline si puede fallar
             condition = lower_formula(inline.condition, substitution, tests, top)
-            effect = lower_effect(inline.effect, substitution, self.control)
+            own: list[_Own] = []
+            effect = lower_effect(inline.effect, substitution, own)
+            if own:
+                self.own[inline_name] = own
+                if inline.cut:
+                    self.guards[inline_name] = cast(
+                        Formula, _map_values(inline.condition, captured)
+                    )
             if has_control(inline.condition):
                 bound = tuple(n for n in names if n in before[k])
                 self.controlled[inline_name] = Controlled(
@@ -1068,7 +1167,15 @@ class _Builder:
             condition = Atom(_aux(ALLOWED, schema.name), schema.variables)
             predicates.append(Predicate(condition.predicate, schema.parameters))
             precondition = And((schema.precondition, condition))
-            actions.append(Action(schema.name, schema.parameters, precondition, schema.effect))
+            effect = schema.effect
+            split = self.split.get(schema.name)
+            if split:
+                # Los when que se aplican en la búsqueda, aparte: la acción auxiliar no es un
+                # paso, pero da sus efectos a la alcanzabilidad y a la composición relajada.
+                effect, only = _split(effect, split)
+                name = _aux(WHEN, schema.name)
+                actions.append(Action(name, schema.parameters, precondition, only))
+            actions.append(Action(schema.name, schema.parameters, precondition, effect))
         facts = {
             Atom(_aux(ALLOWED, name), tuple(Constant(arg) for arg in args))
             for name, args in allowed
@@ -1153,15 +1260,24 @@ class _Builder:
         task = (schema.task, args[: schema.task_arity])
         return MethodInstance(task, schema.method, tuple(binding.items()), network)
 
-    def assemble(self, ground: GroundTask, selection: _Selection) -> HTNGrounding:
+    def assemble(
+        self,
+        ground: GroundTask,
+        selection: _Selection,
+        auxiliary: Mapping[TaskKey, list[int]],
+    ) -> HTNGrounding:
         kept = selection.actions()
         renumber = {old: new for new, old in enumerate(kept)}
         actions = []
+        when_effects: dict[int, GroundAction] = {}
         for old in kept:
             action = ground.actions[old]
             free = old in selection.instances or old in selection.inlines
             actions.append(replace(action, index=renumber[old], cost=0.0 if free else action.cost))
-        task = replace(ground, actions=tuple(actions), notes=(*ground.notes, *self.notes()))
+            effects = auxiliary.get((_aux(WHEN, action.name), action.args))
+            if effects:
+                when_effects[renumber[old]] = ground.actions[effects[0]]
+        task = replace(ground, actions=tuple(actions))
         instances = {
             renumber[i]: replace(instance, network=_renumbered(instance.network, renumber))
             for i, instance in selection.instances.items()
@@ -1184,30 +1300,58 @@ class _Builder:
             spelling=dict((*self.domain.spelling, *self.problem.spelling)),
             cut=frozenset(self.cut),
             control=self.search_control(task),
+            when_effects=when_effects,
         )
 
-    def search_control(self, task: GroundTask) -> Control | None:
-        """El control de la búsqueda de las fórmulas con corte o ``:sortby``, si las hay."""
-        if not self.controlled:
-            return None
+    def search_whens(self) -> None:
+        """Elige los ``when`` con variables propias que se aplican en la búsqueda, con sus
+        ligaduras en el orden de HPDL (ver :mod:`pyplanner.grounding.htn_control`): los que
+        llevan un corte o ``:sortby`` en su condición, los que asignan (``assign``, ``scale-up``,
+        ``scale-down``: la última ligadura es la que vale) y los que añaden hechos con orden. Los
+        demás se instancian como un ``forall`` sobre el ``when``."""
         static = self.static_predicates()
-        ordered = {p for c in self.controlled.values() for p in cut_predicates(c.formula)} - static
+        ordered = {p for c in self.controlled.values() for p in cut_predicates(c.formula)}
+        for records in self.own.values():
+            ordered.update(p for record in records for p in cut_predicates(record.condition))
+        self.ordered = frozenset(ordered - static)
+        for name, records in self.own.items():
+            if name not in self.schemas:
+                continue
+            parameters, atoms = self.added[name]
+            chosen: list[tuple[int, ControlledWhen]] = []
+            for index, record in enumerate(records):
+                added = added_atoms(record.written)
+                needed = has_control(record.condition) or _assigns(record.effect)
+                if not needed and not any(atom.predicate in self.ordered for atom in added):
+                    continue
+                ranks = tuple(next(i for i, a in enumerate(atoms) if a is atom) for atom in added)
+                when = ControlledWhen(
+                    record.condition,
+                    record.effect,
+                    parameters,
+                    record.variables,
+                    ranks,
+                    self.guards.get(name),
+                )
+                chosen.append((index, when))
+            if chosen:
+                self.split[name] = frozenset(index for index, _ in chosen)
+                self.whens[name] = tuple(when for _, when in chosen)
+
+    def search_control(self, task: GroundTask) -> Control | None:
+        """El control de la búsqueda de las fórmulas con corte o ``:sortby`` y de los ``when``
+        que se aplican en la búsqueda, si los hay."""
+        if not self.controlled and not self.whens:
+            return None
+        ordered = self.ordered
         effects = {
             name: (parameters, atoms)
             for name, (parameters, atoms) in self.added.items()
             if any(atom.predicate in ordered for atom in atoms)
         }
-        return Control(self.controlled, effects, ordered, task, self.domain, self.problem)
-
-    def notes(self) -> list[str]:
-        names = {"cut": "el corte", "sortby": ":sortby"}
-        found = [names[c] for c in ("cut", "sortby") if c in self.control]
-        if not found:
-            return []
-        return [
-            "todavía no se aplica el control de la búsqueda en las condiciones de los efectos "
-            f"condicionales ({', '.join(found)}): se tienen en cuenta todas sus ligaduras"
-        ]
+        return Control(
+            self.controlled, effects, ordered, task, self.domain, self.problem, self.whens
+        )
 
 
 #: La semilla con la que se barajan los métodos de las tareas ``:random``: SIADEX los baraja
@@ -1335,6 +1479,29 @@ def _replace_calls(
         return network
     children = tuple(_replace_calls(child, replacement, indices) for child in network.children)
     return replace(network, children=children)
+
+
+def _split(effect: Effect, indices: frozenset[int]) -> tuple[Effect, Effect]:
+    """El efecto sin los ``when`` con variables propias de ``indices`` y solo con ellos (con
+    las condiciones de los ``when`` que los envuelven)."""
+    if isinstance(effect, _OwnWhen) and effect.index in indices:
+        return And(), effect
+    if isinstance(effect, And):
+        parts = [_split(cast(Effect, arg), indices) for arg in effect.args]
+        return And(tuple(rest for rest, _ in parts)), And(tuple(only for _, only in parts))
+    if isinstance(effect, When):
+        rest, only = _split(effect.arg, indices)
+        return replace(effect, arg=rest), replace(effect, arg=only)
+    return effect, And()
+
+
+def _assigns(effect: Effect) -> bool:
+    """``True`` si el efecto asigna una variable numérica (con ``assign``, ``scale-up`` o
+    ``scale-down``): de varias ligaduras, vale la última."""
+    return any(
+        isinstance(item, NumericEffect) and item.op not in ("increase", "decrease")
+        for item in _all_nodes(effect)
+    )
 
 
 def _maintained(effect: Effect) -> Iterator[Maintain | Release]:

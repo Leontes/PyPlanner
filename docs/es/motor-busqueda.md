@@ -1076,6 +1076,14 @@ decide algo dentro de un corte: el estado lleva además (`HTNState.order`) el or
 hechos de los predicados que aparecen dentro de alguno, y dos estados con los mismos hechos
 en otro orden son distintos.
 
+Un `when` cuya condición liga variables propias se instancia como un `forall` de ellas sobre
+el `when`. Si el orden de sus ligaduras importa (lleva un corte o `:sortby`, asigna una
+variable o añade hechos con orden), lo aplica `Control` en la búsqueda: evalúa su condición y
+aplica su efecto con cada ligadura, en orden. Su acción no lo lleva; la última pasada del
+grounder lo instancia en una acción auxiliar (`@when@acción`) con los mismos parámetros y
+precondición, que no es un paso: da sus efectos a la alcanzabilidad y a la composición
+relajada.
+
 **Heurística** (`heuristics/htn.py`). La composición relajada como tarea clásica: además de
 los hechos del estado, `done` y `ok` por cada tarea. Las primitivas, las inlines y los métodos
 consiguen los dos de su tarea; los métodos exigen además los `done` de su red. El objetivo es

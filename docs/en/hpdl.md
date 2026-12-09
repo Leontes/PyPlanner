@@ -174,6 +174,13 @@ is launched (`pyplanner configs` shows it). The details are in
   the order it traverses it, which depends on its size: in small states it usually matches
   this order, but not always. Outside a cut, the order only decides which alternatives are
   tried first;
+- the condition of a conditional effect (`when`) can bind variables of its own, those that are
+  not bound outside it: its effect is applied once for each binding, in that order. With a
+  cut, only the first one; with `:sortby`, in the order of its keys. Of several assignments
+  (`assign`, `scale-up`, `scale-down`) to one variable, the last one counts; `increase` and
+  `decrease` add up, and the added facts go to the end in the order of the bindings. As in
+  PDDL, the condition is evaluated in the state before the action. SIADEX applies the effects
+  one after another: a `when` written after a `(not (p a))` no longer sees `(p a)`;
 - according to the manual, `(:maintain <atom>)` makes the atom true and protects it: while
   it is protected, no action or inline that deletes it can be applied (with a conditional
   delete, if its condition holds). `(not (:maintain <atom>))` removes the protection, and an
@@ -220,8 +227,8 @@ And when solving:
   in the method's inlines: using it anywhere else (in another inline, if an inline binds it)
   gives a "not yet" error;
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
-- the cut and `:sortby` in the condition of a conditional effect (`when`) are not applied
-  yet: every binding of them is considered. The `solve` summary warns about it;
+- so do the cut and `:sortby` in the condition of a `when` with variables of its own inside a
+  `forall`;
 - some tasks are too large to ground, even though only what the goal network asks for is
   grounded: those that choose among many combinations of objects that depend on the state (in
   monroe, satellite-gtohp or freecell, hundreds of thousands of actions). The search then ends

@@ -173,6 +173,13 @@ propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles
   tabla hash y liga en el orden en que la recorre, que depende de su tamaño: en los estados
   pequeños suele coincidir con este, pero no siempre. Fuera de un corte, el orden solo decide
   qué alternativas se prueban antes;
+- la condición de un efecto condicional (`when`) puede ligar variables propias, las que no
+  están ligadas fuera: su efecto se aplica una vez por cada ligadura, en ese orden. Con un
+  corte, solo la primera; con `:sortby`, en el orden de sus claves. De varias asignaciones
+  (`assign`, `scale-up`, `scale-down`) a una variable vale la última; los `increase` y
+  `decrease` se suman, y los hechos que se añaden van al final en el orden de las ligaduras.
+  Como en PDDL, la condición se evalúa en el estado anterior a la acción. SIADEX aplica los
+  efectos uno detrás de otro: un `when` escrito detrás de un `(not (p a))` ya no ve `(p a)`;
 - `(:maintain <átomo>)`, según el manual, hace cierto el átomo y lo protege: mientras está
   protegido, no se puede aplicar una acción ni una inline que lo borre (con un borrado
   condicional, si se cumple su condición). `(not (:maintain <átomo>))` quita la protección,
@@ -219,8 +226,8 @@ Y al resolver:
   sus inlines: usarla en otra parte (en otra inline, si la liga una inline) da un error de
   «todavía no»;
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
-- el corte y `:sortby` en la condición de un efecto condicional (`when`) todavía no se
-  aplican: se tienen en cuenta todas sus ligaduras. El resumen de `solve` lo avisa;
+- el corte y `:sortby` en la condición de un `when` con variables propias dentro de un
+  `forall`, también;
 - algunas tareas son demasiado grandes para instanciarlas, aunque solo se instancia lo que
   se pide desde la red objetivo: las que eligen entre muchas combinaciones de objetos que
   dependen del estado (en monroe, satellite-gtohp o freecell, cientos de miles de acciones).

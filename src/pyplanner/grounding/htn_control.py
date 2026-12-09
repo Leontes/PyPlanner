@@ -23,7 +23,14 @@ fórmulas que los llevan:
 * **inlines:** las variables que la condición liga por primera vez (las que no aparecen en la
   tarea, en la precondición del método ni antes en su red) tienen que salir de evaluarla con
   las demás ligadas. Una ``:!inline`` cuya condición no da ninguna ligadura no hace nada;
-* **acciones:** con sus parámetros ligados, la evaluación tiene que dar alguna ligadura.
+* **acciones:** con sus parámetros ligados, la evaluación tiene que dar alguna ligadura;
+* **efectos condicionales:** la condición de un ``when`` puede ligar variables propias, y su
+  efecto se aplica una vez por cada ligadura (:class:`ControlledWhen`), en el orden en que
+  salen: con un corte, solo la primera, y con ``:sortby``, en el orden de sus claves. De
+  varias asignaciones (``assign``, ``scale-up``, ``scale-down``) a una variable, vale la última;
+  los ``increase`` y ``decrease`` se suman. Como en PDDL, la condición se evalúa en el estado
+  anterior a la acción (SIADEX aplica los efectos uno detrás de otro, y un ``when`` ve lo que
+  han hecho los de delante).
 
 El orden solo decide algo dentro de un corte, así que el estado solo lleva el de los hechos de
 los predicados que aparecen dentro de alguno (:attr:`~pyplanner.grounding.htn_task.HTNState.order`).
@@ -33,9 +40,9 @@ Fuera de un corte, el orden de las ligaduras solo ordena los sucesores.
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
-from typing import cast
+from typing import Any, cast
 
-from pyplanner.grounding.numeric import apply_operation
+from pyplanner.grounding.numeric import Const, NumericAssignment, apply_operation
 from pyplanner.grounding.task import GroundAction, GroundTask, State, mask_of
 from pyplanner.loader.ast import (
     And,
@@ -58,6 +65,7 @@ from pyplanner.loader.ast import (
     Maintain,
     Not,
     Number,
+    NumericEffect,
     Or,
     Preference,
     Print,
@@ -112,6 +120,34 @@ class Controlled:
     captured: tuple[tuple[str, str], ...] = ()
 
 
+@dataclass(frozen=True)
+class ControlledWhen:
+    """Un ``when`` con variables propias que se aplica en la búsqueda (ver el módulo).
+
+    Attributes:
+        condition: su condición tal como está escrita.
+        effect: su efecto, ya traducido: literales y efectos numéricos (el efecto de un
+            ``when`` no puede llevar otra cosa).
+        parameters: los parámetros de su esquema, en el orden de los argumentos de sus
+            acciones instanciadas.
+        variables: sus variables propias.
+        ranks: la posición en el efecto escrito de su esquema de cada átomo que añade (en el
+            orden de :func:`added_atoms`).
+        guard: la condición de la ``:!inline`` que lo lleva: si no se cumple, no se aplica.
+    """
+
+    condition: Formula
+    effect: Effect
+    parameters: tuple[str, ...]
+    variables: tuple[str, ...]
+    ranks: tuple[int, ...] = ()
+    guard: Formula | None = None
+
+
+#: Lo que hacen los ``when`` de una acción (ver :meth:`Control.when_effects`).
+WhenEffects = tuple[list[tuple[int, int]], list[int], list[NumericAssignment]]
+
+
 def has_control(formula: Formula) -> bool:
     """``True`` si la fórmula lleva un corte o un ``:sortby``."""
     return any(isinstance(item, (Cut, SortBy)) for item in _walk(formula))
@@ -164,6 +200,8 @@ class Control:
         ordered: los predicados cuyos hechos llevan su orden en el estado: los que aparecen
             dentro de algún corte, salvo los estáticos y los derivados.
         task: la tarea instanciada; ``domain`` y ``problem``, de los que sale.
+        whens: los ``when`` que se aplican en la búsqueda, por el nombre del esquema de sus
+            acciones instanciadas.
     """
 
     def __init__(
@@ -174,8 +212,10 @@ class Control:
         task: GroundTask,
         domain: Domain,
         problem: Problem,
+        whens: Mapping[str, tuple[ControlledWhen, ...]] | None = None,
     ) -> None:
         self.formulas = dict(formulas)
+        self.whens = dict(whens or {})
         #: Las tareas con algún método con control, y las acciones e inlines con control.
         self.method_tasks = frozenset(c.task for c in self.formulas.values() if c.task)
         self.checked = frozenset(name for name, c in self.formulas.items() if not c.task)
@@ -214,8 +254,12 @@ class Control:
         }
         declared = [(o.name, o.types) for o in (*domain.constants, *problem.objects)]
         self.objects: dict[tuple[str, ...], tuple[str, ...]] = {}
-        for controlled in self.formulas.values():
-            for item in _walk(controlled.formula):
+        evaluated = [c.formula for c in self.formulas.values()]
+        for group in self.whens.values():
+            evaluated += [when.condition for when in group]
+            evaluated += [when.guard for when in group if when.guard is not None]
+        for formula in evaluated:
+            for item in _walk(formula):
                 needed: list[tuple[str, ...]] = []
                 if isinstance(item, TypeTest):
                     needed.append(item.types)
@@ -241,21 +285,33 @@ class Control:
         return tuple(i for i in self.init_order if facts >> i & 1)
 
     def next_order(
-        self, order: tuple[int, ...], state: State, action: GroundAction, facts: int
+        self,
+        order: tuple[int, ...],
+        state: State,
+        action: GroundAction,
+        facts: int,
+        extra: Sequence[tuple[int, int]] = (),
     ) -> tuple[int, ...]:
         """El orden tras aplicar ``action`` en ``state`` (con ``order``), que deja ciertos
         ``facts``: sin los borrados y con los añadidos al final, en el orden escrito del
-        efecto."""
+        efecto. ``extra`` son los que añaden sus ``when`` aplicados en la búsqueda, con su
+        posición en el efecto escrito, en el orden de sus ligaduras."""
         mask = self.ordered_mask
         added = [f for f in action.add_facts if mask >> f & 1]
         for effect in action.conditional:
             if effect.add & mask and effect.condition.holds(state):
                 added.extend(f for f in effect.add_facts if mask >> f & 1)
-        if not added and not state.facts & ~facts & mask:
+        later = [(position, f) for position, f in extra if mask >> f & 1]
+        if not added and not later and not state.facts & ~facts & mask:
             return order
-        if len(added) > 1:
+        if len(added) + len(later) > 1:
             rank = self._rank(action)
-            added.sort(key=lambda f: (rank.get(f, _LAST), f))
+            keyed = [((rank.get(f, _LAST), 0, f), f) for f in added]
+            keyed += [((position, 1, i), f) for i, (position, f) in enumerate(later)]
+            keyed.sort(key=_first)
+            added = [f for _, f in keyed]
+        else:
+            added += [f for _, f in later]
         new = dict.fromkeys(added)
         return (*(f for f in order if f not in new and facts >> f & 1), *new)
 
@@ -354,6 +410,74 @@ class Control:
                 or any(effect.condition.holds(state) for effect in action.conditional)
             )
         return False
+
+    # --- Efectos condicionales -------------------------------------------------------------
+
+    def when_effects(self, action: GroundAction, state: State) -> WhenEffects | None:
+        """Lo que hacen en ``state`` los ``when`` de ``action`` que se aplican en la búsqueda
+        (ver el módulo): los hechos que añaden, con su posición en el efecto escrito y en el
+        orden de las ligaduras; los que borran, y los efectos numéricos. ``None`` si alguno no
+        está definido (usa una variable sin valor o divide por cero)."""
+        added: list[tuple[int, int]] = []
+        deleted: list[int] = []
+        numbers: dict[int, list[Any]] = {}  # variable → [asignada, valor, incremento]
+        for when in self.whens[action.name]:
+            binding = dict(zip(when.parameters, action.args, strict=True))
+            guard = when.guard
+            if guard is not None and next(self.solve(guard, binding, state), None) is None:
+                continue
+            seen: set[tuple[Value | None, ...]] = set()
+            for solution in self.solve(when.condition, binding, state):
+                key = tuple(solution.get(name) for name in when.variables)
+                if None in key or key in seen:
+                    continue
+                seen.add(key)
+                if not self._apply(when, solution, state, added, deleted, numbers):
+                    return None
+        numeric = [
+            NumericAssignment(variable, "assign", Const(value))
+            if assigned
+            else NumericAssignment(variable, "increase", Const(delta))
+            for variable, (assigned, value, delta) in numbers.items()
+        ]
+        return added, deleted, numeric
+
+    def _apply(
+        self,
+        when: ControlledWhen,
+        binding: Binding,
+        state: State,
+        added: list[tuple[int, int]],
+        deleted: list[int],
+        numbers: dict[int, list[Any]],
+    ) -> bool:
+        """Aplica el efecto de ``when`` con ``binding``; ``False`` si no está definido."""
+        position = 0
+        for item in _effects(when.effect):
+            if isinstance(item, NumericEffect):
+                variable = self._variable(item.fluent, binding)
+                if variable is None:
+                    continue
+                amount = self._evaluate(item.value, binding, state)
+                current = numbers.setdefault(variable, [False, state.values[variable], 0.0])
+                if amount is None or not _combine(current, item.op, amount):
+                    return False
+                continue
+            atom = cast(Atom, item.arg if isinstance(item, Not) else item)
+            values = tuple(_term(term, binding) for term in atom.args)
+            index = self.fact_index.get((atom.predicate, cast(tuple[str, ...], values)))
+            if isinstance(item, Not):
+                if index is not None:
+                    deleted.append(index)
+                continue
+            if index is not None:
+                added.append((when.ranks[position], index))
+            position += 1
+        return True
+
+    def _variable(self, fluent: FluentTerm, binding: Binding) -> int | None:
+        args = tuple(_term(term, binding) for term in fluent.args)
+        return self.variable_index.get((fluent.function, cast(tuple[str, ...], args)))
 
     # --- Evaluación -----------------------------------------------------------------------------
 
@@ -533,6 +657,40 @@ class Control:
         return None
 
 
+def _effects(effect: Effect) -> Iterator[Atom | Not | NumericEffect]:
+    """Los literales y los efectos numéricos de un efecto, en el orden escrito."""
+    if isinstance(effect, And):
+        for arg in effect.args:
+            yield from _effects(cast(Effect, arg))
+    elif isinstance(effect, (Atom, Not, NumericEffect)):
+        yield effect
+
+
+def _combine(current: list[Any], op: str, amount: float) -> bool:
+    """Aplica un efecto numérico detrás de los anteriores de la misma variable (``current``:
+    si alguno asigna, el valor y, si solo suman, lo que suman); ``False`` si no está
+    definido."""
+    if op in ("increase", "decrease"):
+        sign = 1.0 if op == "increase" else -1.0
+        if current[1] is None:
+            return False
+        current[1] += sign * amount
+        current[2] += sign * amount
+        return True
+    if op == "assign":
+        current[0], current[1] = True, amount
+        return True
+    if current[1] is None or (op == "scale-down" and amount == 0):
+        return False
+    current[0] = True
+    current[1] = current[1] * amount if op == "scale-up" else current[1] / amount
+    return True
+
+
+def _first(item: tuple[tuple[int, int, int], int]) -> tuple[int, int, int]:
+    return item[0]
+
+
 def _term(term: Term, binding: Binding) -> Value | None:
     return term.name if isinstance(term, Constant) else binding.get(term.name)
 
@@ -568,4 +726,12 @@ def _sort_key(value: Value | None) -> tuple[int, float, str]:
     return (0, float(value), "")
 
 
-__all__ = ["Control", "Controlled", "added_atoms", "cut_predicates", "has_control"]
+__all__ = [
+    "Control",
+    "Controlled",
+    "ControlledWhen",
+    "WhenEffects",
+    "added_atoms",
+    "cut_predicates",
+    "has_control",
+]

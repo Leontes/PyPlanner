@@ -394,10 +394,14 @@ class ForallEffect:
 
 @dataclass(frozen=True)
 class When:
-    """Efecto condicional: ``arg`` se aplica si ``condition`` es cierta *antes* de la acción."""
+    """Efecto condicional: ``arg`` se aplica si ``condition`` es cierta *antes* de la acción.
+
+    En HPDL, la condición puede ligar variables propias (``variables``): ``arg`` se aplica
+    entonces una vez por cada ligadura."""
 
     condition: Formula
     arg: "Effect"
+    variables: tuple[Parameter, ...] = ()
 
     def __str__(self) -> str:
         return f"(when {self.condition} {self.arg})"

@@ -140,6 +140,8 @@ class HTNTask(GroundTask):
             orden de ``methods``, con alguna instancia aplicable (y todas sus ligaduras).
         control: el control de la búsqueda en las fórmulas (el corte y ``:sortby``), si lo
             hay (ver :mod:`pyplanner.grounding.htn_control`).
+        when_effects: los efectos de los ``when`` que se aplican en la búsqueda, por el índice
+            de su acción: no están en ella, pero la composición relajada los usa.
     """
 
     primitive: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -149,6 +151,7 @@ class HTNTask(GroundTask):
     spelling: Mapping[str, str] = field(default_factory=dict)
     cut: frozenset[str] = frozenset()
     control: Control | None = None
+    when_effects: Mapping[int, GroundAction] = field(default_factory=dict)
 
     @classmethod
     def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
@@ -169,6 +172,7 @@ class HTNTask(GroundTask):
             spelling=grounding.spelling,
             cut=grounding.cut,
             control=control,
+            when_effects=grounding.when_effects,
         )
 
     # --- Pasos ------------------------------------------------------------------------------
@@ -288,7 +292,23 @@ class HTNTask(GroundTask):
             network = replace_at(state.network, path, sub)
             return HTNState(state.facts, state.values, network, state.order), 0.0
         view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
-        successor = GroundTask.apply(self, State(view.facts, view.values), base)
+        control = self.control
+        applied = base
+        extra: list[tuple[int, int]] = []
+        if control is not None and base.name in control.whens:
+            # Los when que se aplican en la búsqueda, con sus ligaduras en el orden de HPDL.
+            found = control.when_effects(base, view)
+            if found is None:
+                return None, base.cost
+            extra, deleted, numeric = found
+            if extra or deleted or numeric:
+                applied = replace(
+                    base,
+                    add_facts=(*base.add_facts, *(f for _, f in extra)),
+                    del_facts=(*base.del_facts, *deleted),
+                    numeric=(*base.numeric, *numeric),
+                )
+        successor = GroundTask.apply(self, State(view.facts, view.values), applied)
         if successor is None:
             return None, base.cost
         values = successor.values
@@ -299,8 +319,8 @@ class HTNTask(GroundTask):
             values = tuple(emptied)
         network = replace_at(state.network, path, EMPTY)
         order = state.order
-        if self.control is not None and self.control.ordered_mask:
-            order = self.control.next_order(order, view, base, successor.facts)
+        if control is not None and control.ordered_mask:
+            order = control.next_order(order, view, base, successor.facts, extra)
         return HTNState(successor.facts, values, network, order), base.cost
 
     def apply(self, state: State, action: GroundAction) -> State | None:
@@ -450,6 +470,15 @@ def _composition(task: HTNTask) -> Composition:
             actions.append(replace(action, pre_facts=pre, add_facts=realized, cost=STEP_COST))
         else:
             fact = realizes[action.index]
+            whens = task.when_effects.get(action.index)
+            if whens is not None:  # los when que se aplican en la búsqueda
+                action = replace(
+                    action,
+                    add_facts=(*action.add_facts, *whens.add_facts),
+                    del_facts=(*action.del_facts, *whens.del_facts),
+                    numeric=(*action.numeric, *whens.numeric),
+                    conditional=(*action.conditional, *whens.conditional),
+                )
             add = (*action.add_facts, fact, ok(fact))
             cost = STEP_COST if action.index in task.inlines else action.cost
             changed = replace(action, add_facts=add, cost=cost)

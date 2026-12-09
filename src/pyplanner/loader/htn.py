@@ -12,7 +12,10 @@ añade lo jerárquico y lo que HPDL tiene distinto:
     donde aparece;
   - si no aparece en ninguno, ``object``.
   Las que liga ``bind`` a un número son numéricas. En una acción, las variables libres de la
-  precondición pasan a un ``exists`` (todavía no pueden aparecer en el efecto).
+  precondición pasan a un ``exists`` (todavía no pueden aparecer en el efecto). Las que liga
+  por primera vez la condición de un ``when`` son propias del ``when``
+  (:attr:`~pyplanner.loader.ast.When.variables`): su efecto se aplica una vez por cada
+  ligadura.
 * **Redes.** Cada tarea de una red tiene que ser una tarea compuesta o una acción declarada, con
   la aridad y los tipos de su declaración. Los métodos de una tarea tienen nombres distintos,
   pero pueden llamarse como cualquier otra cosa (en HPDL van dentro de su tarea).
@@ -156,9 +159,13 @@ class FreeVariables:
 class _Collector:
     """Recorre los nodos JSON y recoge las variables que no están en ``bound``."""
 
-    def __init__(self, signatures: Signatures, bound: set[str]) -> None:
+    def __init__(
+        self, signatures: Signatures, bound: set[str], reserved: frozenset[str] = frozenset()
+    ) -> None:
         self.signatures = signatures
         self.bound = bound
+        #: Variables ligadas fuera que no se pueden usar aquí: no son propias de un ``when``.
+        self.reserved = reserved
         self.free = FreeVariables()
 
     def see(
@@ -280,8 +287,14 @@ class _Collector:
             names = frozenset(fold(p["name"]) for p in node["parameters"])
             self.effect(node["arg"], f"{path}.arg", local | names)
         elif op == "when":
-            self.formula(node["condition"], f"{path}.condition", local)
-            self.effect(node["arg"], f"{path}.arg", local)
+            # Las variables que la condición liga por primera vez son propias del when.
+            own = _Collector(
+                self.signatures, {*self.bound, *local, *self.free.first, *self.reserved}
+            )
+            own.formula(node["condition"], f"{path}.condition")
+            inner = local | frozenset(own.free.order)
+            self.formula(node["condition"], f"{path}.condition", inner)
+            self.effect(node["arg"], f"{path}.arg", inner)
         else:  # efecto numérico
             self.expression(node["fluent"], f"{path}.fluent", local)
             if isinstance(node["value"], Mapping):
@@ -394,7 +407,8 @@ def action_variables(
         collector.formula(action["precondition"], f"{path}.precondition")
     objects, numeric = resolve_variables(ctx, collector.free, domain)
     if objects or numeric:
-        effect = _Collector(signatures, {p.name for p in parameters})
+        reserved = frozenset((*(p.name for p in objects), *numeric))
+        effect = _Collector(signatures, {p.name for p in parameters}, reserved)
         if "effect" in action:
             effect.effect(action["effect"], f"{path}.effect")
         for name in effect.free.order:
@@ -408,6 +422,21 @@ def action_variables(
                     UnsupportedFeatureError,
                 )
     return objects, numeric
+
+
+def when_variables(
+    ctx: "_Context",
+    signatures: Signatures,
+    bound: set[str],
+    condition: JSON,
+    path: str,
+    domain: Domain,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...]]:
+    """Las variables propias de la condición de un ``when``: las que no están ligadas fuera.
+    El efecto se aplica una vez por cada ligadura de la condición."""
+    collector = _Collector(signatures, bound)
+    collector.formula(condition, path)
+    return resolve_variables(ctx, collector.free, domain)
 
 
 def goal_variables(

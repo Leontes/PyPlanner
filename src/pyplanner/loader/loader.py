@@ -126,6 +126,7 @@ from pyplanner.loader.htn import (
     action_variables,
     check_supported,
     goal_variables,
+    when_variables,
 )
 from pyplanner.loader.object_fluents import (
     COMPILED_REQUIREMENTS,
@@ -200,6 +201,8 @@ def load_domain(document: JSON) -> Domain:
     ctx.check_stratified(derived, document.get("derived", []))
     actions: dict[str, Action] = {}
     signatures = Signatures(predicates, functions)
+    if hpdl:
+        ctx.signatures = signatures
     for i, node in enumerate(document.get("actions", [])):
         path = f"actions[{i}]"
         name = fold(node["name"])
@@ -544,6 +547,9 @@ class _Context:
         self.derived: frozenset[str] = frozenset()
         #: Nombres de las preferencias, para comprobar los ``is-violated`` de la métrica.
         self.preferences: frozenset[str] = frozenset()
+        #: En HPDL, las firmas con las que se infieren los tipos de las variables propias de
+        #: la condición de un ``when``.
+        self.signatures: Signatures | None = None
 
     def fail(
         self,
@@ -784,8 +790,22 @@ class _Context:
             parameters, inner = self.quantified(node, path, scope)
             return ForallEffect(parameters, self.effect(node["arg"], f"{path}.arg", inner))
         if op == "when":
+            own: tuple[Parameter, ...] = ()
+            if self.signatures is not None and self.domain is not None:
+                # HPDL: la condición puede ligar variables propias; el efecto se aplica una
+                # vez por cada ligadura.
+                own, numeric = when_variables(
+                    self,
+                    self.signatures,
+                    set(scope.variables),
+                    node["condition"],
+                    f"{path}.condition",
+                    self.domain,
+                )
+                if own or numeric:
+                    scope = scope.bind((*own, *(Parameter(n, (NUMBER,)) for n in numeric)))
             condition = self.formula(node["condition"], f"{path}.condition", scope)
-            return When(condition, self.effect(node["arg"], f"{path}.arg", scope))
+            return When(condition, self.effect(node["arg"], f"{path}.arg", scope), own)
         if op in ("maintain", "release"):
             atom = self.basic_atom(node["arg"], f"{path}.arg", scope, "un efecto")
             return Maintain(atom) if op == "maintain" else Release(atom)

@@ -664,3 +664,129 @@ def test_captured_values_go_with_the_network() -> None:
         for i, term in enumerate(task.variables)
         if term.function.startswith("@captured")
     )
+
+
+# --- Variables propias, corte y :sortby en la condición de un when ------------------------------
+
+CONDICIONALES = """
+(define (domain Condicionales)
+  (:requirements :typing :equality :negative-preconditions :htn-expansion :fluents
+                 :conditional-effects)
+  (:types obj)
+  (:constants a b c d - obj)
+  (:predicates (objeto ?x - obj) (p ?x - obj) (marcado ?x - obj) (r ?x - obj ?y - obj)
+               (q ?x - obj) (listo))
+  (:functions (valor ?x - obj) (ultimo) (cuenta))
+  (:action marcar-todos :parameters () :precondition () :effect (when (p ?x) (marcado ?x)))
+  (:action marcar-uno :parameters () :precondition () :effect (when (! (p ?x)) (marcado ?x)))
+  (:action marcar-mayor :parameters () :precondition ()
+    :effect (when (! (:sortby ?x :desc (p ?x))) (marcado ?x)))
+  (:action anotar-asc :parameters () :precondition ()
+    :effect (when (:sortby ?v :asc (and (p ?x) (bind ?v (valor ?x)))) (assign (ultimo) ?v)))
+  (:action anotar-desc :parameters () :precondition ()
+    :effect (when (:sortby ?v :desc (and (p ?x) (bind ?v (valor ?x)))) (assign (ultimo) ?v)))
+  (:action anotar :parameters () :precondition ()
+    :effect (when (and (p ?x) (bind ?v (valor ?x))) (assign (ultimo) ?v)))
+  (:action contar :parameters () :precondition () :effect (when (p ?x) (increase (cuenta) 1)))
+  (:action borrar-y-marcar :parameters () :precondition ()
+    :effect (and (not (p a)) (when (p ?x) (marcado ?x))))
+  (:action marcar-r :parameters () :precondition ()
+    :effect (when (and (! (:sortby ?x :asc (p ?x))) (r ?x ?y)) (marcado ?y)))
+  (:action marcar-de :parameters (?x - obj) :precondition ()
+    :effect (when (! (:sortby ?y :desc (r ?x ?y))) (marcado ?y)))
+  (:action contar-r :parameters () :precondition () :effect (when (r ?x ?y) (increase (cuenta) 1)))
+  (:action encolar-asc :parameters () :precondition ()
+    :effect (when (:sortby ?v :asc (and (p ?x) (bind ?v (valor ?x)))) (q ?x)))
+  (:action encolar :parameters () :precondition () :effect (when (p ?x) (q ?x)))
+  (:action poner-listo :parameters () :precondition () :effect (listo))
+  (:action visto :parameters (?x - obj) :precondition () :effect ())
+  (:action nada :parameters (?x - obj) :precondition () :effect ())
+  (:action es :parameters (?x - obj) :precondition () :effect ())
+  (:task Ver :parameters (?x - obj)
+    (:method si :precondition (marcado ?x) :tasks ((visto ?x)))
+    (:method no :precondition (not (marcado ?x)) :tasks ((nada ?x))))
+  (:task Todos :parameters ()
+    (:method m :precondition () :tasks ((Ver a) (Ver b) (Ver c) (Ver d))))
+  (:task LeerUltimo :parameters ()
+    (:method m :precondition (and (objeto ?x) (= (valor ?x) (ultimo))) :tasks ((es ?x))))
+  (:task LeerCuenta :parameters ()
+    (:method m :precondition (and (objeto ?x) (= (valor ?x) (cuenta))) :tasks ((es ?x))))
+  (:task PrimeroQ :parameters () (:method m :precondition (! (q ?x)) :tasks ((es ?x))))
+  (:task EnInline :parameters ()
+    (:method m :precondition ()
+      :tasks ((:inline () (when (! (:sortby ?x :desc (p ?x))) (marcado ?x))) (Todos))))
+  (:task EnInlineCorte :parameters ()
+    (:method m :precondition ()
+      :tasks ((:!inline (listo) (when (! (:sortby ?x :asc (p ?x))) (marcado ?x))) (Todos))))
+)
+"""
+
+
+def condicionales(tasks: str) -> HTNTask:
+    problem = f"""
+    (define (problem Uno) (:domain Condicionales)
+      (:init (objeto a) (objeto b) (objeto c) (objeto d) (p c) (p a) (p d) (p b)
+        (r b c) (r b a) (r c d) (r a d)
+        (= (valor a) 2) (= (valor b) 1) (= (valor c) 4) (= (valor d) 3)
+        (= (ultimo) 0) (= (cuenta) 0))
+      (:tasks-goal :tasks ({tasks})))
+    """
+    return hpdl_task(CONDICIONALES, problem)
+
+
+def _seen(*marked: str) -> list[str]:
+    return [f"{'visto' if x in marked else 'nada'} {x}" for x in "abcd"]
+
+
+@pytest.mark.parametrize(
+    ("tasks", "plan"),
+    [
+        # Sin control, el efecto se aplica una vez por cada ligadura de la condición.
+        ("(marcar-todos) (Todos)", ["marcar-todos", *_seen("a", "b", "c", "d")]),
+        # El corte se queda con la primera, en el orden de :init (SIADEX: la de su tabla hash).
+        ("(marcar-uno) (Todos)", ["marcar-uno", *_seen("c")]),
+        ("(marcar-mayor) (Todos)", ["marcar-mayor", *_seen("d")]),
+        # De varias asignaciones vale la última: con :sortby, la de la clave mayor o menor...
+        ("(anotar-asc) (LeerUltimo)", ["anotar-asc", "es c"]),
+        ("(anotar-desc) (LeerUltimo)", ["anotar-desc", "es b"]),
+        # ...y sin él, la última en el orden de :init.
+        ("(anotar) (LeerUltimo)", ["anotar", "es b"]),
+        # Los increase se suman, uno por ligadura.
+        ("(contar) (LeerCuenta)", ["contar", "es c"]),
+        ("(contar-r) (LeerCuenta)", ["contar-r", "es c"]),
+        # La condición se evalúa antes de la acción, como en PDDL (SIADEX no marca a).
+        ("(borrar-y-marcar) (Todos)", ["borrar-y-marcar", *_seen("a", "b", "c", "d")]),
+        # El corte solo en una parte: la primera ?x y, con ella, todas las ?y.
+        ("(marcar-r) (Todos)", ["marcar-r", *_seen("d")]),
+        # Con un parámetro de la acción ligado.
+        ("(marcar-de b) (Todos)", ["marcar-de b", *_seen("c")]),
+        ("(marcar-de d) (Todos)", ["marcar-de d", *_seen()]),
+        # En una inline, y en una :!inline, que no hace nada si su condición no se cumple.
+        ("(EnInline)", _seen("d")),
+        ("(EnInlineCorte)", _seen()),
+        ("(poner-listo) (EnInlineCorte)", ["poner-listo", *_seen("a")]),
+    ],
+)
+def test_search_control_in_when_conditions(tasks: str, plan: list[str]) -> None:
+    assert steps_of(condicionales(tasks)) == plan
+
+
+@pytest.mark.parametrize(
+    ("tasks", "plan"),
+    [
+        # Los hechos que añade un when van en el orden de sus ligaduras: con :sortby, el de
+        # sus claves, y sin él, el de :init (no el de los hechos).
+        ("(encolar-asc) (PrimeroQ)", ["encolar-asc", "es b"]),
+        ("(encolar) (PrimeroQ)", ["encolar", "es c"]),
+    ],
+)
+def test_when_adds_facts_in_the_order_of_its_bindings(tasks: str, plan: list[str]) -> None:
+    assert steps_of(condicionales(tasks)) == plan
+
+
+def test_tasks_with_controlled_whens_survive_pickle() -> None:
+    import pickle
+
+    task = condicionales("(marcar-mayor) (Todos)")
+    restored = pickle.loads(pickle.dumps(task))
+    assert steps_of(restored) == ["marcar-mayor", *_seen("d")]

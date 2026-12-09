@@ -183,23 +183,66 @@ def test_search_control_is_applied(grounding: HTNGrounding) -> None:
     assert taller.control is not None and taller.control.method_tasks
 
 
-def test_search_control_in_a_conditional_effect_is_reported() -> None:
-    text = """
-    (define (domain Avisos)
-      (:requirements :typing :htn-expansion :conditional-effects)
-      (:types sitio)
-      (:predicates (abierto ?s - sitio) (avisado ?s - sitio))
-      (:action avisar :parameters (?s - sitio) :precondition ()
-        :effect (when (! (abierto ?s)) (avisado ?s)))
-      (:task Notificar :parameters (?s - sitio)
-        (:method uno :precondition () :tasks ((avisar ?s)))))
-    """
-    problem = """
-    (define (problem Hoy) (:domain Avisos) (:objects S1 - sitio) (:init (abierto S1))
-      (:tasks-goal :tasks ((Notificar S1))))
-    """
-    (note,) = ground_htn(*load(text, problem)).task.notes
-    assert "efectos condicionales" in note and "el corte" in note
+AVISOS = """
+(define (domain Avisos)
+  (:requirements :typing :htn-expansion :conditional-effects)
+  (:types sitio)
+  (:predicates (abierto ?s - sitio) (avisado ?s - sitio) (cerca ?s - sitio ?t - sitio))
+  (:action avisar :parameters (?s - sitio) :precondition ()
+    :effect (when (! (abierto ?s)) (avisado ?s)))
+  (:action avisar-cerca :parameters (?s - sitio) :precondition ()
+    :effect (when (! (cerca ?s ?t)) (avisado ?t)))
+  (:task Notificar :parameters (?s - sitio)
+    (:method uno :precondition () :tasks ((avisar ?s))))
+  (:task Repartir :parameters ()
+    (:method uno :precondition () :tasks ((:inline () (when (abierto ?s) (avisado ?s)))))))
+"""
+
+AVISOS_HOY = """
+(define (problem Hoy) (:domain Avisos) (:objects S1 S2 - sitio) (:init (abierto S1) (cerca S1 S2))
+  (:tasks-goal :tasks ((Notificar S1) (avisar-cerca S1) (Repartir))))
+"""
+
+
+def test_search_control_in_a_conditional_effect_is_applied() -> None:
+    grounding = ground_htn(*load(AVISOS, AVISOS_HOY))
+    assert grounding.task.notes == ()
+    # Solo el when que liga variables propias (?t) con un corte se aplica en la búsqueda; sus
+    # efectos, aparte, son para la composición relajada.
+    assert grounding.control is not None
+    assert set(grounding.control.whens) == {"avisar-cerca"}
+    (index,) = grounding.when_effects
+    assert grounding.task.actions[index].name == "avisar-cerca"
+    assert grounding.task.actions[index].conditional == ()
+
+
+def test_variables_of_a_when_condition_are_its_own() -> None:
+    domain, _ = load(AVISOS, AVISOS_HOY)
+    cerca = next(a for a in domain.actions if a.name == "avisar-cerca")
+    assert [p.name for p in cerca.effect.variables] == ["?t"]  # type: ignore[union-attr]
+    assert [p.types for p in cerca.effect.variables] == [("sitio",)]  # type: ignore[union-attr]
+    # En una inline, tampoco son variables del método.
+    (repartir,) = (t for t in domain.tasks if t.name == "repartir")
+    assert repartir.methods[0].variables == ()
+
+
+@pytest.mark.parametrize(
+    ("effect", "message"),
+    [
+        ("(forall (?u - sitio) (when (! (cerca ?u ?t)) (avisado ?t)))", "dentro de un forall"),
+        ("(when (cerca ?s ?t - sitio) (avisado ?t))", None),
+        ("(when (abierto ?s - sitio) (avisado ?s))", "variable con tipo"),
+    ],
+)
+def test_when_with_own_variables_not_yet_supported(effect: str, message: str | None) -> None:
+    old = "(when (! (cerca ?s ?t)) (avisado ?t))"
+    assert old in AVISOS
+    text = AVISOS.replace(old, effect)
+    if message is None:
+        ground_htn(*load(text, AVISOS_HOY))
+        return
+    with pytest.raises(UnsupportedFeatureError, match=message):
+        ground_htn(*load(text, AVISOS_HOY))
 
 
 def test_bind_of_a_number_is_substituted() -> None:

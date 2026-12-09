@@ -1070,6 +1070,14 @@ it only decides something inside a cut: the state also carries (`HTNState.order`
 the facts of the predicates that appear inside one, and two states with the same facts in a
 different order are different.
 
+A `when` whose condition binds variables of its own is grounded as a `forall` of them over the
+`when`. If the order of its bindings matters (it carries a cut or `:sortby`, assigns a variable
+or adds ordered facts), `Control` applies it during the search: it evaluates its condition and
+applies its effect with each binding, in order. Its action does not carry it; the last grounder
+pass grounds it in an auxiliary action (`@when@action`) with the same parameters and
+precondition, which is not a step: it gives its effects to reachability and to the relaxed
+composition.
+
 **Heuristic** (`heuristics/htn.py`). The relaxed composition as a classical task: besides the
 state facts, `done` and `ok` for each task. Primitives, inlines and methods achieve both of
 their task; methods also require the `done` facts of their network. The goal is fixed: every
