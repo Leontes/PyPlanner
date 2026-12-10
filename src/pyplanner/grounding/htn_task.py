@@ -46,7 +46,9 @@ from pyplanner.grounding.htn import (
     SEPARATOR,
     GroundInlineLeaf,
     GroundNetwork,
+    GroundOverlap,
     GroundPermutation,
+    GroundRunningLeaf,
     GroundSequence,
     GroundTaskLeaf,
     HTNGrounding,
@@ -54,7 +56,7 @@ from pyplanner.grounding.htn import (
     TaskKey,
     leaves,
     permutation,
-    sequence,
+    rebuilt,
 )
 from pyplanner.grounding.htn_control import Control
 from pyplanner.grounding.numeric import NumericCondition, variables_of
@@ -155,7 +157,12 @@ class HTNTask(GroundTask):
 
     @classmethod
     def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
-        """La tarea de búsqueda de un grounding jerárquico: empieza con la tarea raíz."""
+        """La tarea de búsqueda de un grounding jerárquico: empieza con la tarea raíz. Con
+        acciones durativas, una :class:`~pyplanner.grounding.htn_temporal.TemporalHTNTask`."""
+        if grounding.temporal is not None:
+            from pyplanner.grounding.htn_temporal import temporal_htn_task
+
+            return temporal_htn_task(grounding, grounding.temporal)
         task = grounding.task
         values: dict[str, Any] = {f.name: getattr(task, f.name) for f in fields(GroundTask)}
         control = grounding.control
@@ -198,6 +205,19 @@ class HTNTask(GroundTask):
         if isinstance(leaf, GroundInlineLeaf):
             return leaf.actions
         return self.primitive.get(leaf.key) or self.methods.get(leaf.key, ())
+
+    def remainder(self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int) -> GroundNetwork:
+        """Lo que queda en la red de una primitiva o una inline al aplicar su acción: nada."""
+        return EMPTY
+
+    def realizing(self, key: TaskKey) -> tuple[int, ...]:
+        """Las acciones que dejan realizada la tarea primitiva ``key``."""
+        return self.primitive[key]
+
+    @property
+    def relaxable(self) -> tuple[GroundAction, ...]:
+        """Las acciones sobre las que se construye la composición relajada."""
+        return self.actions
 
     def applicable(self, state: State) -> Iterator[GroundAction]:
         """Los pasos posibles en ``state``, en el orden de la red y, en cada tarea, en el de
@@ -292,36 +312,56 @@ class HTNTask(GroundTask):
             network = replace_at(state.network, path, sub)
             return HTNState(state.facts, state.values, network, state.order), 0.0
         view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
-        control = self.control
-        applied = base
-        extra: list[tuple[int, int]] = []
-        if control is not None and base.name in control.whens:
-            # Los when que se aplican en la búsqueda, con sus ligaduras en el orden de HPDL.
-            found = control.when_effects(base, view)
-            if found is None:
-                return None, base.cost
-            extra, deleted, numeric = found
-            if extra or deleted or numeric:
-                applied = replace(
-                    base,
-                    add_facts=(*base.add_facts, *(f for _, f in extra)),
-                    del_facts=(*base.del_facts, *deleted),
-                    numeric=(*base.numeric, *numeric),
-                )
+        found = self._with_whens(base, view)
+        if found is None:
+            return None, base.cost
+        applied, extra = found
         successor = GroundTask.apply(self, State(view.facts, view.values), applied)
         if successor is None:
             return None, base.cost
-        values = successor.values
-        if isinstance(leaf, GroundInlineLeaf) and leaf.captured:
-            emptied = list(values)
-            for variable, _ in leaf.captured:
-                emptied[variable] = None
-            values = tuple(emptied)
         network = replace_at(state.network, path, EMPTY)
-        order = state.order
-        if control is not None and control.ordered_mask:
-            order = control.next_order(order, view, base, successor.facts, extra)
-        return HTNState(successor.facts, values, network, order), base.cost
+        order = self._next_order(state, view, base, successor.facts, extra)
+        return HTNState(
+            successor.facts, _emptied(successor.values, leaf), network, order
+        ), base.cost
+
+    def _with_whens(
+        self, base: GroundAction, view: State
+    ) -> tuple[GroundAction, list[tuple[int, int]]] | None:
+        """La acción con lo que hacen en ``view`` sus ``when`` que se aplican en la búsqueda,
+        con sus ligaduras en el orden de HPDL, y los hechos que añaden (ver
+        :meth:`~pyplanner.grounding.htn_control.Control.when_effects`). ``None`` si alguno no
+        está definido."""
+        control = self.control
+        if control is None or base.name not in control.whens:
+            return base, []
+        found = control.when_effects(base, view)
+        if found is None:
+            return None
+        extra, deleted, numeric = found
+        if not extra and not deleted and not numeric:
+            return base, extra
+        applied = replace(
+            base,
+            add_facts=(*base.add_facts, *(f for _, f in extra)),
+            del_facts=(*base.del_facts, *deleted),
+            numeric=(*base.numeric, *numeric),
+        )
+        return applied, extra
+
+    def _next_order(
+        self,
+        state: HTNState,
+        view: State,
+        base: GroundAction,
+        facts: int,
+        extra: list[tuple[int, int]],
+    ) -> tuple[int, ...]:
+        """El orden de los hechos del sucesor (ver :attr:`HTNState.order`)."""
+        control = self.control
+        if control is None or not control.ordered_mask:
+            return state.order
+        return control.next_order(state.order, view, base, facts, extra)
 
     def apply(self, state: State, action: GroundAction) -> State | None:
         return self.transition(state, action)[0]
@@ -455,12 +495,12 @@ def _composition(task: HTNTask) -> Composition:
             for _, (name, args) in names
         ]
     realizes: dict[int, int] = {}  # acción → hecho done de su tarea
-    for key, indices in task.primitive.items():
-        realizes.update(dict.fromkeys(indices, done[key]))
+    for key in task.primitive:
+        realizes.update(dict.fromkeys(task.realizing(key), done[key]))
     for inline, fact in done_inline.items():
         realizes.update(dict.fromkeys(inline, fact))
     actions = []
-    for action in task.actions:
+    for action in task.relaxable:
         method = task.instances.get(action.index)
         if method is not None:
             subtasks = {done_of(leaf) for leaf in leaves(method.network)}
@@ -469,7 +509,6 @@ def _composition(task: HTNTask) -> Composition:
             realized = (fact, ok(fact))
             actions.append(replace(action, pre_facts=pre, add_facts=realized, cost=STEP_COST))
         else:
-            fact = realizes[action.index]
             whens = task.when_effects.get(action.index)
             if whens is not None:  # los when que se aplican en la búsqueda
                 action = replace(
@@ -479,7 +518,10 @@ def _composition(task: HTNTask) -> Composition:
                     numeric=(*action.numeric, *whens.numeric),
                     conditional=(*action.conditional, *whens.conditional),
                 )
-            add = (*action.add_facts, fact, ok(fact))
+            realized_task = realizes.get(action.index)  # ninguna, al empezar una durativa
+            add = action.add_facts
+            if realized_task is not None:
+                add = (*add, realized_task, ok(realized_task))
             cost = STEP_COST if action.index in task.inlines else action.cost
             changed = replace(action, add_facts=add, cost=cost)
             if captured and action.index in task.inlines:
@@ -522,6 +564,11 @@ def _firsts(network: GroundNetwork, path: tuple[int, ...]) -> Iterator[Eligible]
     elif isinstance(network, GroundSequence):
         if network.children:
             yield from _firsts(network.children[0], (*path, 0))
+    elif isinstance(network, GroundOverlap):
+        for i, child in enumerate(network.children):
+            yield from _firsts(child, (*path, i))
+            if not all(isinstance(leaf, GroundRunningLeaf) for leaf in leaves(child)):
+                break  # lo siguiente espera a que haya empezado todo lo de este
     else:
         for i, child in enumerate(network.children):
             yield from _firsts(child, (*path, i))
@@ -531,13 +578,11 @@ def replace_at(network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork
     """La red con lo que hay en ``path`` cambiado por ``sub`` (``EMPTY`` lo quita)."""
     if not path:
         return sub
-    assert isinstance(network, (GroundSequence, GroundPermutation))
+    assert isinstance(network, (GroundSequence, GroundPermutation, GroundOverlap))
     i = path[0]
     children = list(network.children)
     children[i] = replace_at(children[i], path[1:], sub)
-    if isinstance(network, GroundPermutation):
-        return permutation(children)
-    return sequence(children)
+    return rebuilt(network, children)
 
 
 def immediate_start(network: GroundNetwork) -> GroundNetwork:
@@ -584,10 +629,20 @@ def _with_captured(
         return replace(network, captured=captured)
     if isinstance(network, GroundTaskLeaf):
         return network
-    children = [_with_captured(child, captured) for child in network.children]
-    if isinstance(network, GroundPermutation):
-        return permutation(children)
-    return sequence(children)
+    return rebuilt(network, [_with_captured(child, captured) for child in network.children])
+
+
+def _emptied(
+    values: tuple[float | None, ...], leaf: GroundTaskLeaf | GroundInlineLeaf
+) -> tuple[float | None, ...]:
+    """Los valores tras aplicar ``leaf``, sin los que había capturado su método (ver
+    :func:`_filled`)."""
+    if not isinstance(leaf, GroundInlineLeaf) or not leaf.captured:
+        return values
+    emptied = list(values)
+    for variable, _ in leaf.captured:
+        emptied[variable] = None
+    return tuple(emptied)
 
 
 def _ready(action: GroundAction, state: State, methods: Mapping[int, MethodInstance]) -> bool:

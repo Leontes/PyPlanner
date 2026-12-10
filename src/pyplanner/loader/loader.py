@@ -35,6 +35,7 @@ la línea y la columna del PDDL original.
 """
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Any, NoReturn
 
 from pyplanner.errors import (
@@ -125,6 +126,8 @@ from pyplanner.loader.htn import (
     Signatures,
     action_variables,
     check_supported,
+    durative_document,
+    durative_variables,
     goal_variables,
     numeric_equalities,
     when_variables,
@@ -166,6 +169,7 @@ def load_domain(document: JSON) -> Domain:
     if hpdl:
         document = numeric_equalities(document)
         check_supported(ctx, document)
+        document = durative_document(document)
         requirements = ctx.hpdl_requirements(document)
         ctx.check_declared_hpdl(document, requirements)
     else:
@@ -228,7 +232,11 @@ def load_domain(document: JSON) -> Domain:
     for i, node in enumerate(document.get("durative_actions", [])):
         path = f"durative_actions[{i}]"
         name = fold(node["name"])
-        durative_actions[name] = ctx.durative_action(node, path, scope)
+        durative_actions[name] = (
+            ctx.hpdl_durative_action(node, path, scope, signatures)
+            if hpdl
+            else ctx.durative_action(node, path, scope)
+        )
     constraints = None
     if "constraints" in document:
         constraints = ctx.constraint(document["constraints"], "constraints", scope)
@@ -245,7 +253,7 @@ def load_domain(document: JSON) -> Domain:
             fold(node["name"]): ctx.parameters(node.get("parameters", []), f"tasks[{i}]")
             for i, node in enumerate(document.get("tasks", []))
         }
-        signatures = Signatures(predicates, functions, actions, headers)
+        signatures = Signatures(predicates, functions, {**actions, **durative_actions}, headers)
         tasks = NetworkBuilder(ctx, signatures, ctx.domain).tasks(document.get("tasks", []), scope)
 
     return Domain(
@@ -356,12 +364,10 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
     tasks_goal = None
     variables: tuple[Parameter, ...] = ()
     if hpdl:
-        signatures = Signatures(
-            predicates,
-            functions,
-            {a.name: a for a in domain.actions},
-            {t.name: t.parameters for t in domain.tasks},
-        )
+        callable_actions: dict[str, Action | DurativeAction] = {a.name: a for a in domain.actions}
+        callable_actions.update((a.name, a) for a in domain.durative_actions)
+        headers = {t.name: t.parameters for t in domain.tasks}
+        signatures = Signatures(predicates, functions, callable_actions, headers)
         variables = goal_variables(ctx, signatures, document["tasks_goal"], domain)
         tasks_goal = NetworkBuilder(ctx, signatures, domain).network(
             document["tasks_goal"], "tasks_goal", scope.bind(variables)
@@ -1056,6 +1062,32 @@ class _Context:
         if "effect" in node:
             effect = self.timed_effect(node["effect"], f"{path}.effect", inner)
         return DurativeAction(fold(node["name"]), parameters, duration, condition, effect)
+
+    def hpdl_durative_action(
+        self, node: JSON, path: str, scope: _Scope, signatures: Signatures
+    ) -> DurativeAction:
+        """Como en PDDL, pero cada momento de la condición puede ligar variables que no son
+        parámetros: pasan a un ``exists`` de ese momento."""
+        assert self.domain is not None
+        parameters = self.parameters(node.get("parameters", []), path)
+        node, objects, numeric = durative_variables(
+            self, signatures, parameters, node, path, self.domain
+        )
+        free = [p for group in objects.values() for p in group]
+        inner = scope.bind((*free, *(Parameter(n, (NUMBER,)) for n in numeric)))
+        action = self.durative_action(node, path, inner)
+        if not free:
+            return action
+        by_time = {_TIMES[time]: group for time, group in objects.items() if group}
+
+        def bound(condition: DurativeCondition) -> DurativeCondition:
+            if isinstance(condition, TimedCondition) and condition.time in by_time:
+                return replace(condition, arg=Exists(by_time[condition.time], condition.arg))
+            return condition
+
+        assert isinstance(action.condition, DurativeAnd)
+        args = tuple(bound(arg) for arg in action.condition.args)  # type: ignore[arg-type]
+        return replace(action, condition=DurativeAnd(args))
 
     def duration_constraint(self, node: JSON, path: str, scope: _Scope) -> DurationConstraint:
         value = self.expression(node["value"], f"{path}.value", scope)

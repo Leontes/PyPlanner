@@ -10,12 +10,13 @@ integre el planificador.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pyplanner.grounding import GroundTask
 from pyplanner.grounding.discrete import DiscreteTask
 from pyplanner.grounding.htn_task import HTNTask
+from pyplanner.grounding.htn_temporal import TemporalHTNTask
 from pyplanner.grounding.preferences import final_state
 from pyplanner.grounding.temporal import TemporalTask
 from pyplanner.plan.htn import Decomposition, decompose, ipc_lines
@@ -149,6 +150,8 @@ class Plan:
 
     @classmethod
     def _hierarchical(cls, task: HTNTask, indices: tuple[int, ...]) -> "Plan":
+        if isinstance(task, TemporalHTNTask):
+            return cls._temporal_hierarchical(task, indices)
         shown = task.shown
         actions = [a for a in (task.action_at(i) for i in indices) if task.is_step(a)]
         cost = sum(a.cost for a in actions)
@@ -167,6 +170,36 @@ class Plan:
             decomposition=decompose(task, indices),
         )
 
+    @classmethod
+    def _temporal_hierarchical(cls, task: TemporalHTNTask, indices: tuple[int, ...]) -> "Plan":
+        shown = task.shown
+        timed, makespan = task.timed_steps(indices)
+        makespan = _clean(makespan)
+        decomposition = decompose(task, indices)
+        # La descomposición da los identificadores en el orden de los pasos, y el plan va en el
+        # del tiempo.
+        order = sorted(range(len(timed)), key=lambda i: timed[i].position)
+        idents = dict(zip(order, decomposition.actions, strict=True))
+        return cls(
+            domain=shown(task.domain_name),
+            problem=shown(task.problem_name),
+            steps=tuple(
+                PlanStep(
+                    shown(item.step.name),
+                    tuple(map(shown, item.step.args)),
+                    _clean(item.step.time),
+                    None if item.step.duration is None else _clean(item.step.duration),
+                )
+                for item in timed
+            ),
+            cost=len(timed),
+            metric=makespan if task.metric_is_makespan else None,
+            makespan=makespan,
+            decomposition=replace(
+                decomposition, actions=tuple(idents[i] for i in range(len(timed)))
+            ),
+        )
+
     def __len__(self) -> int:
         return len(self.steps)
 
@@ -175,8 +208,9 @@ class Plan:
         plan temporal, el comentario da la duración total en lugar del coste."""
         lines = [step.to_ipc() for step in self.steps]
         if self.decomposition is not None:
-            written = (" ".join([step.name, *step.args]) for step in self.steps)
-            lines = list(ipc_lines(self.decomposition, written))
+            if not self.is_temporal:
+                lines = [" ".join([step.name, *step.args]) for step in self.steps]
+            lines = list(ipc_lines(self.decomposition, lines))
         if self.makespan is not None:
             lines.append(f"; makespan = {_number(self.makespan)}")
         else:

@@ -6,9 +6,8 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: el tiempo, el código Python y el control de la búsqueda de
-SIADEX en las fórmulas quedan fuera (ver
-[Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Todavía no admite todo HPDL: del tiempo, solo las acciones durativas, y el código Python queda
+fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -63,7 +62,7 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
 - **Tiempo** (acciones durativas con `between` y `at <expresión>`, ventanas
   `(between a and b [and every n] <átomo>)` en el estado inicial, fechas y `:customization`),
   **código Python** (`{ … }` y `:PyInit`) y **metadatos** (`:meta`). La fase 1 los lee
-  todos; la fase 2 todavía no admite el tiempo ni el código.
+  todos; la fase 2, del tiempo, solo las acciones durativas, y no el código.
 
 ## Nombres
 
@@ -192,6 +191,21 @@ propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles
 
 Los métodos y las inlines no cuestan nada: el coste del plan es el de sus acciones.
 
+**Acciones durativas.** Sus condiciones y efectos `at start`, `over all` y `at end` son los de
+PDDL 2.1 (SIADEX mira las `at end` al empezar), y `(between at start and at end φ)` exige φ de
+principio a fin. La duración puede ser 0. En el tiempo:
+- en `( )`, un elemento empieza cuando ha acabado el anterior;
+- los de `[ ]` y `< >` se pueden solapar. Los de `[ ]` se buscan en el orden escrito, como en
+  SIADEX: cada uno empieza a buscarse cuando ha empezado todo lo de los anteriores. Ese orden
+  no es el del tiempo: si no dependen uno de otro, pueden empezar a la vez;
+- una acción puede empezar en el mismo instante en que acaba otra de la que depende, sin
+  separación, como en SIADEX (en PDDL 2.1 hace falta una separación);
+- una acción no se solapa consigo misma, con los mismos argumentos, como en PDDL 2.1: dos tareas
+  iguales de `[ ]` van una detrás de otra (SIADEX las hace a la vez);
+- un método se aplica en un instante, cuando ya se cumple su precondición, y sus tareas no
+  empiezan antes; una inline, igual. SIADEX no los ordena en el tiempo, y una tarea puede
+  empezar antes de que exista el hecho del que depende su método.
+
 **El plan** sale en el formato de la competición jerárquica de las IPC: las acciones con su
 identificador, `root` con las tareas de la red objetivo y una línea por cada tarea compuesta,
 con el método que la descompone y sus subtareas. Los nombres van con su grafía declarada:
@@ -208,14 +222,28 @@ root 1
 ; cost = 3 (unit cost)
 ```
 
+Con acciones durativas, cada acción lleva su instante y su duración, y el plan, su duración
+total:
+
+```text
+==>
+3 0.000: (cargar P1 T1) [2.000]
+4 2.000: (tornear P1) [5.000]
+root 1
+1 Fabricar P1 -> en-torno 3 4
+<==
+; makespan = 7
+```
+
 Con `-f json`, el plan lleva además la descomposición (ver
 [Formato JSON](formato-json.md#plan-salida)).
 
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
-- el tiempo de HPDL: acciones durativas, restricciones de tiempo en las redes, literales
-  temporizados y `:customization`;
+- el tiempo de HPDL, salvo las acciones durativas: las restricciones de tiempo en las redes, los
+  literales temporizados, `:customization` y, dentro de una acción durativa, los instantes
+  intermedios (`(at 5 …)`, `(between at 2 and at 5 …)`);
 - el código Python: funciones y derivados con código, y `:PyInit`;
 - `(:achieve …)`, que el manual no explica y SIADEX no implementa;
 - las funciones de objetos;
@@ -227,6 +255,9 @@ Y al resolver:
   sus inlines: usarla en otra parte (en otra inline, si la liga una inline) da un error de
   «todavía no»;
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
+- una tarea inmediata (`! t`) en un dominio con acciones durativas, también;
+- una variable que liga la condición de una acción durativa sin ser un parámetro solo se puede
+  usar en ese momento (`at start`, `over all` o `at end`), no en los demás ni en los efectos;
 - el corte y `:sortby` en la condición de un `when` con variables propias dentro de un
   `forall`, también;
 - algunas tareas son demasiado grandes para instanciarlas, aunque solo se instancia lo que

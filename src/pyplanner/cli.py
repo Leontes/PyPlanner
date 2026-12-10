@@ -290,7 +290,7 @@ def _report(result: PlanningResult) -> None:
         print(line, file=sys.stderr)
 
     variables = f", {len(task.variables)} variables numéricas" if task.variables else ""
-    if isinstance(task, TemporalTask):
+    if isinstance(task, TemporalTask) and not isinstance(task, HTNTask):
         actions = (
             f"{len(task.durative)} acciones durativas "
             f"({len(task.actions)} acciones de inicio, fin o instantáneas)"
@@ -306,6 +306,8 @@ def _report(result: PlanningResult) -> None:
             f"{primitive} acciones, {len(task.instances)} métodos y {len(task.inlines)} "
             f"inlines instanciados"
         )
+        if isinstance(task, TemporalTask):
+            actions += f" ({len(task.durative)} acciones durativas, en inicio y fin)"
     else:
         actions = f"{len(task.actions)} acciones"
     err(

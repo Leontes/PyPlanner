@@ -22,9 +22,9 @@ añade lo jerárquico y lo que HPDL tiene distinto:
 * **La red objetivo** del problema puede tener variables: se infieren igual, de las tareas que
   las usan.
 
-Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`): el
-tiempo de HPDL, el código Python, ``:achieve``, las funciones de objetos y la
-herencia múltiple de tipos.
+Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`):
+del tiempo de HPDL, todo menos las acciones durativas; el código Python, ``:achieve``, las
+funciones de objetos y la herencia múltiple de tipos.
 """
 
 from collections.abc import Iterator, Mapping
@@ -37,6 +37,7 @@ from pyplanner.loader.ast import (
     Action,
     CompoundTask,
     Domain,
+    DurativeAction,
     Function,
     Inline,
     Method,
@@ -89,7 +90,13 @@ def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
         if "code" in node:
             yield f"un predicado derivado con código: {_PYTHON}", node, f"derived[{i}]"
     for i, node in enumerate(document.get("durative_actions", [])):
-        yield f"una acción durativa: {_TIME}", node, f"durative_actions[{i}]"
+        for part in ("condition", "effect"):
+            for item, path in _walk(node.get(part, {}), f"durative_actions[{i}].{part}"):
+                if item.get("op") == "at-time" or (
+                    item.get("op") == "between"
+                    and (item["from"], item["to"]) != ("at-start", "at-end")
+                ):
+                    yield "un instante intermedio en una acción durativa", item, path
     for i, node in enumerate(document.get("init", [])):
         if node["op"] in ("at", "between"):
             yield f"un literal inicial temporizado: {_TIME}", node, f"init[{i}]"
@@ -131,7 +138,7 @@ class Signatures:
 
     predicates: Mapping[str, Predicate]
     functions: Mapping[str, Function]
-    actions: Mapping[str, Action] = field(default_factory=dict)
+    actions: Mapping[str, Action | DurativeAction] = field(default_factory=dict)
     tasks: Mapping[str, tuple[Parameter, ...]] = field(default_factory=dict)
 
     def task_parameters(self, name: str) -> tuple[Parameter, ...] | None:
@@ -299,6 +306,34 @@ class _Collector:
             self.expression(node["fluent"], f"{path}.fluent", local)
             if isinstance(node["value"], Mapping):
                 self.expression(node["value"], f"{path}.value", local)
+
+    def timed_effect(self, node: JSON, path: str, local: frozenset[str] = frozenset()) -> None:
+        """Un efecto de una acción durativa."""
+        op = node["op"]
+        if op == "and":
+            for i, arg in enumerate(node["args"]):
+                self.timed_effect(arg, f"{path}.args[{i}]", local)
+        elif op == "forall":
+            names = frozenset(fold(p["name"]) for p in node["parameters"])
+            self.timed_effect(node["arg"], f"{path}.arg", local | names)
+        elif op == "when":
+            self.timed_condition(node["condition"], f"{path}.condition", local)
+            self.timed_effect(node["arg"], f"{path}.arg", local)
+        elif op in ("at-start", "at-end"):
+            self.effect(node["arg"], f"{path}.arg", local)
+        else:  # efecto continuo
+            self.effect(node, path, local)
+
+    def timed_condition(self, node: JSON, path: str, local: frozenset[str]) -> None:
+        op = node["op"]
+        if op == "and":
+            for i, arg in enumerate(node["args"]):
+                self.timed_condition(arg, f"{path}.args[{i}]", local)
+        elif op == "forall":
+            names = frozenset(fold(p["name"]) for p in node["parameters"])
+            self.timed_condition(node["arg"], f"{path}.arg", local | names)
+        else:
+            self.formula(node["arg"], f"{path}.arg", local)
 
     def network(self, node: JSON, path: str) -> None:
         kind = node["kind"]
@@ -472,6 +507,109 @@ def numeric_equalities(document: JSON) -> JSON:
         return node if all(changed[k] is node[k] for k in node) else changed
 
     return cast(JSON, convert(document))
+
+
+def durative_document(document: JSON) -> JSON:
+    """El dominio con las condiciones de sus acciones durativas como las de PDDL:
+    ``(between at start and at end φ)`` es φ al empezar, durante toda la acción y al acabar."""
+    actions = document.get("durative_actions")
+    if not actions:
+        return document
+
+    def convert(node: JSON) -> JSON:
+        op = node["op"]
+        if op == "between":
+            loc = {"loc": node["loc"]} if "loc" in node else {}
+            times = ("at-start", "over-all", "at-end")
+            args = [{"op": time, "arg": node["arg"], **loc} for time in times]
+            return {"op": "and", "args": args, **loc}
+        if op == "and":
+            return {**node, "args": [convert(arg) for arg in node["args"]]}
+        if op == "forall":
+            return {**node, "arg": convert(node["arg"])}
+        return node
+
+    converted = [
+        {**action, "condition": convert(action["condition"])} if "condition" in action else action
+        for action in actions
+    ]
+    return {**document, "durative_actions": converted}
+
+
+def durative_variables(
+    ctx: "_Context",
+    signatures: Signatures,
+    parameters: tuple[Parameter, ...],
+    action: JSON,
+    path: str,
+    domain: Domain,
+) -> tuple[JSON, dict[str, tuple[Parameter, ...]], tuple[str, ...]]:
+    """La acción durativa con sus condiciones agrupadas por momento, y las variables que liga
+    cada momento sin ser parámetros: las de objetos y las numéricas de ``bind``.
+
+    Todavía no se admite que una de esas variables salga en otro momento, en la duración ni
+    en los efectos: habría que recordar su valor."""
+    if "condition" not in action:
+        return action, {}, ()
+    groups: dict[str, list[JSON]] = {}
+
+    def split(node: JSON) -> None:
+        if node["op"] == "and":
+            for arg in node["args"]:
+                split(arg)
+        elif node["op"] in ("at-start", "over-all", "at-end"):
+            groups.setdefault(node["op"], []).append(node["arg"])
+        else:
+            groups.setdefault("", []).append(node)  # forall: con sus propios momentos
+
+    split(action["condition"])
+    own = {p.name for p in parameters}
+    objects: dict[str, tuple[Parameter, ...]] = {}
+    numeric: list[str] = []
+    seen: set[str] = set()
+    for time, nodes in groups.items():
+        if not time:
+            continue
+        collector = _Collector(signatures, own)
+        for node in nodes:
+            collector.formula(node, f"{path}.condition")
+        free, numbers = resolve_variables(ctx, collector.free, domain)
+        for name in (*(p.name for p in free), *numbers):
+            if name in seen:
+                node, where = collector.free.first[name]
+                ctx.fail(
+                    f"todavía no se admite usar '{name}' en dos momentos de una acción "
+                    "durativa sin que sea un parámetro",
+                    node,
+                    where,
+                    UnsupportedFeatureError,
+                )
+            seen.add(name)
+        objects[time] = free
+        numeric += numbers
+    if seen:
+        rest = _Collector(signatures, own, frozenset(seen))
+        for constraint in action["duration"]:
+            rest.expression(constraint["value"], f"{path}.duration", frozenset())
+        if "effect" in action:
+            rest.timed_effect(action["effect"], f"{path}.effect")
+        for name in rest.free.order:
+            if name in seen:
+                node, where = rest.free.first[name]
+                ctx.fail(
+                    f"todavía no se admite que el efecto o la duración usen '{name}', que liga "
+                    "la condición sin ser un parámetro de la acción",
+                    node,
+                    where,
+                    UnsupportedFeatureError,
+                )
+    args: list[JSON] = [
+        {"op": time, "arg": nodes[0] if len(nodes) == 1 else {"op": "and", "args": nodes}}
+        for time, nodes in groups.items()
+        if time
+    ]
+    condition = {"op": "and", "args": [*args, *groups.get("", [])]}
+    return {**action, "condition": condition}, objects, tuple(numeric)
 
 
 def when_variables(

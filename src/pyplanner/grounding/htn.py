@@ -34,7 +34,11 @@ acciones (:mod:`pyplanner.grounding.grounder`):
 Las redes instanciadas son árboles inmutables sin identificadores, para que dos estados de
 búsqueda con la misma red pendiente sean iguales. En lo clásico, ``[ ]`` es una secuencia (SIADEX
 la recorre en el orden escrito, sin volver atrás ni intercalar) y ``< >`` un bloque sin orden con
-intercalado.
+intercalado. Con acciones durativas, ``[ ]`` es un bloque que se solapa (:class:`GroundOverlap`).
+
+**Acciones durativas.** Cada una se compila antes en dos acciones, su inicio y su fin (ver
+:mod:`pyplanner.grounding.temporal`), que aquí son dos esquemas más. La tarea ``a`` de una red se
+realiza con su fin, que exige su inicio; una instancia vale si lo son los dos.
 """
 
 from collections.abc import Iterable, Iterator, Mapping
@@ -44,7 +48,11 @@ from random import Random
 from typing import Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
-from pyplanner.grounding.grounder import ground_with_context, relaxed_instances
+from pyplanner.grounding.grounder import (
+    GroundingContext,
+    ground_with_context,
+    relaxed_instances,
+)
 from pyplanner.grounding.htn_control import (
     Control,
     Controlled,
@@ -54,7 +62,16 @@ from pyplanner.grounding.htn_control import (
     has_control,
 )
 from pyplanner.grounding.task import GroundAction, GroundTask
+from pyplanner.grounding.temporal import (
+    CompiledDomain,
+    TemporalTask,
+    compile_durative,
+    durative_instances,
+    temporal_task,
+)
 from pyplanner.loader.ast import (
+    END,
+    START,
     Action,
     And,
     Arithmetic,
@@ -126,10 +143,22 @@ class GroundTaskLeaf:
     key: TaskKey
     immediate: bool = False
     ident: int = field(default=-1, compare=False, repr=False)
+    #: En una tarea temporal, los pasos que tienen que ir antes (ver
+    #: :mod:`pyplanner.grounding.htn_temporal`); tampoco cuenta para comparar redes.
+    after: tuple[int, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
         return (0, self.key, self.immediate)
+
+
+@dataclass(frozen=True)
+class GroundRunningLeaf(GroundTaskLeaf):
+    """Una acción durativa en curso: ha empezado y falta que acabe."""
+
+    @property
+    def order(self) -> OrderKey:
+        return (4, self.key)
 
 
 @dataclass(frozen=True)
@@ -142,6 +171,7 @@ class GroundInlineLeaf:
     #: Los valores que ha capturado su método de los ``bind`` de su precondición: por variable
     #: numérica auxiliar (su índice en la tarea), el valor al aplicar el método.
     captured: tuple[tuple[int, float], ...] = ()
+    after: tuple[int, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
@@ -166,7 +196,22 @@ class GroundPermutation:
         return (3, tuple(child.order for child in self.children))
 
 
-GroundNetwork = GroundTaskLeaf | GroundInlineLeaf | GroundSequence | GroundPermutation
+@dataclass(frozen=True)
+class GroundOverlap:
+    """Un bloque ``[ ]`` de una tarea con acciones durativas: sus elementos se pueden solapar,
+    pero cada uno empieza cuando ha empezado todo lo de los anteriores (en el orden escrito,
+    como los recorre SIADEX)."""
+
+    children: tuple["GroundNetwork", ...] = ()
+
+    @cached_property
+    def order(self) -> OrderKey:
+        return (5, tuple(child.order for child in self.children))
+
+
+GroundNetwork = (
+    GroundTaskLeaf | GroundInlineLeaf | GroundSequence | GroundPermutation | GroundOverlap
+)
 
 #: La red vacía.
 EMPTY = GroundSequence()
@@ -200,6 +245,33 @@ def permutation(children: Iterable[GroundNetwork]) -> GroundNetwork:
     if len(flat) == 1:
         return flat[0]
     return GroundPermutation(tuple(sorted(flat, key=lambda child: child.order)))
+
+
+def overlap(children: Iterable[GroundNetwork]) -> GroundNetwork:
+    """Un bloque que se solapa normalizado: sin redes vacías, sin bloques anidados y, con un
+    solo elemento, ese elemento."""
+    flat: list[GroundNetwork] = []
+    for child in children:
+        if child == EMPTY:
+            continue
+        if isinstance(child, GroundOverlap):
+            flat.extend(child.children)
+        else:
+            flat.append(child)
+    if not flat:
+        return EMPTY
+    return flat[0] if len(flat) == 1 else GroundOverlap(tuple(flat))
+
+
+def rebuilt(
+    network: GroundSequence | GroundPermutation | GroundOverlap, children: Iterable[GroundNetwork]
+) -> GroundNetwork:
+    """Una red normalizada de la misma clase que ``network`` con otros elementos."""
+    if isinstance(network, GroundPermutation):
+        return permutation(children)
+    if isinstance(network, GroundOverlap):
+        return overlap(children)
+    return sequence(children)
 
 
 def leaves(network: GroundNetwork) -> Iterator[GroundTaskLeaf | GroundInlineLeaf]:
@@ -245,6 +317,10 @@ class HTNGrounding:
             primer método, en el orden de ``methods``, que tenga alguna instancia aplicable.
         control: el control de la búsqueda en las fórmulas (el corte y ``:sortby``), si lo
             hay (ver :mod:`pyplanner.grounding.htn_control`).
+        ends: con acciones durativas, las acciones de fin de cada una (``primitive`` tiene las
+            de inicio).
+        temporal: con acciones durativas, la tarea temporal de las mismas acciones: su línea
+            temporal, sus duraciones y sus invariantes.
     """
 
     task: GroundTask
@@ -257,6 +333,8 @@ class HTNGrounding:
     cut: frozenset[str] = frozenset()
     control: Control | None = None
     when_effects: Mapping[int, GroundAction] = field(default_factory=dict)
+    ends: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
+    temporal: TemporalTask | None = None
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -552,9 +630,16 @@ class _Selection:
     inlines: set[int]
     #: Las tareas que se alcanzan desde la red objetivo.
     tasks: set[TaskKey] = field(default_factory=set)
+    #: Las acciones de fin de las acciones durativas (las de inicio, en ``primitive``).
+    ends: dict[TaskKey, tuple[int, ...]] = field(default_factory=dict)
 
     def actions(self) -> list[int]:
-        primitive = {i for indices in self.primitive.values() for i in indices}
+        primitive = {
+            i
+            for group in (self.primitive, self.ends)
+            for indices in group.values()
+            for i in indices
+        }
         return sorted(primitive | set(self.instances) | self.inlines)
 
 
@@ -582,6 +667,10 @@ class _Builder:
         self.problem = problem
         self.schemas: dict[str, _Schema] = {}
         self.task_parameters: dict[str, tuple[Parameter, ...]] = {ROOT: ()}
+        #: Las acciones durativas compiladas en inicio y fin (``None`` si no hay), y la acción
+        #: durativa de cada esquema de inicio o de fin, con si es el de fin.
+        self.compiled: CompiledDomain | None = None
+        self.snaps: dict[str, tuple[str, bool]] = {}
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
         self.order: dict[tuple[str, str], int] = {}
         #: Los when con variables propias de cada acción e inline (ver lower_effect), y la
@@ -608,7 +697,44 @@ class _Builder:
         #: tarea con corte, y su método.
         self.precondition_rules: dict[str, str] = {}
 
+    def compile_time(self) -> None:
+        """Compila las acciones durativas: sus acciones de inicio y fin pasan a ser esquemas
+        como los demás (ver :func:`pyplanner.grounding.temporal.compile_durative`)."""
+        assert self.problem.tasks_goal is not None
+        networks = [m.network for task in self.domain.tasks for m in task.methods]
+        for network in (*networks, self.problem.tasks_goal):
+            if any(getattr(node, "immediate", False) for node in _all_nodes(network)):
+                raise UnsupportedFeatureError(
+                    "todavía no se admite una tarea inmediata (!) en un dominio con acciones "
+                    "durativas"
+                )
+        compiled = compile_durative(self.domain)
+
+        def lowered(formula: Formula) -> Formula:
+            return lower_formula(formula, {}, [])
+
+        actions = []
+        for item in compiled.actions:
+            name = item.action.name
+            self.snaps[item.start.name] = (name, False)
+            self.snaps[item.end.name] = (name, True)
+            self.task_parameters[name] = item.action.parameters
+            watches = tuple(
+                replace(
+                    watch,
+                    start=None if watch.start is None else lowered(watch.start),
+                    over_all=lowered(watch.over_all),
+                )
+                for watch in item.watches
+            )
+            invariant = None if item.invariant is None else lowered(item.invariant)
+            actions.append(replace(item, invariant=invariant, watches=watches))
+        self.compiled = replace(compiled, actions=tuple(actions))
+        self.domain = compiled.domain
+
     def build(self) -> HTNGrounding:
+        if self.domain.durative_actions:
+            self.compile_time()
         for action in self.domain.actions:
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = {}
@@ -668,10 +794,18 @@ class _Builder:
         self.search_whens()
         origin: dict[str, str | None] = {}
         allowed = self.composed(origin)
-        final = self.ground(*self.restricted(allowed))
+        final, context = self.ground(*self.restricted(allowed))
         by_key = _by_key(final)
         auxiliary = {key: by_key.pop(key) for key in list(by_key) if key[0].startswith(WHEN)}
-        return self.assemble(final, self.select(by_key), auxiliary)
+        if self.compiled is not None:
+            # Sin las acciones durativas cuya duración no está definida.
+            _, defined, _ = durative_instances(final, context, self.compiled)
+            by_key = {
+                key: indices
+                for key, indices in by_key.items()
+                if key[0] not in self.snaps or (self.snaps[key[0]][0], key[1]) in defined
+            }
+        return self.assemble(final, context, self.select(by_key), auxiliary)
 
     def composed(self, origin: dict[str, str | None]) -> set[TaskKey]:
         """Las instancias que quedan de la composición relajada (en una función aparte para
@@ -843,7 +977,9 @@ class _Builder:
         """
         static = self.static_predicates()
         methods = [s for s in self.schemas.values() if s.kind == "method"]
-        ordered = not any(_has_permutation(s.network) for s in methods if s.network is not None)
+        # Con acciones durativas, los elementos de [ ] también se intercalan.
+        timed = self.compiled is not None
+        ordered = not any(_interleaves(s.network, timed) for s in methods if s.network is not None)
         effects = self.task_effects() if ordered else {}
         for schema in methods:
             # Con control de la búsqueda, la precondición se evalúa entera en la búsqueda, y con
@@ -858,6 +994,8 @@ class _Builder:
         effects: dict[str, set[str]] = {
             name: set(_changed(s.effect)) for name, s in self.schemas.items() if s.kind == "action"
         }
+        for snap, (name, _) in self.snaps.items():  # una durativa: lo de su inicio y su fin
+            effects.setdefault(name, set()).update(effects.get(snap, ()))
         methods = self.methods_by_task()
         for task in methods:
             effects.setdefault(task, set())
@@ -1020,7 +1158,7 @@ class _Builder:
         relevant = {
             name: schema
             for name, schema in self.schemas.items()
-            if (schema.kind == "action" and name in reached)
+            if (schema.kind == "action" and self.snaps.get(name, (name,))[0] in reached)
             or (schema.kind == "method" and schema.task in reached)
         }
         relevant.update(
@@ -1030,11 +1168,18 @@ class _Builder:
         )
         self.schemas = relevant
 
-    def ground(self, domain: Domain, problem: Problem) -> GroundTask:
+    def ground(self, domain: Domain, problem: Problem) -> tuple[GroundTask, GroundingContext]:
         # En HTN, una acción sin efectos (un nop) también hace falta para realizar su tarea.
         keep = frozenset(a.name for a in domain.actions)
-        ground, _ = ground_with_context(domain, problem, keep=keep)
-        return ground
+        if self.compiled is None:
+            return ground_with_context(domain, problem, keep=keep)
+        return ground_with_context(
+            domain,
+            replace(problem, metric=None),  # como en las tareas temporales de PDDL
+            self.compiled.extra_reads,
+            self.compiled.extra_targeted,
+            keep=keep,
+        )
 
     def demand(self) -> dict[str, set[Adornment]]:
         """Los adornamientos de cada tarea (compuesta o primitiva) a los que se llega desde la
@@ -1089,10 +1234,14 @@ class _Builder:
         for schema in self.schemas.values():
             done = Atom(_aux(DONE, schema.name), schema.variables)
             if schema.kind == "action":
-                predicates.append(Predicate(done.predicate, schema.parameters))
-                effect = And((schema.effect, done))
-                for bound in demand.get(schema.name, ()):
-                    want = Atom(_want(schema.name, bound), _at(schema.variables, bound))
+                # Una acción durativa la realiza su fin (que exige su inicio).
+                task, is_end = self.snaps.get(schema.name, (schema.name, True))
+                if task == schema.name:
+                    predicates.append(Predicate(done.predicate, schema.parameters))
+                done = Atom(_aux(DONE, task), schema.variables)
+                effect = And((schema.effect, done)) if is_end else schema.effect
+                for bound in demand.get(task, ()):
+                    want = Atom(_want(task, bound), _at(schema.variables, bound))
                     name = _adorned(schema.name, bound)
                     origin[name] = schema.name
                     precondition = And((want, schema.precondition))
@@ -1188,10 +1337,16 @@ class _Builder:
     def select(self, by_key: Mapping[TaskKey, list[int]]) -> _Selection:
         """Lo que sirve de las acciones de ``by_key`` (sus índices por nombre y argumentos)."""
         primitive: dict[TaskKey, tuple[int, ...]] = {}
+        ends: dict[TaskKey, tuple[int, ...]] = {}
         candidates: dict[int, MethodInstance] = {}
         for (name, args), indices in by_key.items():
             schema = self.schemas[name]
-            if schema.kind == "action":
+            if name in self.snaps:
+                task, is_end = self.snaps[name]
+                other = by_key.get((_other_snap(name), args))
+                if other:  # vale si puede empezar y terminar
+                    (ends if is_end else primitive)[(task, args)] = tuple(indices)
+            elif schema.kind == "action":
                 primitive[(name, args)] = tuple(indices)
             elif schema.kind == "method":
                 instance = self.instance(schema, args, by_key, schema.task in self.cut)
@@ -1219,6 +1374,7 @@ class _Builder:
             used,
             inlines,
             reachable,
+            {key: indices for key, indices in ends.items() if key in reachable},
         )
 
     def instance(
@@ -1252,6 +1408,8 @@ class _Builder:
                 children.append(ground)
             if isinstance(network, Permutation):
                 return permutation(children)
+            if isinstance(network, Parallel) and self.compiled is not None:
+                return overlap(children)
             return sequence(children)  # Sequence y Parallel ([ ] es una secuencia en lo clásico)
 
         network = instantiate(schema.network)
@@ -1263,6 +1421,7 @@ class _Builder:
     def assemble(
         self,
         ground: GroundTask,
+        context: GroundingContext,
         selection: _Selection,
         auxiliary: Mapping[TaskKey, list[int]],
     ) -> HTNGrounding:
@@ -1301,6 +1460,12 @@ class _Builder:
             cut=frozenset(self.cut),
             control=self.search_control(task),
             when_effects=when_effects,
+            ends={key: tuple(renumber[i] for i in v) for key, v in selection.ends.items()},
+            temporal=(
+                None
+                if self.compiled is None
+                else temporal_task(task, context, self.compiled, self.problem)
+            ),
         )
 
     def search_whens(self) -> None:
@@ -1504,6 +1669,12 @@ def _assigns(effect: Effect) -> bool:
     )
 
 
+def _other_snap(name: str) -> str:
+    """El nombre de la acción de fin de una de inicio, y al revés."""
+    base, _, kind = name.rpartition(SEPARATOR)
+    return f"{base}{SEPARATOR}{START if kind == END else END}"
+
+
 def _maintained(effect: Effect) -> Iterator[Maintain | Release]:
     """Los ``:maintain`` y sus liberaciones de un efecto (también los condicionales)."""
     if isinstance(effect, (Maintain, Release)):
@@ -1552,11 +1723,13 @@ def _guards(
             yield Forall(effect.parameters, guard)
 
 
-def _has_permutation(network: Network) -> bool:
-    if isinstance(network, Permutation):
+def _interleaves(network: Network, timed: bool) -> bool:
+    """``True`` si la red tiene algún bloque cuyas tareas se pueden intercalar: ``< >`` y, en
+    una tarea con acciones durativas (``timed``), ``[ ]``."""
+    if isinstance(network, Permutation) or (timed and isinstance(network, Parallel)):
         return True
     if isinstance(network, (Sequence, Parallel)):
-        return any(_has_permutation(child) for child in network.children)
+        return any(_interleaves(child, timed) for child in network.children)
     return False
 
 
@@ -1728,9 +1901,7 @@ def _renumbered(network: GroundNetwork, renumber: Mapping[int, int]) -> GroundNe
             tuple(renumber[i] for i in network.actions if i in renumber), network.immediate
         )
     children = tuple(_renumbered(child, renumber) for child in network.children)
-    if isinstance(network, GroundPermutation):
-        return permutation(children)
-    return sequence(children)
+    return rebuilt(network, children)
 
 
 __all__ = [
@@ -1739,7 +1910,9 @@ __all__ = [
     "SEPARATOR",
     "GroundInlineLeaf",
     "GroundNetwork",
+    "GroundOverlap",
     "GroundPermutation",
+    "GroundRunningLeaf",
     "GroundSequence",
     "GroundTaskLeaf",
     "HTNGrounding",
@@ -1748,6 +1921,8 @@ __all__ = [
     "leaves",
     "lower_effect",
     "lower_formula",
+    "overlap",
     "permutation",
+    "rebuilt",
     "sequence",
 ]

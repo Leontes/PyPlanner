@@ -1084,6 +1084,23 @@ grounder lo instancia en una acción auxiliar (`@when@acción`) con los mismos p
 precondición, que no es un paso: da sus efectos a la alcanzabilidad y a la composición
 relajada.
 
+**Acciones durativas** (`grounding/htn_temporal.py`). `TemporalHTNTask` une `HTNTask` y
+`TemporalTask`: el estado lleva la red pendiente y la línea temporal.
+- **Grounding.** Las acciones de inicio y fin son dos esquemas más del grounding jerárquico. Una
+  tarea durativa la realiza su fin, y una instancia vale si puede empezar y terminar.
+- **Pasos.** El inicio deja su tarea en curso en la red (`GroundRunningLeaf`) y el fin la quita.
+  Los métodos y las inlines son también puntos de la línea temporal, con sus lecturas. `[ ]` es
+  un bloque `GroundOverlap`: un elemento es elegible cuando los anteriores solo tienen tareas en
+  curso.
+- **Red temporal.** A las órdenes por hechos y variables se suman las de la red: cada hoja lleva
+  los pasos que no pueden ir después de ella (`after`), que se actualizan al avanzar (el método
+  que la ha puesto y, en `( )`, lo último de lo anterior). Como la línea temporal, no cuentan
+  para comparar estados.
+- **Separación.** En HPDL es 0 (`epsilon`), y en PDDL 2.1, 0,01.
+- **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente, que
+  parte del plan escrito, y con un oráculo que prueba todos los planes pequeños
+  (`tests/htn_time.py`).
+
 **Heurística** (`heuristics/htn.py`). La composición relajada como tarea clásica: además de
 los hechos del estado, `done` y `ok` por cada tarea. Las primitivas, las inlines y los métodos
 consiguen los dos de su tarea; los métodos exigen además los `done` de su red. El objetivo es

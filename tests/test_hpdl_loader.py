@@ -288,14 +288,6 @@ def test_domain_errors(text: str, error: type[Exception], message: str) -> None:
             "restricción de tiempo",
         ),
         (lambda t: t.replace("(:!inline (marca) ())", "(:achieve (marca))"), ":achieve"),
-        (
-            lambda t: t.replace(
-                "(:task Fabricar\n",
-                "(:durative-action tardar :parameters () :duration (= ?duration 1) "
-                ":condition () :effect (at end (marca)))\n  (:task Fabricar\n",
-            ),
-            "acción durativa",
-        ),
     ],
 )
 def test_not_yet_supported(change: Any, message: str) -> None:

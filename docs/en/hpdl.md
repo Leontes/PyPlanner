@@ -6,9 +6,8 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
-[Solving](#solving)). It does not accept all of HPDL yet: time, Python code and SIADEX's
-search control in formulas are left out (see
-[What is not accepted yet](#what-is-not-accepted-yet)).
+[Solving](#solving)). It does not accept all of HPDL yet: of time, only durative actions, and
+Python code is left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -193,6 +192,22 @@ is launched (`pyplanner configs` shows it). The details are in
 
 Methods and inlines cost nothing: the cost of the plan is the cost of its actions.
 
+**Durative actions.** Their `at start`, `over all` and `at end` conditions and effects are
+those of PDDL 2.1 (SIADEX checks the `at end` ones at the start), and
+`(between at start and at end φ)` requires φ from beginning to end. The duration can be 0. In
+time:
+- in `( )`, an element starts when the previous one has ended;
+- those of `[ ]` and `< >` can overlap. Those of `[ ]` are searched in the written order, as in
+  SIADEX: each one starts being searched when everything in the previous ones has started. That
+  is not the order in time: if they do not depend on each other, they can start together;
+- an action can start at the very instant another one it depends on ends, with no separation,
+  as in SIADEX (PDDL 2.1 needs a separation);
+- an action does not overlap itself, with the same arguments, as in PDDL 2.1: two equal tasks of
+  `[ ]` go one after the other (SIADEX runs them at the same time);
+- a method is applied at an instant, when its precondition already holds, and its tasks do not
+  start before it; an inline, likewise. SIADEX does not order them in time, and a task can start
+  before the fact its method depends on exists.
+
 **The plan** is written in the format of the IPC hierarchical track: the actions with their
 identifier, `root` with the tasks of the goal network and one line per compound task, with the
 method that decomposes it and its subtasks. Names keep their declared spelling:
@@ -209,14 +224,28 @@ root 1
 ; cost = 3 (unit cost)
 ```
 
+With durative actions, each action carries its time and its duration, and the plan, its total
+duration:
+
+```text
+==>
+3 0.000: (cargar P1 T1) [2.000]
+4 2.000: (tornear P1) [5.000]
+root 1
+1 Fabricar P1 -> en-torno 3 4
+<==
+; makespan = 7
+```
+
 With `-f json`, the plan also carries the decomposition (see
 [JSON format](json-format.md#plan-output)).
 
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
-- HPDL time: durative actions, time constraints in networks, timed literals and
-  `:customization`;
+- HPDL time, except durative actions: time constraints in networks, timed literals,
+  `:customization` and, inside a durative action, intermediate instants (`(at 5 …)`,
+  `(between at 2 and at 5 …)`);
 - Python code: functions and derived predicates with code, and `:PyInit`;
 - `(:achieve …)`, which the manual does not explain and SIADEX does not implement;
 - object functions;
@@ -228,6 +257,9 @@ And when solving:
   in the method's inlines: using it anywhere else (in another inline, if an inline binds it)
   gives a "not yet" error;
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
+- so does an immediate task (`! t`) in a domain with durative actions;
+- a variable bound by the condition of a durative action without being a parameter can only be
+  used at that moment (`at start`, `over all` or `at end`), not at the others nor in the effects;
 - so do the cut and `:sortby` in the condition of a `when` with variables of its own inside a
   `forall`;
 - some tasks are too large to ground, even though only what the goal network asks for is

@@ -1078,6 +1078,21 @@ pass grounds it in an auxiliary action (`@when@action`) with the same parameters
 precondition, which is not a step: it gives its effects to reachability and to the relaxed
 composition.
 
+**Durative actions** (`grounding/htn_temporal.py`). `TemporalHTNTask` joins `HTNTask` and
+`TemporalTask`: the state carries the pending network and the timeline.
+- **Grounding.** The start and end actions are two more schemas of the hierarchical grounding. A
+  durative task is achieved by its end, and an instance is valid if it can start and end.
+- **Steps.** The start leaves its task running in the network (`GroundRunningLeaf`) and the end
+  removes it. Methods and inlines are points of the timeline too, with what they read. `[ ]` is a
+  `GroundOverlap` block: an element is eligible when the previous ones only have running tasks.
+- **Temporal network.** Besides the orders by facts and variables there are those of the task
+  network: each leaf carries the steps that cannot go after it (`after`), updated as the search
+  advances (the method that put it there and, in `( )`, the last steps of what goes before it).
+  Like the timeline, they do not count when comparing states.
+- **Separation.** It is 0 in HPDL (`epsilon`), and 0.01 in PDDL 2.1.
+- **Checks.** The tests compare random problems with an independent checker, which starts from the
+  written plan, and with an oracle that tries every small plan (`tests/htn_time.py`).
+
 **Heuristic** (`heuristics/htn.py`). The relaxed composition as a classical task: besides the
 state facts, `done` and `ok` for each task. Primitives, inlines and methods achieve both of
 their task; methods also require the `done` facts of their network. The goal is fixed: every

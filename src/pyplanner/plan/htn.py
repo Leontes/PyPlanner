@@ -20,6 +20,9 @@ El formato es el de la competición jerárquica de las IPC (el que comprueba el 
 Primero, las acciones del plan con su identificador; después, ``root`` con las tareas de la red
 objetivo y una línea por tarea compuesta: ``id tarea args -> método subtareas``. Las inlines no
 son tareas: no salen. Los nombres van con su grafía declarada.
+
+En un plan con acciones durativas, cada acción lleva además su instante y su duración, como en
+el formato temporal: ``2 0.000: (cargar P1 T1) [5.000]``.
 """
 
 from collections.abc import Iterable, Iterator
@@ -27,12 +30,10 @@ from dataclasses import dataclass, replace
 from itertools import count
 
 from pyplanner.grounding.htn import (
-    EMPTY,
     SEPARATOR,
     GroundInlineLeaf,
     GroundNetwork,
-    GroundPermutation,
-    GroundSequence,
+    GroundRunningLeaf,
     GroundTaskLeaf,
     leaves,
 )
@@ -88,9 +89,9 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
         path, leaf = task.locate(network, base.index, k)
         instance = task.instances.get(base.index)
         if instance is None:
-            if task.is_step(base):
-                actions.append(leaf.ident)
-            network = replace_at(network, path, EMPTY)
+            if task.is_step(base) and not isinstance(leaf, GroundRunningLeaf):
+                actions.append(leaf.ident)  # una durativa, al empezar
+            network = replace_at(network, path, task.remainder(leaf, base.index))
             continue
         assert isinstance(leaf, GroundTaskLeaf)
         sub = _tagged(instance.network, idents)
@@ -131,7 +132,8 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
 def ipc_lines(decomposition: Decomposition, steps: Iterable[str]) -> Iterator[str]:
     """Las líneas del plan en el formato de las IPC (sin los comentarios del final).
 
-    ``steps`` son las acciones del plan ya escritas (``nombre arg1 arg2``), en orden.
+    ``steps`` son las acciones del plan ya escritas (``nombre arg1 arg2``, o en el formato
+    temporal), en orden.
     """
     yield "==>"
     for ident, step in zip(decomposition.actions, steps, strict=True):
@@ -147,10 +149,7 @@ def _tagged(network: GroundNetwork, idents: Iterator[int]) -> GroundNetwork:
     """La red con un identificador nuevo en cada tarea e inline."""
     if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
         return replace(network, ident=next(idents))
-    children = tuple(_tagged(child, idents) for child in network.children)
-    if isinstance(network, GroundPermutation):
-        return GroundPermutation(children)
-    return GroundSequence(children)
+    return replace(network, children=tuple(_tagged(child, idents) for child in network.children))
 
 
 __all__ = ["DecomposedTask", "Decomposition", "decompose", "ipc_lines"]

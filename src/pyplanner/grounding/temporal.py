@@ -154,6 +154,7 @@ from pyplanner.loader.ast import (
     Formula,
     Function,
     Imply,
+    Maintain,
     Not,
     NumericEffect,
     Or,
@@ -345,6 +346,8 @@ def _effect_atoms(effect: Effect, scope: Scope) -> Iterator[tuple[Atom, Scope]]:
         yield effect, scope
     elif isinstance(effect, Not):
         yield from _effect_atoms(effect.arg, scope)  # type: ignore[arg-type]
+    elif isinstance(effect, Maintain):
+        yield effect.atom, scope
     elif isinstance(effect, And):
         for arg in effect.args:
             yield from _effect_atoms(arg, scope)  # type: ignore[arg-type]
@@ -947,21 +950,10 @@ class TemporalTask(GroundTask):
         if preferences is not None and action.index >= preferences.first_auxiliary:
             timeline = state.timeline if isinstance(state, TemporalState) else Timeline()
             return TemporalState(successor.facts, successor.values, timeline=timeline)
-        if self.axioms:
-            successor = self.axiom_evaluator.evaluate(successor)
-        if self.monitors:
-            monitored = self.monitor_evaluator.update(state, successor)
-            if monitored is None:
-                return None  # incumple una restricción de trayectoria
-            successor = monitored
-        running_of = self.running_of
-        durative = self.durative
-        if self._has_watches:
-            successor = self._watch(state, successor, action.index)
-        for fact in bits(successor.facts & self.running_mask):
-            invariant = durative[running_of[fact]].invariant
-            if invariant is not None and not any(c.holds(successor) for c in invariant):
-                return None
+        settled = self._settled(state, successor, action.index)
+        if settled is None:
+            return None
+        successor = settled
         timeline = state.timeline if isinstance(state, TemporalState) else Timeline()
         extended = self._extend(timeline, state, successor, action.index)
         if extended is None:
@@ -976,6 +968,27 @@ class TemporalTask(GroundTask):
         # La línea temporal ya se ha comprobado; no se guarda hasta que se expanda el estado
         # (ver TemporalState).
         return TemporalState(successor.facts, values, source=(self, state, action.index))
+
+    def _settled(self, state: State, successor: State, action: int) -> State | None:
+        """``successor`` (los efectos de la acción ``action`` en ``state``) con los hechos
+        derivados, los monitores y los vigilantes al día. ``None`` si incumple una restricción
+        de trayectoria o la invariante de una acción en curso."""
+        if self.axioms:
+            successor = self.axiom_evaluator.evaluate(successor)
+        if self.monitors:
+            monitored = self.monitor_evaluator.update(state, successor)
+            if monitored is None:
+                return None  # incumple una restricción de trayectoria
+            successor = monitored
+        running_of = self.running_of
+        durative = self.durative
+        if self._has_watches:
+            successor = self._watch(state, successor, action)
+        for fact in bits(successor.facts & self.running_mask):
+            invariant = durative[running_of[fact]].invariant
+            if invariant is not None and not any(c.holds(successor) for c in invariant):
+                return None
+        return successor
 
     def unsolvability_caveat(self, lost_paths: bool) -> str | None:
         """Dos estados iguales con distinta línea temporal son el mismo nodo (memoización
@@ -1049,10 +1062,19 @@ class TemporalTask(GroundTask):
         return after if facts == after.facts else State(facts, after.values)
 
     def _extend(
-        self, timeline: Timeline, before: State, after: State, action: int
+        self,
+        timeline: Timeline,
+        before: State,
+        after: State,
+        action: int,
+        applied: GroundAction | None = None,
+        preceding: Iterable[int] = (),
     ) -> tuple[Timeline, dict[int, float]] | None:
         """Añade el paso a la línea temporal. Devuelve la nueva línea y los valores de las
-        variables lineales según el programa lineal, o ``None`` si es inconsistente."""
+        variables lineales según el programa lineal, o ``None`` si es inconsistente.
+
+        ``applied`` es la acción que se ha aplicado, si no es la de la tarea (con los ``when``
+        que aplica la búsqueda jerárquica); ``preceding``, pasos que no pueden ir después."""
         snap = self.snaps[action]
         epsilon = self.epsilon
         step = len(timeline.earliest)
@@ -1062,6 +1084,8 @@ class TemporalTask(GroundTask):
             if i != step and incoming.get(i, -math.inf) < weight:
                 incoming[i] = weight
 
+        for i in preceding:
+            after_step(i, 0.0)
         model = self.linear
         reads = snap.reads
         writes = frozenset(-key - 1 for key in snap.writes if key < 0)
@@ -1086,7 +1110,7 @@ class TemporalTask(GroundTask):
         # Hechos que el paso escribe de verdad: los que cambian de valor y los de sus efectos
         # incondicionales y condicionales que se disparan, aunque no cambien el valor (VAL no
         # admite que en un mismo instante una acción lea un hecho y otra lo escriba).
-        step_action = self.actions[action]
+        step_action = applied if applied is not None else self.actions[action]
         written = (before.facts ^ after.facts) | step_action.add | step_action.delete
         for effect in step_action.conditional:
             if effect.condition.holds(before):
@@ -1216,6 +1240,21 @@ class TemporalTask(GroundTask):
         k = (state.facts & self.til_done_mask).bit_count()
         return self.til_times[k] if k < len(self.til_times) else math.inf
 
+    def step_times(self, state: State) -> tuple[Sequence[float], float]:
+        """El instante de cada paso hasta ``state``, que cumple el objetivo, y la duración total
+        (el paso 0 es el origen)."""
+        assert isinstance(state, TemporalState)
+        timeline = state.timeline
+        if self.linear is None or timeline.linear is None:
+            return timeline.earliest, timeline.makespan
+        # Con variables lineales, la planificación es la solución del programa lineal.
+        goal = self._goal_rows(state)
+        assert goal is not None, "el plan no alcanza el objetivo"
+        solution = temporal_lp.solve(timeline.linear, timeline.out, self.linear.initial, goal)
+        assert solution is not None, "el programa lineal del plan no tiene solución"
+        times = [solution[("t", j)] for j in range(len(timeline.earliest))]
+        return times, max(times)
+
     def schedule(self, plan: Sequence[int]) -> tuple[list[TemporalStep], float]:
         """Planificación de un plan (índices de acciones): los pasos ordenados por tiempo y
         la duración total. El plan tiene que ser válido. La fase final de las preferencias,
@@ -1227,19 +1266,7 @@ class TemporalTask(GroundTask):
             successor = self.apply(state, self.actions[index])
             assert successor is not None, "el plan no es aplicable"
             state = successor
-        assert isinstance(state, TemporalState)
-        times: Sequence[float] = state.timeline.earliest
-        makespan = state.timeline.makespan
-        if self.linear is not None and state.timeline.linear is not None:
-            # Con variables lineales, la planificación es la solución del programa lineal.
-            goal = self._goal_rows(state)
-            assert goal is not None, "el plan no alcanza el objetivo"
-            solution = temporal_lp.solve(
-                state.timeline.linear, state.timeline.out, self.linear.initial, goal
-            )
-            assert solution is not None, "el programa lineal del plan no tiene solución"
-            times = [solution[("t", j)] for j in range(len(state.timeline.earliest))]
-            makespan = max(times)
+        times, makespan = self.step_times(state)
         steps: list[tuple[float, int, TemporalStep]] = []
         open_starts: dict[int, tuple[int, float]] = {}
         for position, index in enumerate(plan, start=1):
@@ -1297,10 +1324,25 @@ def _propagate(
                 pending.append(successor)
 
 
-def ground_temporal(
-    domain: Domain, problem: Problem, marker_times: frozenset[float] = frozenset()
-) -> TemporalTask:
-    """Instancia un dominio con acciones durativas (ver la documentación del módulo)."""
+@dataclass(frozen=True)
+class CompiledDomain:
+    """Un dominio con sus acciones durativas compiladas en acciones de inicio y fin.
+
+    Attributes:
+        domain: el dominio clásico: las acciones instantáneas y, detrás, las de inicio y fin.
+        actions: cada acción durativa compilada.
+        extra_reads, extra_targeted: lo que el grounder tiene que saber además (ver
+            :func:`~pyplanner.grounding.grounder.ground_with_context`).
+    """
+
+    domain: Domain
+    actions: tuple[_Compiled, ...]
+    extra_reads: Mapping[str, tuple[Expression, ...]]
+    extra_targeted: frozenset[str]
+
+
+def compile_durative(domain: Domain) -> CompiledDomain:
+    """Compila las acciones durativas (ver la documentación del módulo)."""
     changing = _modified_functions(domain)
     compiled: list[_Compiled] = []
     predicates: list[Predicate] = []
@@ -1309,15 +1351,10 @@ def ground_temporal(
         compiled.append(item)
         predicates.extend(extra)
     duration_functions = tuple(c.duration for c in compiled if c.duration is not None)
-    til_actions, til_predicates, til_times = _timed_literal_actions(problem, marker_times)
     snap_domain = replace(
         domain,
-        actions=(
-            *domain.actions,
-            *(a for c in compiled for a in (c.start, c.end)),
-            *til_actions,
-        ),
-        predicates=(*domain.predicates, *predicates, *til_predicates),
+        actions=(*domain.actions, *(a for c in compiled for a in (c.start, c.end))),
+        predicates=(*domain.predicates, *predicates),
         functions=(*domain.functions, *duration_functions),
         durative_actions=(),
     )
@@ -1334,6 +1371,20 @@ def ground_temporal(
         {c.effect.fluent.function for item in compiled for c in item.continuous}
         | {f.name for f in duration_functions}
     )
+    return CompiledDomain(snap_domain, tuple(compiled), extra_reads, extra_targeted)
+
+
+def ground_temporal(
+    domain: Domain, problem: Problem, marker_times: frozenset[float] = frozenset()
+) -> TemporalTask:
+    """Instancia un dominio con acciones durativas (ver la documentación del módulo)."""
+    compiled = compile_durative(domain)
+    til_actions, til_predicates, til_times = _timed_literal_actions(problem, marker_times)
+    snap_domain = replace(
+        compiled.domain,
+        actions=(*compiled.domain.actions, *til_actions),
+        predicates=(*compiled.domain.predicates, *til_predicates),
+    )
     # La métrica temporal (total-time) no es aditiva: se busca con coste unitario. Con
     # preferencias, sus pesos son costes, y el grounder deja fuera total-time (ver
     # _MetricModel): la búsqueda minimiza el resto de la métrica.
@@ -1344,23 +1395,36 @@ def ground_temporal(
     task, context = ground_with_context(
         snap_domain,
         problem if preferences else replace(problem, metric=None),
-        extra_reads,
-        extra_targeted,
+        compiled.extra_reads,
+        compiled.extra_targeted,
         markers,
     )
+    return temporal_task(task, context, compiled, problem, til_times)
 
-    by_name = {item.action.name: item for item in compiled}
-    groups: dict[tuple[str, tuple[str, ...]], dict[str, list[GroundAction]]] = {}
+
+#: Una instancia de una acción durativa: su nombre y sus argumentos.
+InstanceKey = tuple[str, tuple[str, ...]]
+
+
+def durative_instances(
+    task: GroundTask, context: GroundingContext, compiled: CompiledDomain
+) -> tuple[list[DurativeInstance], dict[InstanceKey, int], dict[int, int]]:
+    """Las acciones durativas instanciadas de ``task`` (la del dominio compilado): solo las que
+    pueden empezar y terminar y tienen su duración definida. Además, la posición de cada una y
+    las variables que representan ``?duration``, con la de su acción."""
+    by_name = {item.action.name: item for item in compiled.actions}
+    snaps_of = _snap_names(compiled)
+    groups: dict[InstanceKey, dict[str, list[GroundAction]]] = {}
     for action in task.actions:
-        base, _, kind = action.name.partition("@")
-        if kind in (START, END):
+        if action.name in snaps_of:
+            base, kind = snaps_of[action.name]
             groups.setdefault((base, action.args), {START: [], END: []})[kind].append(action)
 
     support = _derived_support(task)
     var_index = context.var_index
 
     instances: list[DurativeInstance] = []
-    instance_of: dict[tuple[str, tuple[str, ...]], int] = {}
+    instance_of: dict[InstanceKey, int] = {}
     duration_vars: dict[int, int] = {}
     for (base, args), snaps in sorted(groups.items()):
         if not snaps[START] or not snaps[END]:
@@ -1400,11 +1464,33 @@ def ground_temporal(
                 watches,
             )
         )
+    return instances, instance_of, duration_vars
 
+
+def _snap_names(compiled: CompiledDomain) -> dict[str, tuple[str, str]]:
+    """El nombre de cada acción de inicio y de fin, con su acción durativa y cuál es."""
+    return {
+        snap.name: (item.action.name, kind)
+        for item in compiled.actions
+        for snap, kind in ((item.start, START), (item.end, END))
+    }
+
+
+def temporal_task(
+    task: GroundTask,
+    context: GroundingContext,
+    compiled: CompiledDomain,
+    problem: Problem,
+    til_times: Sequence[float] = (),
+) -> TemporalTask:
+    """La tarea temporal de ``task``, la tarea clásica del dominio compilado."""
+    snaps_of = _snap_names(compiled)
+    support = _derived_support(task)
+    instances, instance_of, duration_vars = durative_instances(task, context, compiled)
     kept: list[tuple[GroundAction, int, int]] = []  # (acción, tipo, acción durativa)
     renumbered: dict[int, int] = {}  # índice en task.actions → índice en kept
     for action in task.actions:
-        base, _, kind = action.name.partition("@")
+        base, kind = snaps_of.get(action.name, (action.name, ""))
         renumbered[action.index] = len(kept)
         if action.name.startswith(_TIL):
             # Un TIL no cuesta nada (no es una decisión del plan); con preferencias, el coste
