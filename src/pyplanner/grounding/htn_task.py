@@ -47,7 +47,6 @@ from pyplanner.grounding.htn import (
     GroundInlineLeaf,
     GroundNetwork,
     GroundOverlap,
-    GroundPermutation,
     GroundRunningLeaf,
     GroundSequence,
     GroundTaskLeaf,
@@ -55,7 +54,6 @@ from pyplanner.grounding.htn import (
     MethodInstance,
     TaskKey,
     leaves,
-    permutation,
     rebuilt,
 )
 from pyplanner.grounding.htn_control import Control
@@ -206,6 +204,11 @@ class HTNTask(GroundTask):
             return leaf.actions
         return self.primitive.get(leaf.key) or self.methods.get(leaf.key, ())
 
+    def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork) -> GroundNetwork:
+        """La red de un método tal como queda en el lugar de su tarea: si es inmediata, lo son
+        sus primeras tareas."""
+        return immediate_start(sub) if leaf.immediate else sub
+
     def remainder(self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int) -> GroundNetwork:
         """Lo que queda en la red de una primitiva o una inline al aplicar su acción: nada."""
         return EMPTY
@@ -307,9 +310,8 @@ class HTNTask(GroundTask):
                     (a.variable, cast(float, a.new_value(state.values))) for a in base.numeric
                 )
                 sub = _with_captured(sub, captured)
-            if leaf.immediate:
-                sub = immediate_start(sub)
-            network = replace_at(state.network, path, sub)
+            assert isinstance(leaf, GroundTaskLeaf)
+            network = replace_at(state.network, path, self.placed(leaf, sub))
             return HTNState(state.facts, state.values, network, state.order), 0.0
         view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
         found = self._with_whens(base, view)
@@ -569,7 +571,7 @@ def _firsts(network: GroundNetwork, path: tuple[int, ...]) -> Iterator[Eligible]
             yield from _firsts(child, (*path, i))
             if not all(isinstance(leaf, GroundRunningLeaf) for leaf in leaves(child)):
                 break  # lo siguiente espera a que haya empezado todo lo de este
-    else:
+    else:  # un bloque sin orden, o lo que queda de una tarea con restricciones de tiempo
         for i, child in enumerate(network.children):
             yield from _firsts(child, (*path, i))
 
@@ -578,7 +580,7 @@ def replace_at(network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork
     """La red con lo que hay en ``path`` cambiado por ``sub`` (``EMPTY`` lo quita)."""
     if not path:
         return sub
-    assert isinstance(network, (GroundSequence, GroundPermutation, GroundOverlap))
+    assert not isinstance(network, (GroundTaskLeaf, GroundInlineLeaf))
     i = path[0]
     children = list(network.children)
     children[i] = replace_at(children[i], path[1:], sub)
@@ -593,7 +595,7 @@ def immediate_start(network: GroundNetwork) -> GroundNetwork:
         if not network.children:
             return network
         return GroundSequence((immediate_start(network.children[0]), *network.children[1:]))
-    return permutation(immediate_start(child) for child in network.children)
+    return rebuilt(network, [immediate_start(child) for child in network.children])
 
 
 def _uncaptured(action: GroundAction, captured: frozenset[int]) -> GroundAction:

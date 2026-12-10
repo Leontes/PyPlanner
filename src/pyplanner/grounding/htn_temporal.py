@@ -22,26 +22,55 @@ ordena, y puede usar un hecho antes de que exista).
 Cada hoja lleva los pasos que no pueden ir después de ella (``after``). No cuentan para comparar
 dos redes, como no cuenta la línea temporal para comparar dos estados.
 
+**Restricciones de tiempo** (``(<= ?end 10)``). Son aristas de la red temporal, en cualquier
+sentido; sus valores se evalúan al empezar la tarea. El inicio y el fin de una acción son los
+suyos. Una tarea compuesta es un intervalo que empieza con su método y contiene a sus subtareas:
+
+* sus límites superiores valen para todo lo que hay dentro. Mientras dura, la envuelve en la red
+  un :class:`~pyplanner.grounding.htn.GroundSpan`;
+* sus límites inferiores pueden alargarla más allá de sus subtareas. Lo que va detrás en ``( )``
+  espera a que acabe (en SIADEX, solo a sus subtareas).
+
+**Tareas inmediatas** (``! t``). ``t`` empieza en el instante en que acaba lo anterior, que se
+retrasa si hace falta; si lo anterior es un bloque, todo lo último de él acaba a la vez. Cada hoja
+lleva las acciones que acaban justo antes (``since``). Los métodos y las inlines, que son
+instantes, pasan las suyas, así que una rama de un bloque sin acciones pasa las de antes del
+bloque, que solo cuentan si no hay ninguna de dentro (``over``; en SIADEX no habría plan). Al
+principio del plan, ``t`` empieza en 0. Detrás de una tarea compuesta que sus restricciones pueden
+alargar, empieza cuando acaba el intervalo.
+
 **Sin separación.** Dos pasos que dependen uno de otro pueden coincidir en el tiempo, como en
 SIADEX: una acción puede empezar en el instante en que acaba la que consigue su condición. En
 PDDL 2.1 tiene que haber una separación entre ellos (``epsilon``). El orden de los pasos que
-coinciden es el del plan.
+coinciden es el del plan. Las comparaciones estrictas (``<``) dejan :data:`STRICT` de margen.
+
+**Sin perder planes.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
+descartar uno se puede perder un plan. Si la búsqueda agota la cola tras descartar alguno, el
+motor repite con :meth:`TemporalHTNTask.distinguishing`, que compara también lo que la línea
+temporal puede decidir más adelante (:meth:`TemporalHTNTask.schedule_key`): entonces, agotar la
+cola demuestra que no hay plan.
 """
 
+import math
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, cast
+from functools import cached_property
+from typing import Any, TypeGuard, cast
 
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding.htn import (
     EMPTY,
     GroundInlineLeaf,
     GroundNetwork,
-    GroundPermutation,
     GroundRunningLeaf,
     GroundSequence,
+    GroundSpan,
     GroundTaskLeaf,
+    GroundTimeConstraint,
     HTNGrounding,
+    StepBound,
     TaskKey,
+    leaves,
     rebuilt,
 )
 from pyplanner.grounding.htn_task import (
@@ -52,22 +81,31 @@ from pyplanner.grounding.htn_task import (
     _filled,
     _with_captured,
 )
-from pyplanner.grounding.numeric import variables_of
-from pyplanner.grounding.task import GroundAction, State
+from pyplanner.grounding.numeric import evaluate, variables_of
+from pyplanner.grounding.task import GroundAction, GroundTask, State
 from pyplanner.grounding.temporal import (
+    END_SNAP,
+    EPSILON,
     START_SNAP,
+    Edge,
     SnapInfo,
     TemporalState,
     TemporalStep,
     TemporalTask,
     Timeline,
+    _bounds,
     _snap_info,
 )
+
+#: El margen de una comparación estricta de una restricción de tiempo.
+STRICT = EPSILON
 
 
 class TemporalHTNState(HTNState, TemporalState):  # type: ignore[misc]  # las dos son State
     """Un estado jerárquico con su línea temporal. Se compara como :class:`HTNState`, sin la
-    línea temporal."""
+    línea temporal, y por ``schedule`` (ver :meth:`TemporalHTNTask.distinguishing`)."""
+
+    schedule: tuple[Any, ...]
 
     def __new__(
         cls,
@@ -76,11 +114,25 @@ class TemporalHTNState(HTNState, TemporalState):  # type: ignore[misc]  # las do
         network: GroundNetwork = EMPTY,
         order: tuple[int, ...] = (),
         source: "tuple[TemporalTask, State, int] | None" = None,
+        schedule: tuple[Any, ...] = (),
     ) -> "TemporalHTNState":
         self = cast("TemporalHTNState", super().__new__(cls, facts, values, network, order))
         self._timeline = None
         self._origin = source
+        self.schedule = schedule
+        if schedule:
+            self._hash = hash((self._hash, schedule))
         return self
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            super().__eq__(other)
+            and isinstance(other, TemporalHTNState)
+            and self.schedule == other.schedule
+        )
+
+    def __hash__(self) -> int:
+        return self._hash
 
     def __reduce__(self) -> tuple[type["TemporalHTNState"], tuple[Any, ...]]:
         # Solo el estado inicial de la tarea pasa a otros procesos, y su línea está vacía.
@@ -102,9 +154,14 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     Attributes:
         ends: las acciones de fin de cada acción durativa; las de inicio están en
             ``primitive``.
+        timings: las restricciones de tiempo de las tareas de las redes (ver
+            :attr:`~pyplanner.grounding.htn.GroundTaskLeaf.timing`).
+        exact: si los estados se comparan también por su línea temporal.
     """
 
     ends: dict[TaskKey, tuple[int, ...]] = field(default_factory=dict)
+    timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
+    exact: bool = False
 
     # --- Pasos ------------------------------------------------------------------------------
 
@@ -137,8 +194,12 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         """Al empezar una acción durativa, su tarea queda en curso."""
         if self.snaps[action].kind == START_SNAP:
             assert isinstance(leaf, GroundTaskLeaf)
-            return GroundRunningLeaf(leaf.key, ident=leaf.ident)
+            return GroundRunningLeaf(leaf.key, ident=leaf.ident, timing=leaf.timing)
         return EMPTY
+
+    def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork) -> GroundNetwork:
+        sub = super().placed(leaf, sub)
+        return sub if leaf.timing < 0 or sub == EMPTY else GroundSpan((sub,))
 
     def transition(self, state: State, action: GroundAction) -> tuple[State | None, float]:
         assert isinstance(state, HTNState)
@@ -147,9 +208,10 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         if found is None:
             return None, cost
         # La línea temporal solo se comprueba: se vuelve a calcular al expandir el estado.
-        after, _ = found
+        after, timeline = found
         source = (self, state, action.index)
-        return TemporalHTNState(*after, after.network, after.order, source), cost
+        key = self.schedule_key(after.network, timeline) if self.exact else ()
+        return TemporalHTNState(*after, after.network, after.order, source, key), cost
 
     def apply(self, state: State, action: GroundAction) -> TemporalState | None:
         return cast("TemporalState | None", self.transition(state, action)[0])
@@ -167,18 +229,42 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         path, leaf = self.locate(state.network, base.index, k)
         timeline = state.timeline if isinstance(state, TemporalState) else Timeline()
         step = len(timeline.earliest)
+        limits = self._limits(leaf, state.values)
+        if limits is None:
+            return None  # una restricción de tiempo no está definida
+        reads = self.timing_reads[leaf.timing] if _timed(leaf) else ()
+        spans = list(_spans(state.network, path))
+        edges = [*_starting(leaf, step)]
         instance = self.instances.get(base.index)
         if instance is not None:  # un método: no cambia los hechos
-            sub = instance.network
+            placed = (
+                self.placed(leaf, instance.network) if isinstance(leaf, GroundTaskLeaf) else EMPTY
+            )
             if base.numeric:
                 captured = tuple(
                     (a.variable, cast(float, a.new_value(state.values))) for a in base.numeric
                 )
-                sub = _with_captured(sub, captured)
-            extended = self._extend(timeline, state, state, base.index, None, leaf.after)
+                placed = _with_captured(placed, captured)
+            edges += limits.of_interval(step, spans)
+            extended = self._extend(timeline, state, state, base.index, None, edges, reads)
             if extended is None:
                 return None
-            network = advanced(state.network, path, sub, step)
+            if isinstance(placed, GroundSpan) and _timed(leaf):
+                placed = replace(
+                    placed,
+                    deadline=limits.end[1],
+                    length=limits.duration[1],
+                    stretched=limits.stretch,
+                    anchor=step,
+                )
+            network = advanced(
+                state.network,
+                path,
+                preceded(placed, Passed(((step, 0.0),), leaf.since)),
+                Passed(((step, 0.0), *limits.after(step)), limits.since(step, leaf.since))
+                if placed == EMPTY or limits.stretch
+                else None,
+            )
             return HTNState(state.facts, state.values, network, state.order), extended[0]
         view: State = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
         found = self._with_whens(base, view)
@@ -192,7 +278,31 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         successor = self._settled(before, successor, base.index)
         if successor is None:
             return None
-        extended = self._extend(timeline, before, successor, base.index, applied, leaf.after)
+        snap = self.snaps[base.index]
+        remainder = self.remainder(leaf, base.index)
+        if snap.kind == START_SNAP:
+            lengths = _bounds(
+                self.durative[snap.durative].start_bounds, before.values, self.epsilon
+            )
+            if lengths is None:
+                return None
+            low = max(lengths[0], limits.duration[0])
+            high = min(lengths[1], limits.duration[1])
+            edges += limits.of_start(step, low, high)
+            edges += _inside(step, spans, low)
+            assert isinstance(remainder, GroundRunningLeaf)
+            remainder = replace(remainder, limits=(*limits.end, *limits.duration))
+        elif snap.kind == END_SNAP:
+            assert isinstance(leaf, GroundRunningLeaf)
+            first, last, low, high = leaf.limits
+            begin = timeline.running[snap.durative][0]
+            edges += _between(0, step, first, last)
+            edges += _between(begin, step, low, high)
+            edges += _inside(step, spans, 0.0)
+        else:  # una acción sin duración o una inline, que no tiene restricciones
+            edges += limits.of_start(step, limits.duration[0], min(0.0, limits.duration[1]))
+            edges += _inside(step, spans, 0.0)
+        extended = self._extend(timeline, before, successor, base.index, applied, edges, reads)
         if extended is None:
             return None
         new, linear_values = extended
@@ -202,9 +312,88 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             for variable, value in linear_values.items():
                 updated[variable] = value
             values = tuple(updated)
-        network = advanced(state.network, path, self.remainder(leaf, base.index), step)
+        done = None
+        if remainder == EMPTY:
+            own: tuple[StepBound, ...] = ((step, 0.0),)
+            done = Passed(own, leaf.since if isinstance(leaf, GroundInlineLeaf) else own)
+        network = advanced(state.network, path, remainder, done)
         order = self._next_order(state, view, base, successor.facts, extra)
         return HTNState(successor.facts, _emptied(values, leaf), network, order), new
+
+    def _limits(
+        self, leaf: GroundTaskLeaf | GroundInlineLeaf, values: tuple[float | None, ...]
+    ) -> "Limits | None":
+        """Lo que piden las restricciones de tiempo de una tarea que empieza, con sus valores en
+        este momento; ``None`` si alguno no está definido."""
+        if not _timed(leaf):
+            return UNLIMITED
+        found = {"start": (0.0, math.inf), "end": (0.0, math.inf), "duration": (0.0, math.inf)}
+        for constraint in self.timings[leaf.timing]:
+            value = evaluate(constraint.value, values)
+            if value is None:
+                return None
+            low, high = found[constraint.variable]
+            if constraint.comparator in ("=", ">=", ">"):
+                low = max(low, value + (STRICT if constraint.comparator == ">" else 0.0))
+            if constraint.comparator in ("=", "<=", "<"):
+                high = min(high, value - (STRICT if constraint.comparator == "<" else 0.0))
+            found[constraint.variable] = (low, high)
+        return Limits(**found)
+
+    @cached_property
+    def timing_reads(self) -> tuple[tuple[int, ...], ...]:
+        """Las variables que leen las restricciones de cada tarea (como en ``SnapInfo``)."""
+        return tuple(
+            tuple(sorted({-(v + 1) for c in group for v in variables_of(c.value)}))
+            for group in self.timings
+        )
+
+    # --- Estados que se distinguen por su línea temporal ---------------------------------------
+
+    def distinguishing(self) -> GroundTask | None:
+        """La misma tarea con los estados comparados también por su línea temporal (``None`` si
+        ya lo están o si depende de un programa lineal)."""
+        if self.exact or self.linear is not None:
+            return None
+        return replace(self, exact=True)
+
+    def unsolvability_caveat(self, lost_paths: bool) -> str | None:
+        return None if self.exact else super().unsolvability_caveat(lost_paths)
+
+    def schedule_key(self, network: GroundNetwork, timeline: Timeline) -> tuple[Any, ...]:
+        """Todo lo que la línea temporal puede decidir más adelante: qué pasos se pueden volver a
+        nombrar (los últimos que han cambiado o leído cada hecho o variable, los inicios de lo
+        que está en curso y los que llevan las hojas de la red) y la distancia mínima entre cada
+        dos de ellos, que resume el resto de la red temporal. Dos estados iguales con la misma
+        clave tienen los mismos planes por delante."""
+        numbers: dict[int, int] = {0: 0}
+
+        def number(step: int) -> int:
+            return numbers.setdefault(step, len(numbers))
+
+        roles: list[Any] = [(key, number(step)) for key, step in sorted(timeline.changer.items())]
+        roles += [(index, number(run[0])) for index, run in sorted(timeline.running.items())]
+        for leaf in leaves(network):
+            roles.append([(number(i), w) for i, w in leaf.after])
+            roles.append([(number(i), w, i in leaf.over) for i, w in leaf.since])
+        roles += [number(span.anchor) for span in _all_spans(network)]
+        for key, readers in sorted(timeline.readers.items()):
+            ordered = sorted(readers, key=lambda i: (timeline.earliest[i], numbers.get(i, i)))
+            roles.append((key, [number(i) for i in ordered]))
+        steps = sorted(numbers, key=numbers.__getitem__)
+        distances = []
+        for step in steps:
+            reached = {step: 0.0}
+            pending = [step]
+            while pending:
+                node = pending.pop()
+                for successor, weight in timeline.out[node]:
+                    time = reached[node] + weight
+                    if time > reached.get(successor, -math.inf) + 1e-9:
+                        reached[successor] = time
+                        pending.append(successor)
+            distances.append(tuple(round(reached.get(other, -math.inf), 6) for other in steps))
+        return (_frozen(roles), tuple(distances))
 
     # --- El plan en el tiempo ------------------------------------------------------------------
 
@@ -244,11 +433,25 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
     """La tarea de búsqueda de un grounding jerárquico con acciones durativas."""
     values: dict[str, Any] = {f.name: getattr(temporal, f.name) for f in fields(TemporalTask)}
     assert len(temporal.actions) == len(grounding.task.actions)
+    if temporal.linear is not None and any(
+        variables_of(constraint.value) & temporal.linear.symbolic
+        for group in grounding.timings
+        for constraint in group
+    ):
+        raise UnsupportedFeatureError(
+            "todavía no se admite una restricción de tiempo con un valor que depende de cuándo "
+            "ocurren las acciones"
+        )
     control = grounding.control
     init = temporal.init
     order = control.initial_order(init.facts) if control is not None else ()
     values.update(
-        init=TemporalHTNState(init.facts, init.values, GroundTaskLeaf(grounding.root), order),
+        init=TemporalHTNState(
+            init.facts,
+            init.values,
+            GroundTaskLeaf(grounding.root, since=((0, 0.0),)),  # detrás del principio del plan
+            order,
+        ),
         snaps=tuple(
             _hierarchical_snap(grounding, temporal, action, snap)
             for action, snap in zip(grounding.task.actions, temporal.snaps, strict=True)
@@ -266,6 +469,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         control=control,
         when_effects=grounding.when_effects,
         ends=dict(grounding.ends),
+        timings=grounding.timings,
     )
 
 
@@ -300,51 +504,191 @@ def _hierarchical_snap(
     )
 
 
+# --- Restricciones de tiempo --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Entre qué valores tienen que estar el inicio, el fin y la duración de una tarea."""
+
+    start: tuple[float, float] = (0.0, math.inf)
+    end: tuple[float, float] = (0.0, math.inf)
+    duration: tuple[float, float] = (0.0, math.inf)
+
+    @property
+    def stretch(self) -> bool:
+        """Si una tarea compuesta puede acabar después que sus subtareas para cumplirlas."""
+        return self.end[0] > 0 or self.duration[0] > 0
+
+    def of_start(self, step: int, low: float, high: float) -> Iterator[Edge]:
+        """Lo que piden al empezar en ``step`` una acción que dura entre ``low`` y ``high``."""
+        if low > high:
+            yield (0, 0, math.inf)  # no se puede
+            return
+        yield from _between(0, step, *self.start)
+        yield from _between(0, step, self.end[0] - high, self.end[1] - low)
+
+    def of_interval(self, step: int, spans: Iterable[GroundSpan]) -> Iterator[Edge]:
+        """Lo que piden al empezar en ``step`` una tarea compuesta: que quepa un fin, entre lo
+        que le piden sus límites inferiores y lo que dejan los superiores, los suyos y los de los
+        intervalos que la contienen."""
+        yield from _between(0, step, *self.start)
+        lower = [(step, self.duration[0]), (0, self.end[0])]
+        upper = [(step, self.duration[1]), (0, self.end[1])]
+        for span in spans:
+            upper += [(span.anchor, span.length), (0, span.deadline)]
+        for i, low in lower:
+            for j, high in upper:
+                if high < math.inf:
+                    yield (i, j, low - high)
+
+    def after(self, step: int) -> tuple[StepBound, ...]:
+        """Los límites inferiores del fin de una tarea compuesta que empieza en ``step``."""
+        return tuple(b for b in ((step, self.duration[0]), (0, self.end[0])) if b[1] > 0)
+
+    def since(self, step: int, before: tuple[StepBound, ...]) -> tuple[StepBound, ...]:
+        """Cuándo acaba, como tarde, una tarea compuesta sin acciones, o alargada: con lo que la
+        precede (``before``) o, si se puede alargar, con sus límites superiores."""
+        if not self.stretch:
+            return before
+        bounds = ((step, self.duration[1]), (0, self.end[1]))
+        return tuple(b for b in bounds if b[1] < math.inf)
+
+
+UNLIMITED = Limits()
+
+
+def _timed(leaf: GroundTaskLeaf | GroundInlineLeaf) -> TypeGuard[GroundTaskLeaf]:
+    """``True`` si es una tarea con restricciones de tiempo que todavía no ha empezado."""
+    return (
+        isinstance(leaf, GroundTaskLeaf)
+        and leaf.timing >= 0
+        and not isinstance(leaf, GroundRunningLeaf)
+    )
+
+
+def _between(i: int, j: int, low: float, high: float) -> Iterator[Edge]:
+    """``low ≤ t_j − t_i ≤ high``."""
+    if low > 0:
+        yield (i, j, low)
+    if high < math.inf:
+        yield (j, i, -high)
+
+
+def _starting(leaf: GroundTaskLeaf | GroundInlineLeaf, step: int) -> Iterator[Edge]:
+    """Lo que pone la red al empezar una tarea en ``step``: detrás de lo que la precede y, si es
+    inmediata, justo detrás."""
+    for i, weight in leaf.after:
+        yield (i, step, weight)
+    if leaf.immediate:
+        last = [bound for bound in leaf.since if bound[0] not in leaf.over]
+        for i, weight in last or leaf.since:
+            yield (step, i, -weight)
+
+
+def _inside(step: int, spans: Iterable[GroundSpan], remaining: float) -> Iterator[Edge]:
+    """El paso, y lo que le queda (``remaining``), dentro de los intervalos que lo contienen."""
+    for span in spans:
+        if span.length < math.inf:
+            yield (step, span.anchor, remaining - span.length)
+        if span.deadline < math.inf:
+            yield (step, 0, remaining - span.deadline)
+
+
 # --- La red en el tiempo ----------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Passed:
+    """Lo que sabe de los pasos anteriores lo que va detrás de una tarea: los que no pueden ir
+    después, y con cuánto (``after``), y los que acaban justo antes (``since``)."""
+
+    after: tuple[StepBound, ...]
+    since: tuple[StepBound, ...]
+
+
+def _spans(network: GroundNetwork, path: tuple[int, ...]) -> Iterator[GroundSpan]:
+    """Los intervalos que contienen la tarea de ``path``."""
+    for i in path:
+        assert not isinstance(network, (GroundTaskLeaf, GroundInlineLeaf))
+        if isinstance(network, GroundSpan):
+            yield network
+        network = network.children[i]
+
+
+def _all_spans(network: GroundNetwork) -> Iterator[GroundSpan]:
+    if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        return
+    if isinstance(network, GroundSpan):
+        yield network
+    for child in network.children:
+        yield from _all_spans(child)
+
+
 def advanced(
-    network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork, step: int
+    network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork, passed: Passed | None
 ) -> GroundNetwork:
-    """La red tras el paso ``step`` en la tarea de ``path``, de la que queda ``sub``: las
-    primeras tareas de ``sub``, o las que iban detrás si no queda nada, no pueden ir antes que
-    ese paso."""
-    return _advanced(network, path, sub, step)[0]
+    """La red con ``sub`` en el lugar de la tarea de ``path``, y con ``passed`` en lo que va
+    detrás de ella en el ``( )`` más cercano que tenga algo detrás."""
+    return _advanced(network, path, sub, passed)[0]
 
 
 def _advanced(
-    network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork, step: int
-) -> tuple[GroundNetwork, bool]:
-    """La red y si todavía hay que decírselo a lo que vaya detrás de ella."""
+    network: GroundNetwork, path: tuple[int, ...], sub: GroundNetwork, passed: Passed | None
+) -> tuple[GroundNetwork, Passed | None]:
+    """La red y lo que todavía hay que decir a lo que vaya detrás de ella."""
     if not path:
-        if sub == EMPTY:
-            return sub, True
-        return (sub if isinstance(sub, GroundRunningLeaf) else _preceded(sub, step)), False
+        return sub, passed
     assert not isinstance(network, (GroundTaskLeaf, GroundInlineLeaf))
     i = path[0]
     children = list(network.children)
-    children[i], pending = _advanced(children[i], path[1:], sub, step)
-    if pending and isinstance(network, GroundSequence) and i + 1 < len(children):
-        children[i + 1] = _preceded(children[i + 1], step)
-        pending = False
-    return rebuilt(network, children), pending
+    children[i], passed = _advanced(children[i], path[1:], sub, passed)
+    if passed is not None:
+        if isinstance(network, GroundSequence) and i + 1 < len(children):
+            children[i + 1] = preceded(children[i + 1], passed)
+            children[i + 2 :] = [_past(child, passed) for child in children[i + 2 :]]
+            passed = None
+        elif isinstance(network, GroundSpan) and network.stretched:
+            # Lo de detrás va justo detrás del intervalo, no de lo que hay dentro.
+            passed = Passed(passed.after, ())
+    return rebuilt(network, children), passed
 
 
-def _preceded(network: GroundNetwork, step: int) -> GroundNetwork:
-    """La red con sus primeras tareas detrás del paso ``step``."""
+def preceded(network: GroundNetwork, passed: Passed) -> GroundNetwork:
+    """La red con sus primeras tareas detrás de ``passed``."""
     if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
-        return replace(network, after=(*network.after, step))
+        return replace(
+            network, after=(*network.after, *passed.after), since=(*network.since, *passed.since)
+        )
     if isinstance(network, GroundSequence):
         if not network.children:
             return network
-        return GroundSequence((_preceded(network.children[0], step), *network.children[1:]))
-    children = tuple(_preceded(child, step) for child in network.children)
-    if isinstance(network, GroundPermutation):
-        return GroundPermutation(children)  # el orden canónico no depende de los pasos
-    return replace(network, children=children)
+        first, *rest = network.children
+        return GroundSequence((preceded(first, passed), *(_past(c, passed) for c in rest)))
+    # El orden canónico de un bloque no depende de los pasos.
+    return replace(network, children=tuple(preceded(c, passed) for c in network.children))
+
+
+def _past(network: GroundNetwork, passed: Passed) -> GroundNetwork:
+    """La red con ``passed.since`` como lo que va antes del elemento que la precede."""
+    if not passed.since:
+        return network
+    if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        return replace(network, over=(*network.over, *(i for i, _ in passed.since)))
+    if isinstance(network, GroundSequence):
+        if not network.children:
+            return network
+        return GroundSequence((_past(network.children[0], passed), *network.children[1:]))
+    return replace(network, children=tuple(_past(c, passed) for c in network.children))
+
+
+def _frozen(value: Any) -> Any:
+    return tuple(map(_frozen, value)) if isinstance(value, (list, tuple)) else value
 
 
 __all__ = [
+    "Limits",
+    "Passed",
     "TemporalHTNState",
     "TemporalHTNTask",
     "TimedStep",

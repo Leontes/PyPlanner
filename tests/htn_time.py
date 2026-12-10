@@ -12,13 +12,20 @@ instantes, las duraciones y la descomposición) y busca un orden de sus sucesos 
   los estados que hay entre el inicio y el fin de su acción. Los sucesos de un mismo instante
   pueden ir en cualquier orden.
 * **Una acción no se solapa consigo misma** (con los mismos argumentos), como en PDDL 2.1.
+* **Restricciones de tiempo:** una tarea compuesta es un intervalo, desde su método, que contiene
+  a sus subtareas; lo que va detrás en ``( )`` espera a su fin. Tiene que haber unos instantes
+  para los métodos y los fines de las compuestas que lo cumplan todo.
+* **Tareas inmediatas:** empiezan justo cuando acaba lo anterior (si es un bloque, todo lo último
+  de él a la vez; si sus restricciones lo alargan, el intervalo), y entre medias no va nada. En
+  ``[ ]`` no les toca hasta que ha empezado todo lo de los elementos anteriores.
 
 Admite lo que usan las pruebas: sin cortes, efectos condicionales ni inlines que hagan algo.
 """
 
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from itertools import permutations, product
+from itertools import pairwise, permutations, product
 from typing import Any
 
 from pyplanner.loader.ast import (
@@ -38,7 +45,7 @@ from pyplanner.loader.ast import (
     Number,
     NumericEffect,
     Or,
-    Permutation,
+    Parallel,
     Problem,
     Sequence,
     TaskCall,
@@ -84,6 +91,8 @@ class Event:
     before: set[int] = field(default_factory=set)
     #: La acción durativa que empieza.
     starts: tuple[str, tuple[str, ...]] | None = None
+    #: La tarea que empieza con él.
+    opens: int = -1
 
 
 class Checker:
@@ -189,12 +198,14 @@ class Checker:
                 events.append(
                     Event(step.time, [(action.precondition, binding)], [(action.effect, binding)])
                 )
+                events[-1].opens = step.ident
                 inside[step.ident] = {len(events) - 1}
                 continue
             durative = self.durative[step.name]
             binding = _bound(durative.parameters, step.args)
             start, end = Event(step.time), Event(step.time + step.duration)
             start.starts = (step.name, step.args)
+            start.opens = step.ident
             end.before = {len(events)}
             invariants[len(events)] = []
             for item in _flat(durative.condition):
@@ -219,7 +230,7 @@ class Checker:
         def descend(ident: int) -> set[int]:
             if ident not in inside:
                 node = by_ident[ident]
-                events.append(Event(None))
+                events.append(Event(None, opens=ident))
                 point = len(events) - 1
                 found = {point}
                 for child in node.subtasks:
@@ -234,16 +245,16 @@ class Checker:
             descend(ident)
         point_of = {ident: min(inside[ident] - _below(by_ident, inside, ident)) for ident in placed}
         assert self.problem.tasks_goal is not None
-        choices: list[list[tuple[Any, Binding, tuple[int, ...], Any, int | None]]] = []
-        for children, network, binding, precondition, point, free in [
-            (root, self.problem.tasks_goal, {}, And(), None, self.problem.goal_variables),
+        choices: list[list[tuple[Any, Binding, tuple[int, ...], Any, int]]] = []
+        for children, network, binding, precondition, parent, free in [
+            (root, self.problem.tasks_goal, {}, And(), -1, self.problem.goal_variables),
             *(
                 (
                     node.subtasks,
                     method.network,
                     _bound(self.tasks[node.name].parameters, node.args),
                     method.precondition,
-                    point_of[node.ident],
+                    node.ident,
                     method.variables,
                 )
                 for node in nodes
@@ -251,45 +262,57 @@ class Checker:
                 if method.name == node.method
             ),
         ]:
-            options: list[tuple[Any, Binding, tuple[int, ...], Any, int | None]] = []
+            options: list[tuple[Any, Binding, tuple[int, ...], Any, int]] = []
             for full in self.bindings(free, binding):
                 for order in permutations(children):
                     if _matches(network, order, full, shown):
-                        options.append((network, full, order, precondition, point))
+                        options.append((network, full, order, precondition, parent))
             choices.append(options)
         return any(
-            self._valid(events, invariants, durations, inside, choice)
+            self._valid(events, invariants, durations, inside, point_of, choice)
             for choice in product(*choices)
         )
 
     def _valid(
-        self, events: Any, invariants: Any, durations: Any, inside: Any, choice: Any
+        self, events: Any, invariants: Any, durations: Any, inside: Any, points: Any, choice: Any
     ) -> bool:
         before = [set(event.before) for event in events]
         conditions = [list(event.condition) for event in events]
-        for network, binding, order, precondition, point in choice:
+        for network, binding, order, precondition, parent in choice:
             for first, second in _precedences(network, list(order)):
                 for a in inside[first]:
                     for b in inside[second]:
                         before[b].add(a)
-            if point is not None:
-                conditions[point].append((precondition, binding))
+            if parent >= 0:
+                conditions[points[parent]].append((precondition, binding))
+        times = _Times(self, events, inside, points, choice)
+        if not times.possible(()):
+            return False
         count = len(events)
-        seen: set[tuple[int, World]] = set()
+        seen: set[Any] = set()
 
-        def search(done: int, world: World) -> bool:
+        def search(done: int, world: World, path: tuple[int, ...]) -> bool:
             if done == (1 << count) - 1:
-                return self.holds(self.problem.goal, {}, world)
-            if (done, world) in seen:
+                return self.holds(self.problem.goal, {}, world) and times.possible(path)
+            # Si nada depende de los instantes libres, el orden de los pasos anteriores da igual.
+            key = (done, world, path if times.free else ())
+            if key in seen:
                 return False
-            seen.add((done, world))
+            seen.add(key)
             pending = [i for i in range(count) if not done >> i & 1]
-            now = min((events[i].time for i in pending if events[i].time is not None), default=0.0)
-            for i in pending:
+            now = min(
+                (events[i].time for i in pending if events[i].time is not None), default=math.inf
+            )
+            ready = [i for i in pending if all(done >> j & 1 for j in before[i])]
+            urgent = [
+                i
+                for i in ready
+                if events[i].opens in times.immediate
+                and all(done >> j & 1 for j in times.immediate[events[i].opens])
+            ]
+            for i in urgent or ready:
                 event = events[i]
                 if event.time is not None and event.time > now + TOLERANCE:
-                    continue
-                if any(not done >> j & 1 for j in before[i]):
                     continue
                 if not all(self.holds(c, b, world) for c, b in conditions[i]):
                     continue
@@ -305,18 +328,126 @@ class Checker:
                 ):
                     continue
                 after = self.apply(event.effect, world)
+                now_done = done | 1 << i
                 running = [
-                    k
-                    for k in invariants
-                    if (done | 1 << i) >> k & 1 and not (done | 1 << i) >> (k + 1) & 1
+                    k for k in invariants if now_done >> k & 1 and not now_done >> (k + 1) & 1
                 ]
                 if all(self.holds(c, b, after) for k in running for c, b in invariants[k]) and (
-                    search(done | 1 << i, after)
+                    search(now_done, after, (*path, i))
                 ):
                     return True
             return False
 
-        return search(0, self.init)
+        return search(0, self.init, ())
+
+
+class _Times:
+    """Los instantes que el plan no dice (los de los métodos y los fines de las tareas
+    compuestas) y lo que les piden la red, las restricciones de tiempo y ``!``."""
+
+    def __init__(
+        self, checker: Checker, events: Any, inside: Any, points: Any, choice: Any
+    ) -> None:
+        #: Desigualdades ``t_b ≥ t_a + w`` entre los sucesos (por su posición), los fines de las
+        #: tareas compuestas (``("fin", tarea)``) y el principio del plan (``"origen"``).
+        self.bounds: list[tuple[Any, Any, float]] = []
+        #: Las tareas inmediatas, también las que lo son por la suya, y los sucesos que tienen
+        #: que ir antes para que les toque (los inicios de lo anterior en ``[ ]``).
+        self.immediate: dict[int, set[int]] = {}
+        #: Si el orden de los métodos entre los demás sucesos puede importar.
+        self.free = False
+        self.variables: list[Any] = ["origen", *range(len(events)), *(("fin", i) for i in points)]
+        bounds = self.bounds
+        for i, event in enumerate(events):
+            bounds.append(("origen", i, event.time or 0.0))
+            if event.time is not None:
+                bounds.append((i, "origen", -event.time))
+        for ident in points:
+            bounds += [(e, ("fin", ident), 0.0) for e in inside[ident]]
+        networks = {parent: (network, order, b) for network, b, order, _, parent in choice}
+
+        def end(ident: int) -> Any:
+            return ("fin", ident) if ident in points else max(inside[ident])
+
+        def walk(
+            network: Any,
+            order: list[int],
+            binding: Binding,
+            last: Any,
+            now: bool,
+            earlier: set[int],
+        ) -> Any:
+            """Lo último que acaba en la red, o ``last``, lo último de antes, si no hace nada."""
+            if isinstance(network, Inline):
+                return last
+            if isinstance(network, TaskCall):
+                (ident,) = order
+                begin = points.get(ident, min(inside[ident]))
+                if network.immediate or now:
+                    self.immediate[ident] = earlier
+                    self.free = True
+                    for item in last:
+                        bounds.extend([(item, begin, 0.0), (begin, item, 0.0)])
+                stretched = False
+                for item in network.constraints:
+                    value = checker.value(item.value, binding, checker.init)
+                    a, b = {
+                        "start": ("origen", begin),
+                        "end": ("origen", end(ident)),
+                        "duration": (begin, end(ident)),
+                    }[item.variable]
+                    if item.comparator in ("=", ">="):
+                        bounds.append((a, b, value))
+                        stretched |= item.variable != "start"
+                    if item.comparator in ("=", "<="):
+                        bounds.append((b, a, -value))
+                    self.free = True
+                if ident not in points:
+                    return [end(ident)]
+                inner, children, own = networks[ident]
+                found = walk(inner, list(children), own, last, network.immediate or now, earlier)
+                bounds.extend((end(c), end(ident), 0.0) for c in children if c in points)
+                return [end(ident)] if stretched else found
+            groups = []
+            for child in network.children:
+                size = sum(1 for _ in _calls(child))
+                groups.append((child, order[:size]))
+                order = order[size:]
+            if not isinstance(network, Sequence):
+                each = []
+                for child, group in groups:
+                    each.append(walk(child, group, binding, last, now, earlier))
+                    if isinstance(network, Parallel):
+                        started = {e for i in group for e in inside[i] if events[e].opens >= 0}
+                        earlier = earlier | started
+                return [item for items in each if items is not last for item in items] or last
+            done: list[int] = []
+            for i, (child, group) in enumerate(groups):
+                for first in done:
+                    if first in points:
+                        bounds.extend(
+                            (end(first), e, 0.0) for other in group for e in inside[other]
+                        )
+                last = walk(child, group, binding, last, now and i == 0, earlier)
+                done += group
+            return last
+
+        network, order, binding = networks[-1]
+        walk(network, list(order), binding, ["origen"], False, set())
+
+    def possible(self, path: tuple[int, ...]) -> bool:
+        """``True`` si hay unos instantes que lo cumplan todo, con los sucesos en ese orden."""
+        bounds = [*self.bounds, *((a, b, 0.0) for a, b in pairwise(path))]
+        times = dict.fromkeys(self.variables, 0.0)
+        for _ in range(len(times) + 1):
+            changed = False
+            for a, b, weight in bounds:
+                if times[a] + weight > times[b] + TOLERANCE:
+                    times[b] = times[a] + weight
+                    changed = True
+            if not changed:
+                return True
+        return False
 
 
 def _satisfies(comparator: str, length: float, value: float) -> bool:
@@ -441,4 +572,4 @@ def _decompositions(checker: Checker) -> Iterator[tuple[Any, list[Node], tuple[i
             yield calls, nodes, root
 
 
-__all__ = ["Checker", "Node", "Permutation", "Step", "best_makespan"]
+__all__ = ["Checker", "Node", "Step", "best_makespan"]

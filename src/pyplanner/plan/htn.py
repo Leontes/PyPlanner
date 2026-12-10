@@ -37,7 +37,7 @@ from pyplanner.grounding.htn import (
     GroundTaskLeaf,
     leaves,
 )
-from pyplanner.grounding.htn_task import HTNState, HTNTask, immediate_start, replace_at
+from pyplanner.grounding.htn_task import HTNState, HTNTask, replace_at
 
 
 @dataclass(frozen=True)
@@ -95,8 +95,6 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
             continue
         assert isinstance(leaf, GroundTaskLeaf)
         sub = _tagged(instance.network, idents)
-        if leaf.immediate:
-            sub = immediate_start(sub)
         subtasks = tuple(item.ident for item in leaves(sub) if isinstance(item, GroundTaskLeaf))
         name, args = leaf.key
         if leaf.ident == root_leaf.ident:
@@ -116,7 +114,7 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
                     subtasks,
                 )
             )
-        network = replace_at(network, path, sub)
+        network = replace_at(network, path, task.placed(leaf, sub))
 
     def expand(idents: tuple[int, ...]) -> tuple[int, ...]:
         return tuple(

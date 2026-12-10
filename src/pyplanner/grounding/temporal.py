@@ -726,6 +726,10 @@ class SnapInfo:
     time: float = 0.0
 
 
+#: Una arista de la red temporal: ``(i, j, w)`` es ``t_j ≥ t_i + w``.
+Edge = tuple[int, int, float]
+
+
 class Timeline:
     """Planificación en el tiempo de los pasos de un estado (inmutable).
 
@@ -1068,13 +1072,16 @@ class TemporalTask(GroundTask):
         after: State,
         action: int,
         applied: GroundAction | None = None,
-        preceding: Iterable[int] = (),
+        edges: Iterable[Edge] = (),
+        extra_reads: Iterable[int] = (),
     ) -> tuple[Timeline, dict[int, float]] | None:
         """Añade el paso a la línea temporal. Devuelve la nueva línea y los valores de las
         variables lineales según el programa lineal, o ``None`` si es inconsistente.
 
-        ``applied`` es la acción que se ha aplicado, si no es la de la tarea (con los ``when``
-        que aplica la búsqueda jerárquica); ``preceding``, pasos que no pueden ir después."""
+        La búsqueda jerárquica da además ``applied``, la acción que se ha aplicado si no es la
+        de la tarea (con los ``when`` que aplica la búsqueda); ``edges``, aristas entre pasos,
+        en cualquier sentido, contando el nuevo, y ``extra_reads``, lo que lee el paso además
+        de lo que lee su acción."""
         snap = self.snaps[action]
         epsilon = self.epsilon
         step = len(timeline.earliest)
@@ -1084,10 +1091,14 @@ class TemporalTask(GroundTask):
             if i != step and incoming.get(i, -math.inf) < weight:
                 incoming[i] = weight
 
-        for i in preceding:
-            after_step(i, 0.0)
+        others: list[Edge] = []
+        for edge in edges:
+            if edge[1] == step and edge[0] != step:
+                after_step(edge[0], edge[2])
+            else:
+                others.append(edge)
         model = self.linear
-        reads = snap.reads
+        reads = (*snap.reads, *extra_reads) if extra_reads else snap.reads
         writes = frozenset(-key - 1 for key in snap.writes if key < 0)
         if model is not None and timeline.linear is not None:
             # Un paso que cambia una variable de una invariante lineal en curso la comprueba
@@ -1189,6 +1200,11 @@ class TemporalTask(GroundTask):
                 again = max((earliest[i] + w for i, w in incoming.items()), default=0.0)
                 if again > earliest[step] + _TOLERANCE:
                     return None
+        for edge in others:
+            moved = _tighten(earliest, out, edge)
+            if moved is None:
+                return None
+            propagated = propagated or moved
 
         linear = timeline.linear
         linear_values: dict[int, float] = {}
@@ -1305,6 +1321,30 @@ def _bounds(
     if lower > upper + _TOLERANCE:
         return None
     return lower, upper
+
+
+def _tighten(
+    earliest: list[float], out: list[tuple[tuple[int, float], ...]], edge: Edge
+) -> bool | None:
+    """Añade la arista ``t_j ≥ t_i + w`` a una red consistente y propaga: ``True`` si ha
+    retrasado algún paso, ``None`` si la red deja de ser consistente. Un ciclo positivo tiene que
+    pasar por la arista nueva, así que aparece como un retraso de ``i`` (o del origen)."""
+    origin, target, weight = edge
+    if origin == target:
+        return None if weight > _TOLERANCE else False
+    out[origin] = (*out[origin], (target, weight))
+    pending = [(target, earliest[origin] + weight)]
+    moved = False
+    while pending:
+        node, time = pending.pop()
+        if time <= earliest[node] + _TOLERANCE:
+            continue
+        if node in (0, origin):
+            return None
+        earliest[node] = time
+        moved = True
+        pending.extend((successor, time + w) for successor, w in out[node])
+    return moved
 
 
 def _propagate(

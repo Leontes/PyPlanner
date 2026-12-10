@@ -335,15 +335,18 @@ def _relaxed_fixpoint(
     return instances, reached, reachable
 
 
-def relaxed_instances(domain: Domain, problem: Problem) -> set[tuple[str, tuple[str, ...]]]:
+def relaxed_instances(
+    domain: Domain, problem: Problem, extra_targeted: frozenset[str] = frozenset()
+) -> set[tuple[str, tuple[str, ...]]]:
     """Las instancias de las acciones alcanzables en la relajación (nombre y argumentos), sin
     construir la tarea.
 
     Es para los análisis que solo necesitan saber qué instancias hay (como la composición
     relajada de las tareas HPDL), con muchos hechos auxiliares: construir sus acciones
-    instanciadas costaría mucha más memoria.
+    instanciadas costaría mucha más memoria. ``extra_targeted``, como en
+    :func:`ground_with_context`.
     """
-    setup = _prepare(domain, problem, frozenset())
+    setup = _prepare(domain, problem, extra_targeted)
     instances, reached, _ = _relaxed_fixpoint(
         _schemas(domain), setup.normalizer, setup.universe, setup.init, compact=True
     )

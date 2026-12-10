@@ -41,6 +41,7 @@ intercalado. Con acciones durativas, ``[ ]`` es un bloque que se solapa (:class:
 realiza con su fin, que exige su inicio; una instancia vale si lo son los dos.
 """
 
+import math
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import cached_property
@@ -61,6 +62,7 @@ from pyplanner.grounding.htn_control import (
     cut_predicates,
     has_control,
 )
+from pyplanner.grounding.numeric import NumExpr
 from pyplanner.grounding.task import GroundAction, GroundTask
 from pyplanner.grounding.temporal import (
     CompiledDomain,
@@ -131,6 +133,9 @@ TaskKey = tuple[str, tuple[str, ...]]
 #: :func:`permutation`): se compara sin construir textos.
 OrderKey = tuple[Any, ...]
 
+#: Un paso de la línea temporal y cuánto tiempo, por lo menos o como mucho, va después de él.
+StepBound = tuple[int, float]
+
 
 @dataclass(frozen=True)
 class GroundTaskLeaf:
@@ -143,18 +148,28 @@ class GroundTaskLeaf:
     key: TaskKey
     immediate: bool = False
     ident: int = field(default=-1, compare=False, repr=False)
-    #: En una tarea temporal, los pasos que tienen que ir antes (ver
-    #: :mod:`pyplanner.grounding.htn_temporal`); tampoco cuenta para comparar redes.
-    after: tuple[int, ...] = field(default=(), compare=False, repr=False)
+    #: En una tarea temporal, los pasos que tienen que ir antes, con cuánto, y los que acaban
+    #: justo antes (``over``: de ellos, los que van antes que el elemento anterior); ver
+    #: :mod:`pyplanner.grounding.htn_temporal`. Tampoco cuentan para comparar redes.
+    after: tuple[StepBound, ...] = field(default=(), compare=False, repr=False)
+    since: tuple[StepBound, ...] = field(default=(), compare=False, repr=False)
+    over: tuple[int, ...] = field(default=(), compare=False, repr=False)
+    #: Sus restricciones de tiempo: su posición en :attr:`HTNGrounding.timings` (-1, ninguna).
+    timing: int = -1
 
     @property
     def order(self) -> OrderKey:
-        return (0, self.key, self.immediate)
+        return (0, self.key, self.immediate, self.timing)
 
 
 @dataclass(frozen=True)
 class GroundRunningLeaf(GroundTaskLeaf):
-    """Una acción durativa en curso: ha empezado y falta que acabe."""
+    """Una acción durativa en curso: ha empezado y falta que acabe.
+
+    ``limits``: lo que dicen de su fin las restricciones de su tarea, con los valores de cuando
+    empezó: entre qué instantes acaba y entre qué duraciones dura."""
+
+    limits: tuple[float, float, float, float] = (0.0, math.inf, 0.0, math.inf)
 
     @property
     def order(self) -> OrderKey:
@@ -171,7 +186,9 @@ class GroundInlineLeaf:
     #: Los valores que ha capturado su método de los ``bind`` de su precondición: por variable
     #: numérica auxiliar (su índice en la tarea), el valor al aplicar el método.
     captured: tuple[tuple[int, float], ...] = ()
-    after: tuple[int, ...] = field(default=(), compare=False, repr=False)
+    after: tuple[StepBound, ...] = field(default=(), compare=False, repr=False)
+    since: tuple[StepBound, ...] = field(default=(), compare=False, repr=False)
+    over: tuple[int, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
@@ -209,9 +226,30 @@ class GroundOverlap:
         return (5, tuple(child.order for child in self.children))
 
 
-GroundNetwork = (
-    GroundTaskLeaf | GroundInlineLeaf | GroundSequence | GroundPermutation | GroundOverlap
-)
+@dataclass(frozen=True)
+class GroundSpan:
+    """Una tarea compuesta con restricciones de tiempo, mientras dura lo que queda de ella (su
+    único elemento): un intervalo que contiene a sus subtareas.
+
+    Attributes:
+        deadline: cuándo acaba, como tarde.
+        length: cuánto dura, como mucho, desde el paso ``anchor`` (el de su método).
+        stretched: si sus restricciones pueden alargarla más allá de sus subtareas.
+    """
+
+    children: tuple["GroundNetwork", ...] = ()
+    deadline: float = math.inf
+    length: float = math.inf
+    stretched: bool = False
+    anchor: int = field(default=0, compare=False, repr=False)
+
+    @cached_property
+    def order(self) -> OrderKey:
+        return (6, tuple(child.order for child in self.children))
+
+
+GroundBlock = GroundSequence | GroundPermutation | GroundOverlap | GroundSpan
+GroundNetwork = GroundTaskLeaf | GroundInlineLeaf | GroundBlock
 
 #: La red vacía.
 EMPTY = GroundSequence()
@@ -263,10 +301,11 @@ def overlap(children: Iterable[GroundNetwork]) -> GroundNetwork:
     return flat[0] if len(flat) == 1 else GroundOverlap(tuple(flat))
 
 
-def rebuilt(
-    network: GroundSequence | GroundPermutation | GroundOverlap, children: Iterable[GroundNetwork]
-) -> GroundNetwork:
+def rebuilt(network: GroundBlock, children: Iterable[GroundNetwork]) -> GroundNetwork:
     """Una red normalizada de la misma clase que ``network`` con otros elementos."""
+    if isinstance(network, GroundSpan):
+        (child,) = children
+        return EMPTY if child == EMPTY else replace(network, children=(child,))
     if isinstance(network, GroundPermutation):
         return permutation(children)
     if isinstance(network, GroundOverlap):
@@ -296,6 +335,16 @@ class MethodInstance:
     network: GroundNetwork
 
 
+@dataclass(frozen=True)
+class GroundTimeConstraint:
+    """Una restricción de tiempo instanciada (ver
+    :class:`~pyplanner.loader.ast.TimeConstraint`)."""
+
+    variable: str
+    comparator: str
+    value: NumExpr
+
+
 @dataclass
 class HTNGrounding:
     """Lo que necesita la búsqueda jerárquica.
@@ -319,8 +368,10 @@ class HTNGrounding:
             hay (ver :mod:`pyplanner.grounding.htn_control`).
         ends: con acciones durativas, las acciones de fin de cada una (``primitive`` tiene las
             de inicio).
-        temporal: con acciones durativas, la tarea temporal de las mismas acciones: su línea
-            temporal, sus duraciones y sus invariantes.
+        temporal: con acciones durativas o restricciones de tiempo, la tarea temporal de las
+            mismas acciones: su línea temporal, sus duraciones y sus invariantes.
+        timings: las restricciones de tiempo de las tareas de las redes (ver
+            :attr:`GroundTaskLeaf.timing`).
     """
 
     task: GroundTask
@@ -335,6 +386,7 @@ class HTNGrounding:
     when_effects: Mapping[int, GroundAction] = field(default_factory=dict)
     ends: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     temporal: TemporalTask | None = None
+    timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -671,6 +723,8 @@ class _Builder:
         #: durativa de cada esquema de inicio o de fin, con si es el de fin.
         self.compiled: CompiledDomain | None = None
         self.snaps: dict[str, tuple[str, bool]] = {}
+        #: Las restricciones de tiempo instanciadas, sin repetir.
+        self.timings: dict[tuple[GroundTimeConstraint, ...], int] = {}
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
         self.order: dict[tuple[str, str], int] = {}
         #: Los when con variables propias de cada acción e inline (ver lower_effect), y la
@@ -700,14 +754,6 @@ class _Builder:
     def compile_time(self) -> None:
         """Compila las acciones durativas: sus acciones de inicio y fin pasan a ser esquemas
         como los demás (ver :func:`pyplanner.grounding.temporal.compile_durative`)."""
-        assert self.problem.tasks_goal is not None
-        networks = [m.network for task in self.domain.tasks for m in task.methods]
-        for network in (*networks, self.problem.tasks_goal):
-            if any(getattr(node, "immediate", False) for node in _all_nodes(network)):
-                raise UnsupportedFeatureError(
-                    "todavía no se admite una tarea inmediata (!) en un dominio con acciones "
-                    "durativas"
-                )
         compiled = compile_durative(self.domain)
 
         def lowered(formula: Formula) -> Formula:
@@ -732,8 +778,18 @@ class _Builder:
         self.compiled = replace(compiled, actions=tuple(actions))
         self.domain = compiled.domain
 
+    def timed(self) -> bool:
+        """``True`` si hace falta el tiempo: hay acciones durativas o restricciones de tiempo."""
+        assert self.problem.tasks_goal is not None
+        networks = [m.network for task in self.domain.tasks for m in task.methods]
+        return bool(self.domain.durative_actions) or any(
+            call.constraints
+            for network in (*networks, self.problem.tasks_goal)
+            for call in _calls(network)
+        )
+
     def build(self) -> HTNGrounding:
-        if self.domain.durative_actions:
+        if self.timed():
             self.compile_time()
         for action in self.domain.actions:
             tests: list[TypeTest] = []
@@ -805,13 +861,16 @@ class _Builder:
                 for key, indices in by_key.items()
                 if key[0] not in self.snaps or (self.snaps[key[0]][0], key[1]) in defined
             }
-        return self.assemble(final, context, self.select(by_key), auxiliary)
+        return self.assemble(final, context, self.select(by_key, context), auxiliary)
 
     def composed(self, origin: dict[str, str | None]) -> set[TaskKey]:
         """Las instancias que quedan de la composición relajada (en una función aparte para
         que lo que ocupa, millones de claves en las tareas grandes, se libere antes de la
         pasada de la tarea)."""
-        reached = relaxed_instances(*self.composition(origin))
+        # Las funciones que cambian con el tiempo (?duration, los efectos continuos) también
+        # cuentan como variables: sin valor inicial, no son indefinidas.
+        timed = self.compiled.extra_targeted if self.compiled is not None else frozenset()
+        reached = relaxed_instances(*self.composition(origin), timed)
         keys = sorted({(o, args) for name, args in reached if (o := origin[name]) is not None})
         # Con corte de métodos, un método cuya precondición se cumple descarta los siguientes
         # aunque su red no se pueda realizar: esas instancias también se quedan.
@@ -851,6 +910,7 @@ class _Builder:
         puede aplicar."""
         name = f"{task}{SEPARATOR}{method}"
         names = tuple(p.name for p in parameters)
+        network = self.timed_by_numbers(network, numbers or {})
         used = {
             item.variable.name
             for inline in _inlines(network)
@@ -921,6 +981,47 @@ class _Builder:
             task_arity,
             tuple(inlines),
         )
+
+    def timed_by_numbers(self, network: Network, numbers: Mapping[str, Expression]) -> Network:
+        """La red con las variables que liga ``bind`` a un número en la precondición del método
+        sustituidas en sus restricciones de tiempo. Como la restricción se evalúa al empezar su
+        tarea, todavía no se admite si su valor puede haber cambiado desde el método."""
+        used = {
+            node.variable.name
+            for call in _calls(network)
+            for node in _all_nodes(call.constraints)
+            if isinstance(node, VariableValue)
+        }
+        if not used:
+            return network
+        for variable in sorted(used):
+            value = numbers.get(variable)
+            if value is None or self.changing & {
+                node.function for node in _all_nodes(value) if isinstance(node, FluentTerm)
+            }:
+                raise UnsupportedFeatureError(
+                    f"todavía no se admite usar '{variable}' en una restricción de tiempo: solo "
+                    "vale una variable que liga la precondición del método a un valor que "
+                    "ninguna acción cambia"
+                )
+        calls = {
+            k: replace(call, constraints=cast(Any, _map_values(call.constraints, numbers)))
+            for k, call in enumerate(_calls(network))
+        }
+        return _replace_calls(network, calls, iter(range(len(calls))))
+
+    @cached_property
+    def changing(self) -> frozenset[str]:
+        """Las funciones que cambia alguna acción o inline."""
+        assert self.problem.tasks_goal is not None
+        networks = [m.network for task in self.domain.tasks for m in task.methods]
+        effects = (
+            *(action.effect for action in self.domain.actions),
+            *(i.effect for n in (*networks, self.problem.tasks_goal) for i in _inlines(n)),
+        )
+        changing = {n.fluent.function for n in _all_nodes(effects) if isinstance(n, NumericEffect)}
+        assert self.compiled is not None
+        return frozenset(changing) | self.compiled.extra_targeted  # y los efectos continuos
 
     def protect(self) -> None:
         """Traduce ``:maintain`` (según el manual: hace cierto el literal y lo protege) con un
@@ -1057,6 +1158,8 @@ class _Builder:
             for part in (self.schemas[name].precondition, self.schemas[name].effect)
             for v in _all_variables(part)
         }
+        # Las de las restricciones de tiempo tampoco se eligen aparte.
+        inline_vars |= {v.name for call in calls for v in _all_variables(call.constraints)}
         where: dict[str, set[int]] = {}
         for index, call in enumerate(calls):
             for arg in call.args:
@@ -1119,7 +1222,7 @@ class _Builder:
                 And(),
                 aux,
                 "pick",
-                TaskCall(call.name, call.args, call.primitive),
+                replace(call, immediate=False),
                 len(outer),
             )
             replacement[index] = TaskCall(
@@ -1173,10 +1276,15 @@ class _Builder:
         keep = frozenset(a.name for a in domain.actions)
         if self.compiled is None:
             return ground_with_context(domain, problem, keep=keep)
+        reads = dict(self.compiled.extra_reads)
+        for schema in self.schemas.values():
+            if schema.network is not None:  # lo que leen las restricciones de tiempo de su red
+                values = (c.value for call in _calls(schema.network) for c in call.constraints)
+                reads[schema.name] = tuple(values)
         return ground_with_context(
             domain,
             replace(problem, metric=None),  # como en las tareas temporales de PDDL
-            self.compiled.extra_reads,
+            reads,
             self.compiled.extra_targeted,
             keep=keep,
         )
@@ -1334,8 +1442,11 @@ class _Builder:
         )
         return domain, replace(self.problem, init=self.problem.init | facts)
 
-    def select(self, by_key: Mapping[TaskKey, list[int]]) -> _Selection:
-        """Lo que sirve de las acciones de ``by_key`` (sus índices por nombre y argumentos)."""
+    def select(
+        self, by_key: Mapping[TaskKey, list[int]], context: GroundingContext | None = None
+    ) -> _Selection:
+        """Lo que sirve de las acciones de ``by_key`` (sus índices por nombre y argumentos).
+        Con ``context`` (en la última pasada), con las restricciones de tiempo de las redes."""
         primitive: dict[TaskKey, tuple[int, ...]] = {}
         ends: dict[TaskKey, tuple[int, ...]] = {}
         candidates: dict[int, MethodInstance] = {}
@@ -1349,7 +1460,7 @@ class _Builder:
             elif schema.kind == "action":
                 primitive[(name, args)] = tuple(indices)
             elif schema.kind == "method":
-                instance = self.instance(schema, args, by_key, schema.task in self.cut)
+                instance = self.instance(schema, args, by_key, schema.task in self.cut, context)
                 if instance is not None:
                     for index in indices:  # una por disyunto de la precondición
                         candidates[index] = instance
@@ -1383,8 +1494,10 @@ class _Builder:
         args: tuple[str, ...],
         by_key: Mapping[TaskKey, list[int]],
         blocking: bool = False,
+        context: GroundingContext | None = None,
     ) -> MethodInstance | None:
-        """El método instanciado, o ``None`` si alguna de sus inlines no tiene instancia. Con
+        """El método instanciado, o ``None`` si alguna de sus inlines no tiene instancia o el
+        valor de una de sus restricciones de tiempo no está definido. Con
         ``blocking`` (un método de una tarea con corte), una inline sin instancia queda como
         una inline sin acciones, que no se puede aplicar."""
         assert schema.network is not None
@@ -1394,7 +1507,18 @@ class _Builder:
         def instantiate(network: Network) -> GroundNetwork | None:
             if isinstance(network, TaskCall):
                 key = (network.name, tuple(_value(arg, binding) for arg in network.args))
-                return GroundTaskLeaf(key, network.immediate)
+                timing = -1
+                if context is not None and network.constraints:
+                    constraints = []
+                    for item in network.constraints:
+                        value = context.expression(item.value, binding)
+                        if value is None:
+                            return None
+                        constraints.append(
+                            GroundTimeConstraint(item.variable, item.comparator, value)
+                        )
+                    timing = self.timings.setdefault(tuple(constraints), len(self.timings))
+                return GroundTaskLeaf(key, network.immediate, timing=timing)
             if isinstance(network, Inline):
                 indices = by_key.get((next(inlines)[0], args))
                 if not indices:
@@ -1466,6 +1590,7 @@ class _Builder:
                 if self.compiled is None
                 else temporal_task(task, context, self.compiled, self.problem)
             ),
+            timings=tuple(self.timings),
         )
 
     def search_whens(self) -> None:
@@ -1913,6 +2038,8 @@ __all__ = [
     "GroundOverlap",
     "GroundPermutation",
     "GroundRunningLeaf",
+    "GroundSpan",
+    "GroundTimeConstraint",
     "GroundSequence",
     "GroundTaskLeaf",
     "HTNGrounding",

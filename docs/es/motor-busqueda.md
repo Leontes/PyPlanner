@@ -1096,6 +1096,16 @@ relajada.
   los pasos que no pueden ir después de ella (`after`), que se actualizan al avanzar (el método
   que la ha puesto y, en `( )`, lo último de lo anterior). Como la línea temporal, no cuentan
   para comparar estados.
+- **Restricciones de tiempo.** Son aristas de la red temporal entre pasos cualesquiera
+  (`TemporalTask._extend`). Mientras dura una tarea compuesta con restricciones, la envuelve en la
+  red un `GroundSpan`, con sus límites superiores, que valen para todo lo que hay dentro; los
+  inferiores pasan a lo que va detrás.
+- **Tareas inmediatas.** Cada hoja lleva también las acciones que acaban justo antes (`since`), y
+  su inicio se ata a ellas.
+- **Segunda pasada.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
+  descartar uno se puede perder un plan. Si la cola se agota tras descartar alguno, `search` repite
+  con `TemporalHTNTask.distinguishing`: los estados se comparan también por las distancias mínimas entre
+  los pasos que todavía cuentan. Entonces agotar la cola demuestra que no hay plan.
 - **Separación.** En HPDL es 0 (`epsilon`), y en PDDL 2.1, 0,01.
 - **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente, que
   parte del plan escrito, y con un oráculo que prueba todos los planes pequeños

@@ -1089,6 +1089,16 @@ composition.
   network: each leaf carries the steps that cannot go after it (`after`), updated as the search
   advances (the method that put it there and, in `( )`, the last steps of what goes before it).
   Like the timeline, they do not count when comparing states.
+- **Time constraints.** They are edges of the temporal network between any two steps
+  (`TemporalTask._extend`). While a compound task with constraints lasts, a `GroundSpan` wraps it in
+  the network with its upper bounds, which hold for everything inside; the lower ones are passed to
+  what goes after it.
+- **Immediate tasks.** Each leaf also carries the actions that end right before it (`since`), and
+  its start is tied to them.
+- **Second pass.** Two equal states with different timelines are the same node, and dropping one of
+  them can lose a plan. If the queue is exhausted after dropping some, `search` starts again with
+  `TemporalHTNTask.distinguishing`: states are compared also by the minimum distances between the steps that
+  still matter. Exhausting the queue then proves that there is no plan.
 - **Separation.** It is 0 in HPDL (`epsilon`), and 0.01 in PDDL 2.1.
 - **Checks.** The tests compare random problems with an independent checker, which starts from the
   written plan, and with an oracle that tries every small plan (`tests/htn_time.py`).

@@ -23,12 +23,12 @@ añade lo jerárquico y lo que HPDL tiene distinto:
   las usan.
 
 Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`):
-del tiempo de HPDL, todo menos las acciones durativas; el código Python, ``:achieve``, las
-funciones de objetos y la herencia múltiple de tipos.
+del tiempo de HPDL, todo menos las acciones durativas y las restricciones de las redes; el
+código Python, ``:achieve``, las funciones de objetos y la herencia múltiple de tipos.
 """
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
@@ -48,6 +48,7 @@ from pyplanner.loader.ast import (
     Predicate,
     Sequence,
     TaskCall,
+    TimeConstraint,
 )
 from pyplanner.names import fold
 
@@ -111,8 +112,6 @@ def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
 
 
 def _network_unsupported(node: JSON, path: str) -> Iterator[tuple[str, JSON, str]]:
-    if "constraints" in node:
-        yield f"una restricción de tiempo en una red: {_TIME}", node, path
     if node["kind"] == "achieve":
         yield "(:achieve ...): ni SIADEX ni el manual de HPDL dicen qué hace", node, path
     for i, child in enumerate(node.get("children", [])):
@@ -346,6 +345,8 @@ class _Collector:
             if "effect" in node:
                 self.effect(node["effect"], f"{path}.effect")
         else:
+            for i, constraint in enumerate(node.get("constraints", [])):
+                self.expression(constraint["value"], f"{path}.constraints[{i}]", frozenset())
             for i, child in enumerate(node.get("children", [])):
                 self.network(child, f"{path}.children[{i}]")
 
@@ -699,17 +700,33 @@ class NetworkBuilder:
         network = self.network(node["network"], f"{path}.network", inner)
         return Method(fold(node["name"]), variables, precondition, network, numeric)
 
-    def network(self, node: JSON, path: str, scope: "_Scope") -> Network:
+    def network(
+        self,
+        node: JSON,
+        path: str,
+        scope: "_Scope",
+        constraints: tuple[TimeConstraint, ...] = (),
+    ) -> Network:
+        """Una red. ``constraints`` son las de los bloques que la contienen: como en SIADEX,
+        valen para cada tarea por separado, no para el bloque entero."""
         kind = node["kind"]
         immediate = bool(node.get("immediate"))
         if kind == "task":
-            return self.task_call(node, path, scope, immediate)
+            return replace(self.task_call(node, path, scope, immediate), constraints=constraints)
         if kind == "inline":
             condition = self.ctx.condition(node.get("condition"), f"{path}.condition", scope)
             effect = self.ctx.inline_effect(node.get("effect"), f"{path}.effect", scope)
             return Inline(condition, effect, cut=bool(node.get("cut")), immediate=immediate)
+        own = tuple(
+            TimeConstraint(
+                item["variable"],
+                item["comparator"],
+                self.ctx.expression(item["value"], f"{path}.constraints[{i}].value", scope),
+            )
+            for i, item in enumerate(node.get("constraints", []))
+        )
         children = tuple(
-            self.network(child, f"{path}.children[{i}]", scope)
+            self.network(child, f"{path}.children[{i}]", scope, (*constraints, *own))
             for i, child in enumerate(node["children"])
         )
         if kind == "sequence":

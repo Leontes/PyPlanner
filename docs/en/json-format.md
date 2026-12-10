@@ -405,7 +405,8 @@ validation gives an error that says where.
 | `inline` | `condition`, `effect`, `cut`, `immediate` | `(:inline φ ε)`; with `cut`, `(:!inline φ ε)` |
 | `achieve` | `condition`, `immediate` | `(:achieve φ)` |
 
-`constraints` are the time constraints of a block, which hold for each of its elements:
+`constraints` are the time constraints of a block, which hold for each of its tasks, also those
+of the blocks inside it:
 `{"variable": "start" | "end" | "duration", "comparator": "<=", "value": <expression>}`.
 
 **Formulas, effects and expressions.**

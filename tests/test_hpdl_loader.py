@@ -283,10 +283,6 @@ def test_domain_errors(text: str, error: type[Exception], message: str) -> None:
             lambda t: t.replace("Torno - máquina", "Torno - (either máquina pieza)"),
             "herencia múltiple",
         ),
-        (
-            lambda t: t.replace(":tasks [ (Fabricar ?a)", ":tasks [ (>= ?start 5) (Fabricar ?a)"),
-            "restricción de tiempo",
-        ),
         (lambda t: t.replace("(:!inline (marca) ())", "(:achieve (marca))"), ":achieve"),
     ],
 )

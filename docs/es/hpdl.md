@@ -6,8 +6,8 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: del tiempo, solo las acciones durativas, y el código Python queda
-fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Todavía no admite todo HPDL: del tiempo, solo las acciones durativas y las restricciones de las
+redes, y el código Python queda fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -62,7 +62,8 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
 - **Tiempo** (acciones durativas con `between` y `at <expresión>`, ventanas
   `(between a and b [and every n] <átomo>)` en el estado inicial, fechas y `:customization`),
   **código Python** (`{ … }` y `:PyInit`) y **metadatos** (`:meta`). La fase 1 los lee
-  todos; la fase 2, del tiempo, solo las acciones durativas, y no el código.
+  todos; la fase 2, del tiempo, solo las acciones durativas y las restricciones de las redes, y
+  no el código.
 
 ## Nombres
 
@@ -204,7 +205,20 @@ principio a fin. La duración puede ser 0. En el tiempo:
   iguales de `[ ]` van una detrás de otra (SIADEX las hace a la vez);
 - un método se aplica en un instante, cuando ya se cumple su precondición, y sus tareas no
   empiezan antes; una inline, igual. SIADEX no los ordena en el tiempo, y una tarea puede
-  empezar antes de que exista el hecho del que depende su método.
+  empezar antes de que exista el hecho del que depende su método;
+- una tarea inmediata, `! t`, empieza en el instante en que acaba lo anterior, que se retrasa si
+  hace falta. Si lo anterior es un bloque, todo lo último de él acaba a la vez. Al principio del
+  plan, `t` empieza en 0.
+
+**Restricciones de tiempo.** `((<= ?end 10) (t))` limita el inicio (`?start`), el fin (`?end`) o
+la duración (`?duration`) de una tarea, y con `and`, varios. Sus valores pueden usar funciones, y
+se evalúan al empezar la tarea.
+- Las de un bloque valen para cada una de sus tareas por separado, también para las de los bloques
+  que tiene dentro: `( (= ?start 10) (a) (b) )` no tiene solución si `a` dura algo.
+- Una tarea compuesta es un intervalo que empieza con su método y contiene a sus subtareas, que
+  heredan así sus límites. `(= ?duration 12)` no las estira, pero lo que va detrás en `( )`
+  espera a que acabe el intervalo (en SIADEX, solo a las subtareas).
+- `<` y `>` dejan un margen de 0,01. SIADEX trabaja con enteros: para él, `(> ?start 3)` es 4.
 
 **El plan** sale en el formato de la competición jerárquica de las IPC: las acciones con su
 identificador, `root` con las tareas de la red objetivo y una línea por cada tarea compuesta,
@@ -241,9 +255,9 @@ Con `-f json`, el plan lleva además la descomposición (ver
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
-- el tiempo de HPDL, salvo las acciones durativas: las restricciones de tiempo en las redes, los
-  literales temporizados, `:customization` y, dentro de una acción durativa, los instantes
-  intermedios (`(at 5 …)`, `(between at 2 and at 5 …)`);
+- el tiempo de HPDL, salvo las acciones durativas y las restricciones de las redes: los literales
+  temporizados, `:customization`, guardar `?start` o `?end` en una función y, dentro de una
+  acción durativa, los instantes intermedios (`(at 5 …)`, `(between at 2 and at 5 …)`);
 - el código Python: funciones y derivados con código, y `:PyInit`;
 - `(:achieve …)`, que el manual no explica y SIADEX no implementa;
 - las funciones de objetos;
@@ -255,7 +269,8 @@ Y al resolver:
   sus inlines: usarla en otra parte (en otra inline, si la liga una inline) da un error de
   «todavía no»;
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
-- una tarea inmediata (`! t`) en un dominio con acciones durativas, también;
+- una variable numérica de `bind` en una restricción de tiempo, si la liga la precondición del
+  método a un valor que cambia alguna acción, también;
 - una variable que liga la condición de una acción durativa sin ser un parámetro solo se puede
   usar en ese momento (`at start`, `over all` o `at end`), no en los demás ni en los efectos;
 - el corte y `:sortby` en la condición de un `when` con variables propias dentro de un

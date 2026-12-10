@@ -17,13 +17,15 @@ from pyplanner.grounding.htn import (
     sequence,
 )
 from pyplanner.grounding.htn_task import HTNTask, eligible
-from pyplanner.grounding.htn_temporal import TemporalHTNTask, advanced
+from pyplanner.grounding.htn_temporal import Passed, TemporalHTNTask, advanced, preceded
+from pyplanner.heuristics import create_heuristic
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from pyplanner.plan import Plan, simulate
 from pyplanner.schema import validate_document
 from pyplanner.search.config import SearchConfig
-from pyplanner.search.engine import search
+from pyplanner.search.engine import EagerSearch, search
+from pyplanner.search.result import SearchStatus
 from tests.catalog import translated_htn, translated_htn_problems
 from tests.htn_time import Checker, Node, Step, best_makespan
 
@@ -58,19 +60,25 @@ def test_running_tasks_are_other_networks() -> None:
 
 
 def test_leaves_remember_the_steps_before_them() -> None:
-    def after(network: object) -> dict[str, tuple[int, ...]]:
-        return {item.key[0]: item.after for item in leaves(network)}  # type: ignore[arg-type, union-attr]
+    def field(network: object, name: str) -> dict[str, tuple[object, ...]]:
+        return {item.key[0]: getattr(item, name) for item in leaves(network)}  # type: ignore[arg-type, union-attr]
+
+    def steps(step: int) -> Passed:
+        return Passed(((step, 0.0),), ((step, 0.0),))
 
     # Al acabar a, lo que va detrás en ( ) no puede ir antes; lo que se solapa con ella, sí.
     network = sequence([overlap([A, B]), C])
-    assert after(advanced(network, (0, 0), EMPTY, 7)) == {"b": (), "c": (7,)}
+    moved = advanced(network, (0, 0), EMPTY, steps(7))
+    assert field(moved, "after") == {"b": (), "c": ((7, 0.0),)}
     # La red de un método no empieza antes que el método, y no cuenta para comparar redes.
-    replaced = advanced(sequence([A, C]), (0,), overlap([B, leaf("d")]), 3)
-    assert after(replaced) == {"b": (3,), "d": (3,), "c": ()}
+    inner = preceded(overlap([B, leaf("d")]), steps(3))
+    replaced = advanced(sequence([A, C]), (0,), inner, None)
+    assert field(replaced, "after") == {"b": ((3, 0.0),), "d": ((3, 0.0),), "c": ()}
     assert replaced == sequence([overlap([B, leaf("d")]), C])
-    # Un método sin tareas pasa el paso a lo que va detrás.
-    assert after(advanced(sequence([A, C]), (0,), EMPTY, 3)) == {"c": (3,)}
-    assert after(advanced(sequence([A, C]), (0,), RUNNING_A, 3)) == {"a": (), "c": ()}
+    # Lo que va antes del elemento anterior no es lo último de antes (para !).
+    moved = advanced(sequence([A, overlap([B, leaf("d")]), C]), (0,), EMPTY, steps(2))
+    assert field(moved, "since") == {"b": ((2, 0.0),), "d": ((2, 0.0),), "c": ()}
+    assert field(moved, "over") == {"b": (), "d": (), "c": (2,)}
 
 
 # --- Planes ---------------------------------------------------------------------------------------
@@ -130,6 +138,7 @@ TALLER = """
   (:task Seguidas :parameters () (:method m1 :precondition () :tasks ((a) (b))))
   (:task Si-a :parameters () (:method m2 :precondition (hecho-a) :tasks ((b))))
   (:task Sin-tareas :parameters () (:method m3 :precondition (hecho-a) :tasks ()))
+  (:task Desde-20 :parameters () (:method m4 :precondition () :tasks (((>= ?start 20) (b)))))
 )
 """
 
@@ -175,6 +184,141 @@ def taller(tasks: str) -> TemporalHTNTask:
 )
 def test_networks_in_time(tasks: str, plan: dict[str, tuple[float, float | None]] | None) -> None:
     assert timed(solved(taller(tasks))) == plan
+
+
+@pytest.mark.parametrize(
+    ("tasks", "plan"),
+    [
+        # Sobre una acción: su inicio, su fin y su duración.
+        ("( (= ?start 10) (a) )", {"a": (10, 5)}),
+        ("( (= ?end 10) (a) )", {"a": (5, 5)}),
+        ("( (<= ?duration 4) (a) )", None),
+        ("( ((and (>= ?start 3) (<= ?end 7)) (a)) )", None),
+        ("( ((> ?start 3) (a)) ((< ?end 14) (b)) )", {"a": (3.01, 5), "b": (8.01, 5)}),
+        # Las de un bloque son de cada tarea, también de las de los bloques de dentro.
+        ("( (= ?start 10) (a) (b) )", None),
+        ("[ (= ?end 10) (a) (b) ]", {"a": (5, 5), "b": (5, 5)}),
+        ("( (>= ?start 10) [ (a) (b) ] )", {"a": (10, 5), "b": (10, 5)}),
+        # Una tarea compuesta es un intervalo que contiene a sus subtareas.
+        ("( (= ?start 10) (Seguidas) )", {"a": (10, 5), "b": (15, 5)}),
+        ("( (<= ?duration 8) (Seguidas) )", None),
+        ("( (<= ?end 9) (Seguidas) )", None),
+        ("( (= ?end 20) (Seguidas) )", {"a": (0, 5), "b": (5, 5)}),
+        # Lo que va detrás espera a que acabe el intervalo (en SIADEX, solo a sus subtareas).
+        ("( ((= ?duration 12) (Seguidas)) (x) )", {"a": (0, 5), "b": (5, 5), "x": (12, None)}),
+        ("( ((>= ?end 30) (Seguidas)) (x) )", {"a": (0, 5), "b": (5, 5), "x": (30, None)}),
+        ("( (a) ((= ?duration 3) (Sin-tareas)) (b) )", {"a": (0, 5), "b": (8, 5)}),
+        # ! empieza justo al acabar lo anterior, que se retrasa si hace falta.
+        ("( (a) !(b) )", {"a": (0, 5), "b": (5, 5)}),
+        ("( (a) ((= ?start 9) !(b)) )", {"a": (4, 5), "b": (9, 5)}),
+        ("( [ (a) (encender) ] !(b) )", {"a": (5, 5), "encender": (0, 10), "b": (10, 5)}),
+        (
+            "( (encender) !(Seguidas) (x) )",
+            {"encender": (0, 10), "a": (10, 5), "b": (15, 5), "x": (20, None)},
+        ),
+        ("( (a) (:inline (hecho-a) ()) !(b) )", {"a": (0, 5), "b": (5, 5)}),
+        ("( !(a) (b) )", {"a": (0, 5), "b": (5, 5)}),
+        # Una rama sin acciones no cuenta; si no hay ninguna, cuenta lo de antes del bloque.
+        (
+            "( (a) [ (Sin-tareas) (encender) ] !(b) )",
+            {"a": (0, 5), "encender": (5, 10), "b": (15, 5)},
+        ),
+        ("( (a) [ (Sin-tareas) (Sin-tareas) ] !(b) )", {"a": (0, 5), "b": (5, 5)}),
+        # Detrás de un intervalo que se alarga, cuando acaba el intervalo.
+        ("( ((= ?duration 12) (Seguidas)) !(x) )", {"a": (0, 5), "b": (5, 5), "x": (12, None)}),
+    ],
+)
+def test_time_constraints_and_immediate_tasks(
+    tasks: str, plan: dict[str, tuple[float, float | None]] | None
+) -> None:
+    assert timed(solved(taller(tasks))) == plan
+
+
+def test_immediate_tasks_delay_what_goes_before_them() -> None:
+    # b empieza en 20 como pronto: a se retrasa hasta acabar en ese instante.
+    plan = timed(solved(taller("( (a) !(Desde-20) )")))
+    assert plan == {"a": (15, 5), "b": (20, 5)}
+
+
+def test_constraints_on_domains_without_durative_actions() -> None:
+    text = """
+    (define (domain instantes) (:requirements :htn-expansion :durative-actions)
+      (:predicates (p)) (:action x :parameters () :precondition () :effect (p))
+      (:action y :parameters () :precondition (p) :effect ()))
+    """
+    problem = """(define (problem uno) (:domain instantes) (:init)
+      (:tasks-goal :tasks ( ((= ?start 4) (x)) ((>= ?start 6) (y)) )))"""
+    assert timed(solved(temporal_task(text, problem))) == {"x": (4, None), "y": (6, None)}
+
+
+def test_constraints_depend_on_functions() -> None:
+    values = "(= (tiempo s1 s2) 3) (= (tiempo s2 s3) 4) (= (tiempo s1 s1) 5)"
+    plan = timed(solved(reparto("( (Salir c1 s1) )", values)))
+    assert plan == {"mirar c1": (5, 1)}
+    # Su valor es el de cuando empieza la tarea: (nivel) pasa a 1 al acabar la primera.
+    plan = timed(solved(reparto("( (mirar c1) ((= ?start (+ (nivel) 6)) (mirar c2)) )", values)))
+    assert plan == {"mirar c1": (0, 1), "mirar c2": (7, 1)}
+    # Si no está definido, la tarea no puede empezar.
+    assert solved(reparto("( (Salir c1 s1) )")) is None
+
+
+DEPOSITO = """
+    (define (domain deposito)
+      (:requirements :htn-expansion :durative-actions :fluents)
+      (:functions (nivel) (agua))
+      (:durative-action llenar :parameters ()
+        :duration (and (>= ?duration 1) (<= ?duration 9))
+        :condition () :effect (at end (increase (nivel) ?duration)))
+      (:durative-action regar :parameters () :duration (= ?duration 10)
+        :condition () :effect (increase (agua) (* #t 2)))
+      (:action con-6 :parameters () :precondition (>= (nivel) 6) :effect ())
+      (:action con-8 :parameters () :precondition (>= (agua) 8) :effect ())
+      (:action x :parameters () :precondition () :effect ()))
+"""
+
+
+def deposito(tasks: str) -> TemporalHTNTask:
+    return temporal_task(
+        DEPOSITO,
+        f"""(define (problem uno) (:domain deposito) (:init (= (nivel) 0) (= (agua) 0))
+          (:tasks-goal :tasks {tasks}))""",
+    )
+
+
+def test_durations_that_are_not_fixed() -> None:
+    plan = timed(solved(deposito("( (llenar) (con-6) )")))
+    assert plan == {"llenar": (0, 6), "con-6": (6, None)}
+    # Con una restricción sobre la duración, que aquí solo deja 5.
+    assert solved(deposito("( ((<= ?duration 5) (llenar)) (con-6) )")) is None
+
+
+def test_continuous_effects() -> None:
+    # A 2 por unidad de tiempo, hay 8 a los 4: con-8 cabe a mitad del riego.
+    plan = timed(solved(deposito("[ (regar) ((<= ?end 7) (con-8)) ]")))
+    assert plan == {"regar": (0, 10), "con-8": (4, None)}
+    assert solved(deposito("[ (regar) ((<= ?end 3) (con-8)) ]")) is None
+
+
+def test_constraints_on_values_that_depend_on_time_are_not_supported() -> None:
+    with pytest.raises(UnsupportedFeatureError, match="depende de cuándo"):
+        deposito("( (llenar) ((>= ?start (nivel)) (x)) )")
+
+
+def test_exhausting_the_queue_proves_there_is_no_plan() -> None:
+    # La primera pasada descarta estados repetidos con otra línea temporal; la segunda, no.
+    task = taller("< (a) (b) ((<= ?end 4) (encender)) >")
+    result = search(task, SearchConfig("gbfs-hadd", "gbfs", "hadd"))
+    assert result.status is SearchStatus.UNSOLVABLE
+
+
+def test_a_plan_lost_by_merging_states_is_found_in_the_second_pass() -> None:
+    texts = random_problem(4259, ["()", "<>"], timed=True)
+    task = temporal_task(*texts)
+    config = SearchConfig("gbfs-hadd", "gbfs", "hadd")
+    first = EagerSearch(task, config, create_heuristic("hadd", task), None, None, None).run()
+    assert first.status is SearchStatus.FAILED
+    plan = solved(task)
+    assert plan is not None and checked(*texts, plan)
 
 
 def test_an_action_does_not_overlap_itself() -> None:
@@ -236,6 +380,8 @@ REPARTO = """
     (:method ya :precondition (en ?c ?a) :tasks ())
     (:method paso :precondition (en ?c ?de)
       :tasks ((ir ?c ?de ?por) (Llevar ?c ?a))))
+  (:task Salir :parameters (?c - camion ?s - sitio)
+    (:method m :precondition (bind ?v (tiempo ?s ?s)) :tasks (((>= ?start ?v) (mirar ?c)))))
   (:task Guardar :parameters (?c - camion)
     (:method m :precondition (bind ?v (nivel))
       :tasks ((mirar ?c) (:inline () (assign (guardado) ?v)) (guardado-0))))
@@ -291,8 +437,11 @@ def test_captured_bind_over_a_durative_action() -> None:
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("((ir ?c ?de ?por) (Ll", "((ir ?c ?de ?por) !(Ll", "inmediata"),
-        ("((ir ?c ?de ?por) (Ll", "((ir ?c ?de ?por) ((<= ?start 9) (Ll", "restricción de tiempo"),
+        (
+            ":tasks ((mirar ?c) (:inline",
+            ":tasks (((>= ?start ?v) (mirar ?c)) (:inline",
+            "'\\?v' en una restricción de tiempo",
+        ),
         ("(over all (junto ?de ?a))", "(at 2 (junto ?de ?a))", "instante intermedio"),
         (
             "(over all (junto ?de ?a))",
@@ -306,8 +455,6 @@ def test_captured_bind_over_a_durative_action() -> None:
 def test_not_yet_supported(old: str, new: str, message: str) -> None:
     assert REPARTO.count(old) == 1
     text = REPARTO.replace(old, new)
-    if "?start" in new:
-        text = text.replace("(Llevar ?c ?a))))", "(Llevar ?c ?a)))))")
     problem = """(define (problem uno) (:domain reparto) (:objects s1 - sitio c1 - camion)
       (:init (en c1 s1)) (:tasks-goal :tasks ((Llevar c1 s1))))"""
     with pytest.raises(UnsupportedFeatureError, match=message):
@@ -322,8 +469,14 @@ def _literal(r: random.Random, negated: float = 0.35) -> str:
     return f"(not {atom})" if r.random() < negated else atom
 
 
-def random_problem(seed: int, brackets: list[str]) -> tuple[str, str]:
-    """Un dominio con tres acciones durativas, una sin duración y dos tareas compuestas."""
+def _constraint(r: random.Random) -> str:
+    variable = r.choice(["?start", "?end", "?end", "?duration", "?duration"])
+    return f"({r.choice(['=', '<=', '<=', '>='])} {variable} {r.choice([2, 3, 4, 5, 6])})"
+
+
+def random_problem(seed: int, brackets: list[str], timed: bool = False) -> tuple[str, str]:
+    """Un dominio con tres acciones durativas, una sin duración y dos tareas compuestas. Con
+    ``timed``, las redes llevan restricciones de tiempo y tareas inmediatas."""
     r = random.Random(seed)
     parts = []
     for i in range(3):
@@ -344,7 +497,17 @@ def random_problem(seed: int, brackets: list[str]) -> tuple[str, str]:
 
     def network(pool: list[str], size: int) -> str:
         block = r.choice(brackets)
-        return block[0] + " ".join(f"({r.choice(pool)})" for _ in range(size)) + block[1]
+        items = []
+        for _ in range(size):
+            item = f"({r.choice(pool)})"
+            if timed and r.random() < 0.25:
+                item = f"!{item}"
+            elif timed and r.random() < 0.35:
+                item = f"({_constraint(r)} {item})"
+            items.append(item)
+        if timed and r.random() < 0.15:
+            items.insert(0, _constraint(r))
+        return f"{block[0]} {' '.join(items)} {block[1]}"
 
     for t in range(2):
         methods = " ".join(
@@ -391,10 +554,27 @@ def test_random_plans_are_valid_and_none_is_missed() -> None:
     assert found > 5
 
 
-def test_random_plans_with_overlapping_blocks_are_valid() -> None:
+def test_random_constraints_and_immediate_tasks() -> None:
+    found = 0
+    for seed in range(40):
+        texts = random_problem(seed, ["()", "<>"], timed=True)
+        domain = load_domain(parse_hpdl(texts[0]))
+        best = best_makespan(domain, load_problem(parse_hpdl(texts[1]), domain), 7)
+        plan = solved(temporal_task(*texts))
+        if plan is None:
+            assert best is None, seed
+            continue
+        assert plan.makespan is not None and checked(*texts, plan), seed
+        assert best is None or plan.makespan >= best, seed
+        found += 1
+    assert found > 5
+
+
+@pytest.mark.parametrize("timed_networks", [False, True])
+def test_random_plans_with_overlapping_blocks_are_valid(timed_networks: bool) -> None:
     found = 0
     for seed in range(120):
-        texts = random_problem(seed, ["()", "<>", "[]", "[]"])
+        texts = random_problem(seed, ["()", "<>", "[]", "[]"], timed_networks)
         plan = solved(temporal_task(*texts))
         if plan is not None:
             assert checked(*texts, plan), seed

@@ -6,8 +6,8 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
-[Solving](#solving)). It does not accept all of HPDL yet: of time, only durative actions, and
-Python code is left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
+[Solving](#solving)). It does not accept all of HPDL yet: of time, only durative actions and
+the constraints of networks, and Python code is left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -206,7 +206,20 @@ time:
   `[ ]` go one after the other (SIADEX runs them at the same time);
 - a method is applied at an instant, when its precondition already holds, and its tasks do not
   start before it; an inline, likewise. SIADEX does not order them in time, and a task can start
-  before the fact its method depends on exists.
+  before the fact its method depends on exists;
+- an immediate task, `! t`, starts at the instant what goes before it ends, which is delayed if
+  needed. If what goes before it is a block, everything last in it ends at the same time. At the
+  beginning of the plan, `t` starts at 0.
+
+**Time constraints.** `((<= ?end 10) (t))` bounds the start (`?start`), the end (`?end`) or the
+duration (`?duration`) of a task, and several of them with `and`. Their values can use functions,
+and they are evaluated when the task starts.
+- Those of a block hold for each of its tasks separately, also for those of the blocks inside it:
+  `( (= ?start 10) (a) (b) )` has no solution if `a` takes any time.
+- A compound task is an interval that starts with its method and contains its subtasks, which so
+  inherit its bounds. `(= ?duration 12)` does not stretch them, but what goes after it in `( )`
+  waits for the interval to end (in SIADEX, only for the subtasks).
+- `<` and `>` leave a margin of 0.01. SIADEX works with integers: for it, `(> ?start 3)` is 4.
 
 **The plan** is written in the format of the IPC hierarchical track: the actions with their
 identifier, `root` with the tasks of the goal network and one line per compound task, with the
@@ -243,9 +256,9 @@ With `-f json`, the plan also carries the decomposition (see
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
-- HPDL time, except durative actions: time constraints in networks, timed literals,
-  `:customization` and, inside a durative action, intermediate instants (`(at 5 …)`,
-  `(between at 2 and at 5 …)`);
+- HPDL time, except durative actions and the constraints of networks: timed literals,
+  `:customization`, storing `?start` or `?end` in a function and, inside a durative action,
+  intermediate instants (`(at 5 …)`, `(between at 2 and at 5 …)`);
 - Python code: functions and derived predicates with code, and `:PyInit`;
 - `(:achieve …)`, which the manual does not explain and SIADEX does not implement;
 - object functions;
@@ -257,7 +270,8 @@ And when solving:
   in the method's inlines: using it anywhere else (in another inline, if an inline binds it)
   gives a "not yet" error;
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
-- so does an immediate task (`! t`) in a domain with durative actions;
+- so does a numeric variable of `bind` in a time constraint, if the method precondition binds it to
+  a value that some action changes;
 - a variable bound by the condition of a durative action without being a parameter can only be
   used at that moment (`at start`, `over all` or `at end`), not at the others nor in the effects;
 - so do the cut and `:sortby` in the condition of a `when` with variables of its own inside a

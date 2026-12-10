@@ -403,8 +403,8 @@ validación da un error que dice dónde.
 | `inline` | `condition`, `effect`, `cut`, `immediate` | `(:inline φ ε)`; con `cut`, `(:!inline φ ε)` |
 | `achieve` | `condition`, `immediate` | `(:achieve φ)` |
 
-`constraints` son las restricciones de tiempo de un bloque, que valen para cada uno de sus
-elementos: `{"variable": "start" | "end" | "duration", "comparator": "<=", "value": <expresión>}`.
+`constraints` son las restricciones de tiempo de un bloque, que valen para cada una de sus
+tareas, también las de los bloques que tiene dentro: `{"variable": "start" | "end" | "duration", "comparator": "<=", "value": <expresión>}`.
 
 **Fórmulas, efectos y expresiones.**
 

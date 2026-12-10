@@ -476,6 +476,12 @@ class GroundTask:
         tarea sin ellos)."""
         return frozenset()
 
+    def distinguishing(self) -> "GroundTask | None":
+        """La misma tarea sin perder caminos al descartar estados repetidos, para repetir una
+        búsqueda que ha agotado la cola así, o ``None`` si no la hay. La da la tarea jerárquica
+        con tiempo (:mod:`pyplanner.grounding.htn_temporal`)."""
+        return None
+
     def unsolvability_caveat(self, lost_paths: bool) -> str | None:
         """Por qué una búsqueda que agota la cola no demuestra que no haya plan (``None``:
         sí lo demuestra). ``lost_paths``: si la búsqueda ha descartado estados repetidos

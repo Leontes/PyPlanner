@@ -764,18 +764,37 @@ class Event:
 # --- Tareas jerárquicas (HPDL) -------------------------------------------------------------
 
 
+#: La duración de una tarea, en una :class:`TimeConstraint`.
+DURATION = "duration"
+
+
+@dataclass(frozen=True)
+class TimeConstraint:
+    """Restricción de tiempo de una tarea de una red (HPDL ``(<= ?end 10)``): ``variable`` es
+    ``"start"``, ``"end"`` o ``"duration"``."""
+
+    variable: str
+    comparator: str
+    value: Expression
+
+    def __str__(self) -> str:
+        return f"({self.comparator} ?{self.variable} {self.value})"
+
+
 @dataclass(frozen=True)
 class TaskCall:
     """Una tarea en una red: compuesta (con métodos) o primitiva (una acción).
 
     ``immediate`` (HPDL ``! t``): empieza justo al acabar el elemento anterior de la red, sin
-    que se intercale nada entre los dos.
+    que se intercale nada entre los dos. ``constraints``: sus restricciones de tiempo (las de
+    un bloque son de cada una de sus tareas, también de las de los bloques que tiene dentro).
     """
 
     name: str
     args: tuple[Term, ...] = ()
     primitive: bool = False
     immediate: bool = False
+    constraints: tuple[TimeConstraint, ...] = ()
 
     def __str__(self) -> str:
         mark = "! " if self.immediate else ""

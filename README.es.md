@@ -27,7 +27,8 @@ claro.
 SIADEX: tareas compuestas, métodos y redes de tareas. Las resuelve con una búsqueda jerárquica
 por progresión que sigue el control de la búsqueda de SIADEX (corte de métodos, corte y
 `:sortby` en las fórmulas, `:random`), y el plan sale con su descomposición. Del tiempo de
-HPDL, admite las acciones durativas; el código Python, todavía no ([HPDL](docs/es/hpdl.md)).
+HPDL, admite las acciones durativas y las restricciones de las redes; el código Python, todavía
+no ([HPDL](docs/es/hpdl.md)).
 
 ## Características
 

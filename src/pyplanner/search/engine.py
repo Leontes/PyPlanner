@@ -47,7 +47,10 @@ inicial es un callejón, o la búsqueda ha agotado la cola sin perder nada. Si h
 algo, termina con ``FAILED`` (no ha encontrado plan, pero puede haberlo): IW poda estados,
 y en una tarea temporal dos estados iguales con distinta línea temporal son el mismo nodo
 (memoización al estilo de POPF), así que al descartar un repetido se pierde un camino que
-quizá cumplía unos plazos que el otro no cumple.
+quizá cumplía unos plazos que el otro no cumple. En las tareas jerárquicas con tiempo, la
+búsqueda se repite entonces con los estados distinguidos también por su línea temporal
+(:meth:`~pyplanner.grounding.task.GroundTask.distinguishing`), y agotar la cola vuelve a ser una
+demostración.
 
 **Penalizaciones.** Con preferencias, el paso que incumple una restricción-preferencia
 cuesta además su peso (ver :mod:`pyplanner.grounding.preferences`): g lo incluye.
@@ -137,7 +140,22 @@ def search(
             from pyplanner.search.local import RandomWalks
 
             engine_class = RandomWalks
-        return engine_class(task, config, heuristic, stop, bound, on_plan).run()
+        engine = engine_class(task, config, heuristic, stop, bound, on_plan)
+        result = engine.run()
+        exact = task.distinguishing() if engine.lost_everything(result) else None
+        if exact is None:
+            return result
+        # Ha agotado la cola tras descartar estados repetidos: otra vez, sin perder ninguno.
+        if config.max_time is not None:
+            remaining = config.max_time - result.statistics.time
+            if remaining <= 0:
+                return result
+            config = config.with_changes(max_time=remaining)
+        again = engine_class(exact, config, heuristic, stop, bound, on_plan).run()
+        total = again.statistics
+        total.add(result.statistics)
+        total.time += result.statistics.time
+        return again
     except MemoryError:
         pass  # el resultado se crea fuera: la traza retiene la memoria de la búsqueda
     except SystemError:
@@ -507,6 +525,10 @@ class _BestFirstSearch:
             self.stats.pruned += 1
             return False
         return True
+
+    def lost_everything(self, result: SearchResult) -> bool:
+        """``True`` si ha terminado sin plan solo porque ha descartado estados repetidos."""
+        return result.status is SearchStatus.FAILED and self.lost_paths and not self.stats.pruned
 
     def exhausted(self) -> SearchResult:
         """La cola se ha agotado. Si no se ha perdido nada por el camino, no hay plan
