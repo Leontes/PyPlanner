@@ -378,6 +378,7 @@ class HTNGrounding:
             :attr:`GroundTaskLeaf.timing`).
         windows: los hechos que van por sus intervalos (ver
             :mod:`pyplanner.grounding.htn_windows`).
+        doubt: por qué una búsqueda agotada no demuestra que no haya plan (``None``: sí).
     """
 
     task: GroundTask
@@ -394,6 +395,7 @@ class HTNGrounding:
     temporal: TemporalTask | None = None
     timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
     windows: Mapping[Atom, Windows] = field(default_factory=dict)
+    doubt: str | None = None
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -1639,6 +1641,7 @@ class _Builder:
                 else temporal_task(task, context, self.compiled, self.problem, self.literal_times)
             ),
             windows=self.facts.windows,
+            doubt=self.facts.doubt,
             timings=tuple(self.timings),
         )
 

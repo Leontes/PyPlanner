@@ -87,7 +87,7 @@ import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding import temporal_lp
@@ -1418,10 +1418,11 @@ def _opposed(
     """Cada paso que consulta un hecho ``(paso, ventana, otro)`` con otro que va detrás de él en
     la red y lo consulta al revés: tiene que esperar a que se abra o se cierre. ``None`` si un
     mismo paso lo consulta de las dos formas."""
-    groups: dict[tuple[Any, ...], tuple[list[Pin], list[Pin]]] = {}
+    groups: dict[int, tuple[list[Pin], list[Pin]]] = {}
     for pin in pins:
         found = windows[pin[3]]
-        groups.setdefault(found.parts, ([], []))[found.outside].append(pin)
+        if found.fact >= 0:
+            groups.setdefault(found.fact, ([], []))[found.outside].append(pin)
     opposed = []
     for inside, outside in groups.values():
         for here, there in ((inside, outside), (outside, inside)):
@@ -1824,10 +1825,10 @@ def timed_literal_actions(
 ) -> tuple[list[Action], list[Predicate], list[float]]:
     """Una acción ``til@k`` por cada instante distinto de los TIL y de las restricciones con
     tiempo (``marker_times``, sin literales), con sus hechos ``til-done@k`` (ver la
-    documentación del módulo), y los instantes. Los literales que van los últimos de su instante
-    (``TimedLiteral.last``) tienen su propia acción, detrás."""
-    steps = {(literal.time, literal.last) for literal in problem.timed_literals}
-    times = sorted(steps | {(time, False) for time in marker_times})
+    documentación del módulo), y los instantes. Los literales de un instante que van en turnos
+    distintos (``TimedLiteral.turn``) tienen cada uno su acción."""
+    steps = {(literal.time, literal.turn) for literal in problem.timed_literals}
+    times = sorted(steps | {(time, 0) for time in marker_times})
     actions: list[Action] = []
     predicates: list[Predicate] = []
     for k, step in enumerate(times):
@@ -1838,7 +1839,7 @@ def timed_literal_actions(
             precondition.append(Atom(f"til-done@{k - 1}"))
         effects: list[Effect] = [done]
         for literal in problem.timed_literals:
-            if (literal.time, literal.last) == step:
+            if (literal.time, literal.turn) == step:
                 effects.append(literal.atom if literal.positive else Not(literal.atom))
         # Con ceros delante, para que su orden por nombre, el de la tarea instanciada, sea el suyo.
         name = f"{_TIL}{k:0{len(str(len(times) - 1))}}"

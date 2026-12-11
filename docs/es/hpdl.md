@@ -238,9 +238,14 @@ no limitan las acciones. Lo que diga el problema manda sobre el dominio. Sin hor
 no tienen fin, salvo si hay que desplegarlas: entonces se repiten hasta 1000 unidades después del
 último instante escrito, y `solve` lo avisa. Se despliegan las de un hecho que borra alguna acción,
 o que decide algo más que si se puede dar un paso (un efecto condicional, un corte, un derivado o
-el objetivo). En un mismo instante, las desplegadas se abren todas primero y se cierran todas
-después: si una se cierra justo cuando se abre otra, hay un momento en que valen las dos, pero
-ninguno en que no valga ninguna.
+el objetivo).
+
+Si la búsqueda se agota, `solve` solo dice que no hay plan (`unsolvable`) si está demostrado. Con
+las ventanas desplegadas hay dos casos en que no lo está; entonces el resultado es `failed`, y el
+detalle dice cuál es:
+- las ventanas sin horizonte se han cortado: puede haber un plan más tarde;
+- dos hechos que se consultan ciertos y también falsos cambian en el mismo instante: solo se ha
+  probado un orden entre ellos. Se evita separando los dos cambios.
 
 **El plan** sale en el formato de la competición jerárquica de las IPC: las acciones con su
 identificador, `root` con las tareas de la red objetivo y una línea por cada tarea compuesta,

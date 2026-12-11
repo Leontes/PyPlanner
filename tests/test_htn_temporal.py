@@ -25,7 +25,7 @@ from pyplanner.plan import Plan, simulate
 from pyplanner.schema import validate_document
 from pyplanner.search.config import SearchConfig
 from pyplanner.search.engine import EagerSearch, search
-from pyplanner.search.result import SearchStatus
+from pyplanner.search.result import SearchResult, SearchStatus
 from tests.catalog import translated_htn, translated_htn_problems
 from tests.htn_time import Checker, Node, Step, best_makespan
 
@@ -616,42 +616,87 @@ def test_windows_of_facts_that_actions_change(
 
 ESQUINA = """
 (define (domain esquina)
-  (:requirements :htn-expansion :durative-actions :timed-initial-literals)
+  (:requirements :htn-expansion :durative-actions :timed-initial-literals :negative-preconditions)
   (:predicates (p) (q) (r))
   (:durative-action a :parameters () :duration (= ?duration 2)
-    :condition (and (at start (p)) (at start (q))) :effect (at end (r)))
-  (:action quitar :parameters () :precondition () :effect (and (not (p)) (not (q))))
-  (:task nada :parameters () (:method m :precondition () :tasks ((quitar)))))
+    :condition (at start CONDICIÓN) :effect (at end (r)))
+  ACCIONES
+  (:task nada :parameters () (:method m :precondition () :tasks ())))
 """
+
+
+def esquina(
+    condition: str, init: str, start: int, changed: bool, tasks: str = "{}", actions: str = ""
+) -> TemporalHTNTask:
+    """``a`` desde ``start``, con ``condition``. ``changed``: si hay acciones que cambian p y q, que
+    entonces se despliegan."""
+    if changed:
+        actions += "(:action poner :parameters () :precondition () :effect (and (p) (q)))"
+        actions += (
+            "(:action quitar :parameters () :precondition () :effect (and (not (p)) (not (q))))"
+        )
+    return temporal_task(
+        ESQUINA.replace("CONDICIÓN", condition).replace("ACCIONES", actions),
+        f"""(define (problem x) (:domain esquina) (:customization (= :time-horizon-limit 40))
+        (:init {init}) (:tasks-goal :tasks ({tasks.format(f"((>= ?start {start}) (a))")})))""",
+    )
 
 
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize(
-    ("init", "start", "expected"),
+    ("condition", "init", "start", "expected"),
     [
         # Una ventana de un solo instante.
-        ("(q) (between 5 and 5 (p))", 4, 5),
-        ("(q) (between 5 and 5 (p))", 6, None),
-        ("(q) (between 5 and 5 and every 3 (p))", 6, 8),
-        ("(q) (between 0 and 0 (p))", 1, None),
-        # Una se cierra cuando se abre la otra: ese instante es de las dos.
-        ("(between 1 and 5 (p)) (between 5 and 9 (q))", 0, 5),
-        ("(p) (at 5 (not (p))) (at 5 (q))", 0, 5),
+        ("(p)", "(between 5 and 5 (p))", 4, 5),
+        ("(p)", "(between 5 and 5 (p))", 6, None),
+        ("(p)", "(between 5 and 5 and every 3 (p))", 6, 8),
+        ("(p)", "(between 0 and 0 (p))", 1, None),
+        ("(not (p))", "(between 5 and 5 (p))", 5, 5),
+        ("(not (p))", "(between 5 and 5 (p))", 6, 6),
+        ("(not (p))", "(between 0 and 5 (p)) (at 5 (p))", 1, None),  # se tocan: son una
+        # Una se cierra cuando se abre la otra: en ese instante, cada una vale lo que se le pide.
+        ("(and (p) (q))", "(between 1 and 5 (p)) (between 5 and 9 (q))", 0, 5),
+        ("(and (p) (q))", "(p) (at 5 (not (p))) (at 5 (q))", 0, 5),
+        ("(and (not (p)) (not (q)))", "(between 0 and 5 (p)) (between 5 and 40 (q))", 0, 5),
+        ("(and (p) (not (q)))", "(between 5 and 9 (p)) (between 5 and 40 (q))", 0, 5),
+        ("(and (p) (not (q)))", "(between 0 and 5 (p)) (between 0 and 5 (q))", 1, 5),
     ],
 )
 def test_both_ends_of_a_window_count(
-    init: str, start: int, expected: int | None, changed: bool
+    condition: str, init: str, start: int, expected: int | None, changed: bool
 ) -> None:
-    text = ESQUINA
-    if not changed:
-        text = text.replace(":effect (and (not (p)) (not (q)))", ":effect (r)")
-    task = temporal_task(
-        text,
-        f"""(define (problem x) (:domain esquina) (:customization (= :time-horizon-limit 40))
-        (:init {init}) (:tasks-goal :tasks (((>= ?start {start}) (a)))))""",
-    )
+    task = esquina(condition, init, start, changed)
     assert bool(task.literals) == changed
     assert timed(solved(task)) == (None if expected is None else {"a": (expected, 2)})
+
+
+def test_changes_at_one_instant_may_leave_a_doubt() -> None:
+    # p y q se consultan ciertos y falsos: si se despliegan, solo se prueba un orden, y lo dice.
+    def solve(init: str, changed: bool) -> SearchResult:
+        actions = """(:action ver-p :parameters () :precondition (p) :effect (r))
+            (:action ver-q :parameters () :precondition (q) :effect (r))"""
+        both, tasks = "(and (not (p)) (not (q)))", "(ver-p) {} (ver-q)"
+        task = esquina(both, init, 1, changed, tasks, actions)
+        return search(task, SearchConfig("gbfs-hadd", "gbfs", "hadd"))
+
+    meeting = "(between 0 and 5 (p)) (between 5 and 40 (q))"
+    assert solve(meeting, False).status is SearchStatus.SOLVED
+    result = solve(meeting, True)
+    assert result.status is SearchStatus.FAILED
+    assert "en el instante 5 cambian a la vez (p) y (q)" in result.message
+    # Si no coinciden, agotar la búsqueda sí demuestra que no hay plan.
+    apart = "(between 0 and 5 (p)) (between 4 and 40 (q))"
+    assert solve(apart, True).status is SearchStatus.UNSOLVABLE
+
+
+def test_a_window_cut_short_leaves_a_doubt() -> None:
+    late = "((vender)) ((>= ?start 5000) (vender))"
+    for limit, status in (("", SearchStatus.FAILED), ("50", SearchStatus.UNSOLVABLE)):
+        more = limit and f"(:customization (= :time-horizon-limit {limit}))"
+        task = tienda("(between 0 and 8 and every 16 (abierta))", f"({late})", more, changed=True)
+        result = search(task, SearchConfig("gbfs-hadd", "gbfs", "hadd"))
+        assert result.status is status
+        assert ("solo se han repetido hasta 1008" in result.message) == (not limit)
 
 
 def test_unfolded_windows_stop_at_the_horizon() -> None:

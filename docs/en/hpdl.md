@@ -240,9 +240,14 @@ not bound the actions. What the problem says prevails over the domain. Without a
 have no end, unless they have to be unfolded: then they repeat until 1000 units after the last
 written instant, and `solve` says so. The ones unfolded are those of a fact that some action
 deletes, or that decides more than whether a step can be taken (a conditional effect, a cut, a
-derived predicate or the goal). At one instant, all the unfolded ones open first and then all of them
-close: if one closes just when another opens, there is a moment when both hold, but none when neither
-does.
+derived predicate or the goal).
+
+If the search runs out, `solve` only says that there is no plan (`unsolvable`) when that is proved.
+With unfolded windows there are two cases where it is not; the result is then `failed`, and the
+detail says which one it is:
+- windows without a horizon have been cut short: there may be a plan later;
+- two facts that are asked for both true and false change at the same instant: only one order
+  between them has been tried. Keeping the two changes apart avoids it.
 
 **The plan** is written in the format of the IPC hierarchical track: the actions with their
 identifier, `root` with the tasks of the goal network and one line per compound task, with the

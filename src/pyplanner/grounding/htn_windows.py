@@ -18,9 +18,18 @@ los literales temporizados (``(at t p)``). Cada predicado se trata de una de est
   se abra la siguiente ventana. Si ninguna acción lo borra, la ventana va por sus intervalos.
 
 Los que no consulta nadie no se miran.
+
+**Los literales de un mismo instante** van por turnos, para que valgan los dos extremos de cada
+ventana. El orden solo importa según cómo se consulta cada hecho: si solo cierto, conviene que se
+abra el primero y se cierre el último; si solo falso, al revés. Así hay un momento en que todos
+valen lo que se les pide, y ningún plan necesita otro orden. En medio van los que se consultan de
+las dos formas: con uno por instante tampoco se pierde nada. Con dos o más haría falta probar cada
+orden (2ⁿ estados): se abren todos y después se cierran todos, y una búsqueda agotada no demuestra
+que no haya plan (``TimedFacts.doubt``). Tampoco lo demuestra si una ventana sin fin se ha cortado.
 """
 
 import math
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, cast
@@ -33,10 +42,14 @@ from pyplanner.loader.ast import (
     And,
     Atom,
     Domain,
+    DurativeAnd,
+    DurativeForall,
     DurativeWhen,
     Effect,
+    Exists,
     Forall,
     Formula,
+    Imply,
     Inline,
     Maintain,
     Not,
@@ -67,6 +80,7 @@ class TimedFacts:
         by_windows: sus predicados.
         by_time: los predicados que cambian con literales temporizados.
         notes: lo que hay que avisar.
+        doubt: por qué una búsqueda agotada no demuestra que no haya plan, si es así.
     """
 
     domain: Domain
@@ -75,6 +89,7 @@ class TimedFacts:
     by_windows: frozenset[str] = frozenset()
     by_time: frozenset[str] = frozenset()
     notes: tuple[str, ...] = ()
+    doubt: str | None = None
 
 
 def timed_facts(domain: Domain, problem: Problem, linear: bool) -> TimedFacts:
@@ -160,6 +175,9 @@ def timed_facts(domain: Domain, problem: Problem, linear: bool) -> TimedFacts:
         if atom.predicate in by_windows and atom not in windows:
             windows[atom] = Windows((Repeated(0.0, math.inf),))
 
+    timed_literals, doubt = _in_turns(timed_literals, *_signs(domain, problem))
+    if cut_short:
+        doubt = f"las ventanas periódicas solo se han repetido hasta {limit:g}"
     opened = {atom.predicate for atom in parts} & changed
     if opened:
         domain = cast(Domain, _opened(domain, opened, False))
@@ -176,11 +194,7 @@ def timed_facts(domain: Domain, problem: Problem, linear: bool) -> TimedFacts:
         problem,
         init=frozenset(init),
         init_order=tuple(order),
-        # En un instante valen los dos extremos: lo que se cierra va detrás de lo que se abre.
-        timed_literals=tuple(
-            replace(item, last=not item.positive)
-            for item in sorted(timed_literals, key=lambda item: (item.time, str(item.atom)))
-        ),
+        timed_literals=tuple(timed_literals),
         windows=(),
     )
     notes = (
@@ -190,7 +204,43 @@ def timed_facts(domain: Domain, problem: Problem, linear: bool) -> TimedFacts:
     )
     by_time = {literal.atom.predicate for literal in timed_literals}
     by_windows |= {name + OPEN for name in opened & opened_by_windows}
-    return TimedFacts(domain, problem, windows, frozenset(by_windows), frozenset(by_time), notes)
+    return TimedFacts(
+        domain, problem, windows, frozenset(by_windows), frozenset(by_time), notes, doubt
+    )
+
+
+def _in_turns(
+    literals: list[TimedLiteral], positive: set[str], negative: set[str]
+) -> tuple[list[TimedLiteral], str | None]:
+    """Los literales en orden, con el turno de cada uno en su instante (ver el módulo), y el
+    ``doubt`` de :class:`TimedFacts`. ``positive`` y ``negative``: los predicados que se consultan
+    ciertos y los que se consultan falsos."""
+    found = []
+    #: Los hechos que se consultan de las dos formas y cambian en cada instante.
+    both: dict[float, set[str]] = {}
+
+    def fact(literal: TimedLiteral) -> str:
+        return str(literal.atom).replace(OPEN, "")
+
+    changes = Counter((literal.time, fact(literal)) for literal in literals)
+    for literal in sorted(literals, key=lambda item: (item.time, str(item.atom))):
+        name = literal.atom.predicate.removesuffix(OPEN)
+        if name in positive and name in negative:
+            turn = 1 if literal.positive else 2
+            both.setdefault(literal.time, set()).add(fact(literal))
+        elif name in negative and changes[literal.time, fact(literal)] > 1:
+            # Una ventana de un instante, o dos que se tocan: entre medias, es cierto.
+            turn = 1 if literal.positive else 2
+        else:
+            turn = 0 if literal.positive == (name in positive) else 3
+        found.append(replace(literal, turn=turn))
+    for time, atoms in both.items():
+        if len(atoms) > 1:
+            return found, (
+                f"en el instante {time:g} cambian a la vez {' y '.join(sorted(atoms)[:2])}, que se "
+                "consultan ciertos y falsos, y solo se ha probado un orden"
+            )
+    return found, None
 
 
 def _intervals(initial: bool, literals: list[TimedLiteral]) -> Iterator[Interval]:
@@ -279,9 +329,56 @@ def _changed(domain: Domain, problem: Problem) -> tuple[set[str], set[str]]:
     return added, deleted
 
 
+def _signs(domain: Domain, problem: Problem) -> tuple[set[str], set[str]]:
+    """Los predicados que se consultan ciertos y los que se consultan falsos. Los de una condición
+    que decide algo (un efecto, un corte, un derivado), de las dos formas."""
+    both = _deciding(domain, problem)
+    signs = (set(both), set(both))
+
+    def visit(node: object, positive: bool) -> None:
+        if isinstance(node, Atom):
+            signs[not positive].add(node.predicate)
+        elif isinstance(node, Not):
+            visit(node.arg, not positive)
+        elif isinstance(node, Imply):
+            visit(node.left, not positive)
+            visit(node.right, positive)
+        elif isinstance(node, (And, Or, DurativeAnd)):
+            for arg in node.args:
+                visit(arg, positive)
+        elif isinstance(node, (Exists, Forall, TimedCondition, DurativeForall)):
+            visit(node.arg, positive)
+        else:
+            for sign in signs:
+                sign |= _predicates(node)
+
+    visit(problem.goal, True)
+    for action in domain.actions:
+        visit(action.precondition, True)
+    for durative in domain.durative_actions:
+        visit(durative.condition, True)
+    for task in domain.tasks:
+        for method in task.methods:
+            visit(method.precondition, True)
+    for node in _nodes((domain.tasks, problem.tasks_goal)):
+        if isinstance(node, Inline):
+            visit(node.condition, True)
+    return signs
+
+
 def _decisive(domain: Domain, problem: Problem) -> set[str]:
     """Los predicados cuyo valor decide algo más que si se puede dar un paso."""
-    found = _predicates(problem.goal) | _predicates([rule.condition for rule in domain.derived])
+    found = _deciding(domain, problem) | _predicates(problem.goal)
+    for node in _nodes(domain.durative_actions):
+        if isinstance(node, TimedCondition) and node.time == ALL:
+            found |= _optional(node.arg)
+    return found
+
+
+def _deciding(domain: Domain, problem: Problem) -> set[str]:
+    """Los predicados de los que depende qué hace un paso, o cuáles se pueden dar, tanto si son
+    ciertos como si son falsos."""
+    found = _predicates([rule.condition for rule in domain.derived])
     for effect in _effects(domain, problem):
         for node in _nodes(effect):
             if isinstance(node, (When, DurativeWhen)):
@@ -299,8 +396,6 @@ def _decisive(domain: Domain, problem: Problem) -> set[str]:
                 found |= _predicates(node.condition)
         elif isinstance(node, TimedCondition):
             formulas.append(node.arg)
-            if node.time == ALL:
-                found |= _optional(node.arg)
     for formula in formulas:
         if has_control(formula):
             found |= _predicates(formula)

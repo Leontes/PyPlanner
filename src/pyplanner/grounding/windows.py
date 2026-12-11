@@ -20,7 +20,7 @@ que no hace falta un horizonte.
 
 import math
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 #: Un intervalo cerrado.
@@ -87,13 +87,15 @@ class Repeated:
 @dataclass(frozen=True)
 class Windows:
     """Una unión de intervalos. Con ``outside``, lo que queda fuera de ellos, con sus extremos:
-    cuándo es falso el hecho."""
+    cuándo es falso el hecho. ``fact``: el número del hecho, si se consulta cierto y falso (dos
+    hechos pueden tener los mismos intervalos)."""
 
     parts: tuple[Repeated, ...] = ()
     outside: bool = False
+    fact: int = -1
 
     def complement(self) -> "Windows":
-        return Windows(self.parts, not self.outside)
+        return replace(self, outside=not self.outside)
 
     def delayed(self, start: float, end: float) -> float | None:
         """Desde cuándo, a partir de ``start``, puede caber en un intervalo algo que acaba en
@@ -152,16 +154,16 @@ class Windows:
         return None  # no dejan huecos
 
     def intervals(self, limit: float) -> Iterator[Interval]:
-        """Los intervalos que empiezan hasta ``limit``, en orden, unidos los que se tocan (el
-        último, si pasa de ``limit``, puede no estar entero)."""
+        """Los intervalos que empiezan hasta ``limit``, en orden, unidos los que se tocan."""
         time = 0.0
         while True:
             found = [item for part in self.parts if (item := part.ending_from(time))]
             if not found or min(found)[0] > limit:
                 return
             since, until = min(found)
-            while until <= limit:  # hacia delante, con los que lo tocan
-                touching = [item for part in self.parts if (item := part.starting_until(until))]
+            while True:  # hacia delante, con los que lo tocan
+                before = min(until, limit)
+                touching = [item for part in self.parts if (item := part.starting_until(before))]
                 after = max(item[1] for item in touching)
                 if after <= until + _TOLERANCE:
                     break

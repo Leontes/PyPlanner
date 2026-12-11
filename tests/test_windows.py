@@ -51,6 +51,18 @@ def test_how_long_a_fact_lasts() -> None:
     assert Windows((Repeated(3, 4),)).complement().until(5) == INF
 
 
+def merged_until(parts: list[Repeated], limit: int) -> list[Interval]:
+    """Los intervalos que empiezan hasta ``limit``, uno a uno, unidos los que se tocan."""
+    merged: list[Interval] = []
+    occurrences = [p.nth(i) for p in parts for i in range(200) if i <= p.last]
+    for start, end in sorted(o for o in occurrences if o[0] <= limit):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def test_windows_against_their_definition() -> None:
     r = random.Random(7)
     for _ in range(800):
@@ -59,13 +71,9 @@ def test_windows_against_their_definition() -> None:
         for _ in range(r.randint(0, 2)):
             first, length = r.randint(0, 10), r.randint(0, 5)
             parts.append(repeated(first, first + length, r.randint(1, 4), horizon))
-        merged: list[Interval] = []
-        occurrences = [p.nth(i) for p in parts for i in range(200) if i <= p.last]
-        for start, end in sorted(o for o in occurrences if o[0] <= 200):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-            else:
-                merged.append((start, end))
+        merged = merged_until(parts, 200)
+        for limit in (r.randint(0, 30), 50):
+            assert list(Windows(tuple(parts)).intervals(limit)) == merged_until(parts, limit)
         ends = [0.0, *(end for _, end in merged)]
         starts = [*(start for start, _ in merged), INF]
         holes = [(a, b) for a, b in zip(ends, starts, strict=True) if b > 0]

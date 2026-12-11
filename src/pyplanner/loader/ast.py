@@ -997,13 +997,14 @@ class Domain:
 @dataclass(frozen=True)
 class TimedLiteral:
     """Literal inicial temporizado (PDDL 2.2): en el instante ``time``, ``atom`` pasa a ser
-    cierto (``positive``) o falso, sin que lo cause ninguna acción. ``last``: se aplica detrás de
-    los demás de su instante (en HPDL, lo que deja de ser cierto)."""
+    cierto (``positive``) o falso, sin que lo cause ninguna acción. ``turn``: en qué turno
+    de su instante se aplica (los de PDDL van todos a la vez; los de HPDL, ver
+    :mod:`pyplanner.grounding.htn_windows`)."""
 
     time: float
     atom: Atom
     positive: bool = True
-    last: bool = False
+    turn: int = 0
 
     def __str__(self) -> str:
         literal = str(self.atom) if self.positive else f"(not {self.atom})"

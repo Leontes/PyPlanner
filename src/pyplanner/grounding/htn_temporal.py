@@ -168,6 +168,8 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         exact: si los estados se comparan también por su línea temporal.
         step_windows: las ventanas en las que tiene que caer el paso de cada acción.
         span_windows: las de cada acción durativa entera.
+        doubt: por qué agotar la búsqueda no demuestra que no haya plan, por cómo van los hechos
+            que cambian con el tiempo (ver :mod:`pyplanner.grounding.htn_windows`).
     """
 
     ends: dict[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -175,6 +177,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     exact: bool = False
     step_windows: dict[int, tuple[int, ...]] = field(default_factory=dict)
     span_windows: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    doubt: str | None = None
 
     # --- Pasos ------------------------------------------------------------------------------
 
@@ -426,6 +429,8 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         return replace(self, exact=True)
 
     def unsolvability_caveat(self, lost_paths: bool) -> str | None:
+        if self.doubt is not None:
+            return f"sin plan, pero no se demuestra que no lo haya: {self.doubt}"
         return None if self.exact else super().unsolvability_caveat(lost_paths)
 
     def schedule_key(self, network: GroundNetwork, timeline: Timeline) -> tuple[Any, ...]:
@@ -588,6 +593,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         when_effects=grounding.when_effects,
         ends=dict(grounding.ends),
         timings=grounding.timings,
+        doubt=grounding.doubt,
     )
 
 
@@ -598,15 +604,18 @@ def _by_windows(grounding: HTNGrounding, temporal: TemporalTask) -> dict[str, An
     known = {index[atom]: found for atom, found in grounding.windows.items() if atom in index}
     if not known:
         return {}
+    conditions: list[Condition | GroundAction] = list(temporal.actions)
+    conditions += [d.invariant[0] for d in temporal.durative if d.invariant]
+    both = {f for item in conditions for f in _consulted(item)[0]}
+    both &= {f for item in conditions for f in _consulted(item)[1]}
+    known = {f: replace(w, fact=f) if f in both else w for f, w in known.items()}
     numbers: dict[Windows, int] = {}
     mask = mask_of(known)
 
     def wanted(condition: Condition | GroundAction) -> tuple[int, ...]:
-        positive = (
-            condition.pre_facts if isinstance(condition, GroundAction) else condition.pos_facts
-        )
+        positive, negative = _consulted(condition)
         needed = [known[f] for f in positive if f in known]
-        needed += [known[f].complement() for f in condition.neg_facts if f in known]
+        needed += [known[f].complement() for f in negative if f in known]
         return tuple(sorted({numbers.setdefault(item, len(numbers)) for item in needed}))
 
     def without(facts: tuple[int, ...]) -> tuple[int, ...]:
@@ -641,6 +650,12 @@ def _by_windows(grounding: HTNGrounding, temporal: TemporalTask) -> dict[str, An
         "step_windows": step_windows,
         "span_windows": {i: found for i, found in span_windows.items() if found},
     }
+
+
+def _consulted(condition: Condition | GroundAction) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Los hechos que una condición, o la de una acción, pide ciertos y los que pide falsos."""
+    facts = condition.pre_facts if isinstance(condition, GroundAction) else condition.pos_facts
+    return facts, condition.neg_facts
 
 
 def _hierarchical_snap(

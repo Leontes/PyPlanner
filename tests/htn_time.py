@@ -266,13 +266,10 @@ class Checker:
             descend(ident)
         first = len(events)
         events += [Event(time, change=(fact, added)) for time, fact, added in self.changes]
-        for closing in events[first:]:  # una ventana de un solo instante se abre y se cierra
+        for closing in events[first:]:
+            # Una ventana de un solo instante se abre y se cierra, y dos que se tocan son una.
             closing.before.update(
-                i
-                for i in range(first, len(events))
-                if events[i].time == closing.time
-                and events[i].change == (closing.change[0], True)  # type: ignore[index]
-                and closing.change != events[i].change
+                i for i in range(first, len(events)) if _reopens(closing, events[i])
             )
         point_of = {ident: min(inside[ident] - _below(by_ident, inside, ident)) for ident in placed}
         assert self.problem.tasks_goal is not None
@@ -392,6 +389,16 @@ def _placed(events: Any, path: tuple[int, ...]) -> tuple[Any, ...]:
         if not found or found[-1] != item:
             found.append(item)
     return tuple(found)
+
+
+def _reopens(closing: Event, opening: Event) -> bool:
+    """Si, en el instante en que un hecho se cierra, también se abre, por su ventana o por otra
+    (``p@``) o un literal (``p``)."""
+    assert closing.change is not None and opening.change is not None
+    (closed, args), added = closing.change
+    (opened, others), adds = opening.change
+    same = closed.removesuffix("@") == opened.removesuffix("@") and args == others
+    return same and closing.time == opening.time and adds and not added
 
 
 def _running(invariants: Any, done: int) -> list[int]:

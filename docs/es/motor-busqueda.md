@@ -1107,8 +1107,11 @@ relajada.
   hasta la primera ventana en que cabe. Es una restricción que solo retrasa, como las demás, así
   que la planificación más temprana sigue siendo única y no hay que elegir ventana. Las periódicas
   se calculan al consultarlas. Los demás hechos van como literales temporizados, que son pasos de
-  la búsqueda (en cada instante, primero lo que se abre y después lo que se cierra, para que valgan
-  los dos extremos); el plan se reconstruye al final sin los que no hacían falta.
+  la búsqueda; el plan se reconstruye al final sin los que no hacían falta. Los de un mismo instante
+  van por turnos, según cómo se consulta cada hecho: los que solo se piden ciertos se abren los
+  primeros y se cierran los últimos, y los que solo se piden falsos, al revés. Así valen los dos
+  extremos de cada ventana. Si coinciden dos que se piden de las dos formas, solo se prueba un orden,
+  y agotar la búsqueda no demuestra que no haya plan (`failed`).
 - **Segunda pasada.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
   descartar uno se puede perder un plan. Si la cola se agota tras descartar alguno, `search` repite
   con `TemporalHTNTask.distinguishing`: los estados se comparan también por las distancias mínimas entre

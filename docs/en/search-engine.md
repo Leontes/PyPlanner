@@ -1099,9 +1099,12 @@ composition.
   time, and that only have to be met, are not in the state: the timeline delays each step until the
   first window where it fits. It is a constraint that only delays, like the others, so the earliest
   schedule is still unique and there is no window to choose. The periodic ones are computed when
-  they are asked for. The other facts go as timed literals, which are steps of the search (at
-  each instant, first what opens and then what closes, so that both ends count); the plan is rebuilt
-  at the end without those that were not needed.
+  they are asked for. The other facts go as timed literals, which are steps of the search; the plan
+  is rebuilt at the end without those that were not needed. Those of one instant take turns, depending
+  on how each fact is asked for: the ones only asked for true open first and close last, and the ones
+  only asked for false, the other way round. So both ends of every window count. If two that are asked
+  for both ways coincide, only one order is tried, and running out of states does not prove that there
+  is no plan (`failed`).
 - **Second pass.** Two equal states with different timelines are the same node, and dropping one of
   them can lose a plan. If the queue is exhausted after dropping some, `search` starts again with
   `TemporalHTNTask.distinguishing`: states are compared also by the minimum distances between the steps that
