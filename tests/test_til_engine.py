@@ -65,6 +65,30 @@ def test_timed_literals_become_fixed_time_steps() -> None:
     assert any(f.predicate == "open" for f in task.facts)
 
 
+@pytest.mark.parametrize("preset", ["gbfs-ff-pref", "gbfs-tff-pref", "gbfs-goalcount-rnd"])
+def test_more_than_ten_timed_literals(preset: str) -> None:
+    # Las acciones se ordenan por nombre (til@10 iría antes que til@2) y los plazos de la
+    # heurística, por instante. Solo cabe en la ventana de x4, y con el orden cruzado, en ninguna.
+    ends = [10 * i + (9 if i == 4 else 6) for i in range(12)]
+    changes = " ".join(
+        f"(at {10 * i + 5} (open x{i})) (at {end} (not (open x{i})))" for i, end in enumerate(ends)
+    )
+    task = build(
+        """(define (domain shops) (:requirements :durative-actions :timed-initial-literals :typing)
+          (:types shop) (:predicates (open ?s - shop) (done ?s - shop))
+          (:durative-action visit :parameters (?s - shop) :duration (= ?duration 3)
+            :condition (over all (open ?s)) :effect (at end (done ?s))))""",
+        f"""(define (problem s) (:domain shops)
+          (:objects {" ".join(f"x{i}" for i in range(12))} - shop) (:init {changes})
+          (:goal (done x4)))""",
+    )
+    assert isinstance(task, TemporalTask)
+    tils = [s.time for s in task.snaps if s.kind == TIL_SNAP]
+    assert tils == sorted(tils) == list(task.til_times) and len(tils) == 24
+    (step,) = solve(task, preset).steps
+    assert step.time is not None and 45 <= step.time <= 46
+
+
 def test_actions_fit_inside_a_window(tmp_path: Path) -> None:
     plan = solve(window())
     assert [step.name for step in plan.steps] == ["work"]  # los TIL no salen en el plan

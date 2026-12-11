@@ -1612,7 +1612,9 @@ def _timed_literal_actions(
         for literal in problem.timed_literals:
             if literal.time == time:
                 effects.append(literal.atom if literal.positive else Not(literal.atom))
-        actions.append(Action(f"{_TIL}{k}", (), And(tuple(precondition)), And(tuple(effects))))
+        # Con ceros delante, para que su orden por nombre, el de la tarea instanciada, sea el suyo.
+        name = f"{_TIL}{k:0{len(str(len(times) - 1))}}"
+        actions.append(Action(name, (), And(tuple(precondition)), And(tuple(effects))))
     return actions, predicates, times
 
 
