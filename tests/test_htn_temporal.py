@@ -650,6 +650,7 @@ def esquina(
         ("(p)", "(between 5 and 5 (p))", 4, 5),
         ("(p)", "(between 5 and 5 (p))", 6, None),
         ("(p)", "(between 5 and 5 and every 3 (p))", 6, 8),
+        ("(p)", "(between 5 and 5 and every 3 (p))", 33, 35),  # con más de diez literales
         ("(p)", "(between 0 and 0 (p))", 1, None),
         ("(not (p))", "(between 5 and 5 (p))", 5, 5),
         ("(not (p))", "(between 5 and 5 (p))", 6, 6),
