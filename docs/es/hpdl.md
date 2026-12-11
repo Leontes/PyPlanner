@@ -6,8 +6,8 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: del tiempo, solo las acciones durativas y las restricciones de las
-redes, y el código Python queda fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Todavía no admite todo HPDL: del tiempo le faltan dos cosas, y el código Python queda fuera (ver
+[Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -20,7 +20,7 @@ from pyplanner.frontend import read_domain, read_problem
 from pyplanner.planner import solve
 from pyplanner.search import PRESETS
 
-domain = read_domain("dominio.hpdl")           # .hpdl: HPDL; .pddl: PDDL; .json: ya convertido
+domain = read_domain("dominio.hpdl")  # .hpdl: HPDL; .pddl: PDDL; .json: ya convertido
 problem = read_problem("problema.hpdl", domain)
 for task in domain.tasks:
     print(task.name, [method.name for method in task.methods])
@@ -62,8 +62,7 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
 - **Tiempo** (acciones durativas con `between` y `at <expresión>`, ventanas
   `(between a and b [and every n] <átomo>)` en el estado inicial, fechas y `:customization`),
   **código Python** (`{ … }` y `:PyInit`) y **metadatos** (`:meta`). La fase 1 los lee
-  todos; la fase 2, del tiempo, solo las acciones durativas y las restricciones de las redes, y
-  no el código.
+  todos; la fase 2, casi todo el tiempo, y no el código.
 
 ## Nombres
 
@@ -220,6 +219,29 @@ se evalúan al empezar la tarea.
   espera a que acabe el intervalo (en SIADEX, solo a las subtareas).
 - `<` y `>` dejan un margen de 0,01. SIADEX trabaja con enteros: para él, `(> ?start 3)` es 4.
 
+**Ventanas y literales temporizados.** En el estado inicial, `(at 5 p)` hace cierto `p` en el
+instante 5, y `(between 8 and 16 p)`, solo de 8 a 16, los dos incluidos. Con `and every 16` se
+repite, y 16 es lo que pasa entre el fin de una ventana y el principio de la siguiente.
+- Una condición `over all` necesita que la acción entera quepa en una ventana; las demás, solo su
+  instante. La precondición de un método, también: se aplica cuando se abre.
+- Las ventanas que se tocan o se pisan son una. En SIADEX, cada condición tiene que caber en una
+  sola de las escritas.
+- `(not p)` vale fuera de las ventanas, con sus extremos (en SIADEX, nunca).
+- Si además lo cambia una acción, `p` es cierto por la acción o por la ventana: que se cierre la
+  ventana no borra lo que ha hecho la acción. Una acción que lo borra la cierra hasta la siguiente.
+
+**`:customization`.** `:time-unit`, `:time-format` (el de `strftime` de C) y `:time-start` dan
+sentido a las fechas, que van entre comillas donde va un instante del estado inicial. Los meses y
+los años son los del calendario, y no hay zonas horarias. `:time-horizon-limit` (un instante) y
+`:time-horizon-relative` (cuánto después del principio) dicen hasta cuándo se repiten las ventanas;
+no limitan las acciones. Lo que diga el problema manda sobre el dominio. Sin horizonte, las ventanas
+no tienen fin, salvo si hay que desplegarlas: entonces se repiten hasta 1000 unidades después del
+último instante escrito, y `solve` lo avisa. Se despliegan las de un hecho que borra alguna acción,
+o que decide algo más que si se puede dar un paso (un efecto condicional, un corte, un derivado o
+el objetivo). En un mismo instante, las desplegadas se abren todas primero y se cierran todas
+después: si una se cierra justo cuando se abre otra, hay un momento en que valen las dos, pero
+ninguno en que no valga ninguna.
+
 **El plan** sale en el formato de la competición jerárquica de las IPC: las acciones con su
 identificador, `root` con las tareas de la red objetivo y una línea por cada tarea compuesta,
 con el método que la descompone y sus subtareas. Los nombres van con su grafía declarada:
@@ -255,9 +277,8 @@ Con `-f json`, el plan lleva además la descomposición (ver
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
-- el tiempo de HPDL, salvo las acciones durativas y las restricciones de las redes: los literales
-  temporizados, `:customization`, guardar `?start` o `?end` en una función y, dentro de una
-  acción durativa, los instantes intermedios (`(at 5 …)`, `(between at 2 and at 5 …)`);
+- del tiempo de HPDL, guardar `?start` o `?end` en una función y, dentro de una acción durativa, los
+  instantes intermedios (`(at 5 …)`, `(between at 2 and at 5 …)`);
 - el código Python: funciones y derivados con código, y `:PyInit`;
 - `(:achieve …)`, que el manual no explica y SIADEX no implementa;
 - las funciones de objetos;

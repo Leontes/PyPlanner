@@ -39,6 +39,13 @@ bloque, que solo cuentan si no hay ninguna de dentro (``over``; en SIADEX no hab
 principio del plan, ``t`` empieza en 0. Detrás de una tarea compuesta que sus restricciones pueden
 alargar, empieza cuando acaba el intervalo.
 
+**Ventanas.** Lo que consulta un hecho de una ventana tiene que caer en ella: una condición ``over
+all``, la acción entera, y las demás, su paso, también la precondición de un método. Esos hechos
+no están en el estado: la línea temporal retrasa cada paso hasta la primera ventana en que cabe
+(:mod:`pyplanner.grounding.windows`). Los que deciden algo más, o los que cambia también una
+acción, van como literales temporizados, que son pasos que se aplican en orden, cuando conviene
+(ver :mod:`pyplanner.grounding.htn_windows`).
+
 **Sin separación.** Dos pasos que dependen uno de otro pueden coincidir en el tiempo, como en
 SIADEX: una acción puede empezar en el instante en que acaba la que consigue su condición. En
 PDDL 2.1 tiene que haber una separación entre ellos (``epsilon``). El orden de los pasos que
@@ -82,11 +89,12 @@ from pyplanner.grounding.htn_task import (
     _with_captured,
 )
 from pyplanner.grounding.numeric import evaluate, variables_of
-from pyplanner.grounding.task import GroundAction, GroundTask, State
+from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State, mask_of
 from pyplanner.grounding.temporal import (
     END_SNAP,
     EPSILON,
     START_SNAP,
+    TIL_SNAP,
     Edge,
     SnapInfo,
     TemporalState,
@@ -96,6 +104,7 @@ from pyplanner.grounding.temporal import (
     _bounds,
     _snap_info,
 )
+from pyplanner.grounding.windows import Windows
 
 #: El margen de una comparación estricta de una restricción de tiempo.
 STRICT = EPSILON
@@ -157,17 +166,41 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         timings: las restricciones de tiempo de las tareas de las redes (ver
             :attr:`~pyplanner.grounding.htn.GroundTaskLeaf.timing`).
         exact: si los estados se comparan también por su línea temporal.
+        step_windows: las ventanas en las que tiene que caer el paso de cada acción.
+        span_windows: las de cada acción durativa entera.
     """
 
     ends: dict[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
     exact: bool = False
+    step_windows: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    span_windows: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
     # --- Pasos ------------------------------------------------------------------------------
 
     @property
     def path_independent(self) -> bool:
         return False  # los estados se comparan sin la línea temporal
+
+    def is_step(self, action: GroundAction) -> bool:
+        index = action.index % len(self.actions)
+        return self.snaps[index].kind != TIL_SNAP and super().is_step(action)
+
+    def is_timed_literal(self, action: int) -> bool:
+        return self.snaps[action % len(self.actions)].kind == TIL_SNAP
+
+    def applicable(self, state: State) -> Iterator[GroundAction]:
+        """Como en :class:`HTNTask`, y el siguiente literal temporizado."""
+        yield from super().applicable(state)
+        done = (state.facts & self.til_done_mask).bit_count()
+        if done < len(self.literals):
+            yield self.actions[self.literals[done]]
+
+    @cached_property
+    def literals(self) -> tuple[int, ...]:
+        """Las acciones de los literales temporizados, en el orden de sus instantes."""
+        found = [(s.time, i) for i, s in enumerate(self.snaps) if s.kind == TIL_SNAP]
+        return tuple(i for _, i in sorted(found))
 
     def with_unit_costs(self) -> "TemporalHTNTask":
         """Los pasos que no son métodos ni inlines, a coste 1, también en la relajación."""
@@ -226,9 +259,15 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         """El estado tras el paso ``index`` y su línea temporal, o ``None`` si no se puede."""
         size = len(self.actions)
         base, k = self.actions[index % size], index // size
-        path, leaf = self.locate(state.network, base.index, k)
         timeline = state.timeline if isinstance(state, TemporalState) else Timeline()
         step = len(timeline.earliest)
+        if self.is_timed_literal(index):
+            return self._literal(state, base, timeline)
+        path, leaf = self.locate(state.network, base.index, k)
+        pins = (
+            *timeline.pins,
+            *((step, step, 0.0, w) for w in self.step_windows.get(base.index, ())),
+        )
         limits = self._limits(leaf, state.values)
         if limits is None:
             return None  # una restricción de tiempo no está definida
@@ -246,7 +285,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
                 )
                 placed = _with_captured(placed, captured)
             edges += limits.of_interval(step, spans)
-            extended = self._extend(timeline, state, state, base.index, None, edges, reads)
+            extended = self._extend(timeline, state, state, base.index, None, edges, reads, pins)
             if extended is None:
                 return None
             if isinstance(placed, GroundSpan) and _timed(leaf):
@@ -290,6 +329,8 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             high = min(lengths[1], limits.duration[1])
             edges += limits.of_start(step, low, high)
             edges += _inside(step, spans, low)
+            whole = self.span_windows.get(snap.durative, ())
+            pins = (*pins, *((step, -1, low, w) for w in whole))
             assert isinstance(remainder, GroundRunningLeaf)
             remainder = replace(remainder, limits=(*limits.end, *limits.duration))
         elif snap.kind == END_SNAP:
@@ -299,10 +340,16 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             edges += _between(0, step, first, last)
             edges += _between(begin, step, low, high)
             edges += _inside(step, spans, 0.0)
+            pins = tuple(
+                (i, step, 0.0, w) if i == begin and j < 0 else (i, j, length, w)
+                for i, j, length, w in pins
+            )
         else:  # una acción sin duración o una inline, que no tiene restricciones
             edges += limits.of_start(step, limits.duration[0], min(0.0, limits.duration[1]))
             edges += _inside(step, spans, 0.0)
-        extended = self._extend(timeline, before, successor, base.index, applied, edges, reads)
+        extended = self._extend(
+            timeline, before, successor, base.index, applied, edges, reads, pins
+        )
         if extended is None:
             return None
         new, linear_values = extended
@@ -319,6 +366,27 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         network = advanced(state.network, path, remainder, done)
         order = self._next_order(state, view, base, successor.facts, extra)
         return HTNState(successor.facts, _emptied(values, leaf), network, order), new
+
+    def _literal(
+        self, state: HTNState, base: GroundAction, timeline: Timeline
+    ) -> tuple[HTNState, Timeline] | None:
+        """Un literal temporizado: un paso que no es de ninguna tarea."""
+        before = State(state.facts, state.values)
+        applied = base.apply(before)
+        successor = None if applied is None else self._settled(before, applied, base.index)
+        if successor is None:
+            return None
+        extended = self._extend(
+            timeline, before, successor, base.index, None, (), (), timeline.pins
+        )
+        if extended is None:
+            return None
+        new, linear_values = extended
+        values = list(successor.values)
+        for variable, value in linear_values.items():
+            values[variable] = value
+        order = self._next_order(state, before, base, successor.facts, [])
+        return HTNState(successor.facts, tuple(values), state.network, order), new
 
     def _limits(
         self, leaf: GroundTaskLeaf | GroundInlineLeaf, values: tuple[float | None, ...]
@@ -363,49 +431,97 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     def schedule_key(self, network: GroundNetwork, timeline: Timeline) -> tuple[Any, ...]:
         """Todo lo que la línea temporal puede decidir más adelante: qué pasos se pueden volver a
         nombrar (los últimos que han cambiado o leído cada hecho o variable, los inicios de lo
-        que está en curso y los que llevan las hojas de la red) y la distancia mínima entre cada
-        dos de ellos, que resume el resto de la red temporal. Dos estados iguales con la misma
-        clave tienen los mismos planes por delante."""
-        numbers: dict[int, int] = {0: 0}
+        que está en curso, los que llevan las hojas de la red y los que tienen que caer en una
+        ventana) y la distancia mínima entre cada dos de ellos, que resume el resto de la red
+        temporal. Dos estados iguales con la misma clave tienen los mismos planes por delante.
 
-        def number(step: int) -> int:
+        Un paso que no se puede mover, como los literales temporizados, es solo su instante."""
+        earliest, out = timeline.earliest, timeline.out
+        numbers: dict[int, int] = {}
+
+        def number(step: int) -> int | float:
+            if any(j == 0 and -w <= earliest[step] + 1e-9 for j, w in out[step]) or step == 0:
+                return earliest[step]  # float: un instante; int: un paso
             return numbers.setdefault(step, len(numbers))
 
-        roles: list[Any] = [(key, number(step)) for key, step in sorted(timeline.changer.items())]
+        def moving(key: int) -> bool:
+            return key < 0 or not self.til_done_mask >> key & 1
+
+        roles: list[Any] = [
+            (key, number(step)) for key, step in sorted(timeline.changer.items()) if moving(key)
+        ]
         roles += [(index, number(run[0])) for index, run in sorted(timeline.running.items())]
         for leaf in leaves(network):
             roles.append([(number(i), w) for i, w in leaf.after])
             roles.append([(number(i), w, i in leaf.over) for i, w in leaf.since])
         roles += [number(span.anchor) for span in _all_spans(network)]
+        for start, end, length, index in sorted(
+            timeline.pins, key=lambda pin: (pin[3], earliest[pin[0]], pin[2])
+        ):
+            roles.append((index, number(start), number(end) if end >= 0 else None, length))
         for key, readers in sorted(timeline.readers.items()):
-            ordered = sorted(readers, key=lambda i: (timeline.earliest[i], numbers.get(i, i)))
-            roles.append((key, [number(i) for i in ordered]))
-        steps = sorted(numbers, key=numbers.__getitem__)
+            if moving(key):
+                ordered = sorted(readers, key=lambda i: (earliest[i], numbers.get(i, i)))
+                roles.append((key, [number(i) for i in ordered]))
+        steps = list(numbers)
         distances = []
         for step in steps:
+            # Por caminos que no pasan por el origen, y por el origen, con los más tempranos.
             reached = {step: 0.0}
             pending = [step]
+            origin = -math.inf
             while pending:
                 node = pending.pop()
-                for successor, weight in timeline.out[node]:
+                for successor, weight in out[node]:
                     time = reached[node] + weight
-                    if time > reached.get(successor, -math.inf) + 1e-9:
+                    if successor == 0:
+                        origin = max(origin, time)
+                    elif time > reached.get(successor, -math.inf) + 1e-9:
                         reached[successor] = time
                         pending.append(successor)
-            distances.append(tuple(round(reached.get(other, -math.inf), 6) for other in steps))
+            row = (max(reached.get(j, -math.inf), origin + earliest[j]) for j in steps)
+            distances.append(
+                (round(earliest[step], 6), round(origin, 6), *(round(d, 6) for d in row))
+            )
         return (_frozen(roles), tuple(distances))
 
     # --- El plan en el tiempo ------------------------------------------------------------------
 
+    def tightened(self, plan: tuple[int, ...]) -> tuple[int, ...]:
+        """El mismo plan sin dejar pasar el tiempo de más: cada literal temporizado se aplica solo
+        cuando el paso siguiente no se puede dar sin él. Si así no sale, ``plan``."""
+        if not self.literals:
+            return plan
+        state: State = self.init
+        steps = [index for index in plan if not self.is_timed_literal(index)]
+        found: list[int] = []
+        used = 0
+        while steps or not self.is_goal(state):
+            successor = None
+            if steps and any(a.index == steps[0] for a in self.applicable(state)):
+                successor = self.apply(state, self.action_at(steps[0]))
+            if successor is not None:
+                found.append(steps.pop(0))
+            else:
+                if used == len(self.literals):
+                    return plan
+                successor = self.apply(state, self.actions[self.literals[used]])
+                if successor is None:
+                    return plan
+                found.append(self.literals[used])
+                used += 1
+            state = successor
+        return tuple(found)
+
     def timed_steps(self, plan: tuple[int, ...]) -> tuple[list[TimedStep], float]:
         """Las acciones del plan con su instante y su duración, ordenadas por tiempo, y la
-        duración total. El plan tiene que ser válido."""
+        duración total: hasta que acaba la última. El plan tiene que ser válido."""
         state: State = self.init
         for index in plan:
             successor = self.apply(state, self.action_at(index))
             assert successor is not None, "el plan no es aplicable"
             state = successor
-        times, makespan = self.step_times(state)
+        times, _ = self.step_times(state)
         size = len(self.actions)
         steps: list[TimedStep] = []
         started: dict[int, int] = {}
@@ -426,7 +542,8 @@ class TemporalHTNTask(HTNTask, TemporalTask):
                 step = TemporalStep(times[begin], instance.name, instance.args, duration)
                 steps.append(TimedStep(step, begin))
         steps.sort(key=lambda item: (item.step.time, item.position))
-        return steps, makespan
+        ends = (item.step.time + (item.step.duration or 0.0) for item in steps)
+        return steps, max(ends, default=0.0)
 
 
 def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> TemporalHTNTask:
@@ -458,6 +575,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         ),
         epsilon=0.0,
     )
+    values.update(_by_windows(grounding, temporal))
     return TemporalHTNTask(
         **values,
         primitive=grounding.primitive,
@@ -471,6 +589,58 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         ends=dict(grounding.ends),
         timings=grounding.timings,
     )
+
+
+def _by_windows(grounding: HTNGrounding, temporal: TemporalTask) -> dict[str, Any]:
+    """Los campos de la tarea sin las condiciones sobre los hechos que van por sus intervalos,
+    y en qué ventanas tiene que caer cada paso y cada acción durativa."""
+    index = temporal.fact_index
+    known = {index[atom]: found for atom, found in grounding.windows.items() if atom in index}
+    if not known:
+        return {}
+    numbers: dict[Windows, int] = {}
+    mask = mask_of(known)
+
+    def wanted(condition: Condition | GroundAction) -> tuple[int, ...]:
+        positive = (
+            condition.pre_facts if isinstance(condition, GroundAction) else condition.pos_facts
+        )
+        needed = [known[f] for f in positive if f in known]
+        needed += [known[f].complement() for f in condition.neg_facts if f in known]
+        return tuple(sorted({numbers.setdefault(item, len(numbers)) for item in needed}))
+
+    def without(facts: tuple[int, ...]) -> tuple[int, ...]:
+        return tuple(f for f in facts if not mask >> f & 1)
+
+    def action(item: GroundAction) -> GroundAction:
+        return replace(item, pre_facts=without(item.pre_facts), neg_facts=without(item.neg_facts))
+
+    span_windows = {}
+    durative = []
+    for i, instance in enumerate(temporal.durative):
+        clauses = instance.invariant
+        if clauses:
+            # Están en todas las cláusulas: en 'over all' solo van por sus intervalos los literales
+            # que hay que cumplir siempre (ver pyplanner.grounding.htn_windows).
+            span_windows[i] = wanted(clauses[0])
+            clauses = tuple(
+                Condition(without(c.pos_facts), without(c.neg_facts), c.numeric) for c in clauses
+            )
+        durative.append(replace(instance, invariant=clauses))
+    step_windows = {}
+    for item, snap in zip(temporal.actions, temporal.snaps, strict=True):
+        whole = set(span_windows.get(snap.durative, ()))
+        needed = tuple(w for w in wanted(item) if w not in whole)
+        if needed:
+            step_windows[item.index] = needed
+    return {
+        "actions": tuple(map(action, temporal.actions)),
+        "relaxation_actions": tuple(map(action, temporal.relaxation_actions)),
+        "durative": tuple(durative),
+        "windows": tuple(numbers),
+        "step_windows": step_windows,
+        "span_windows": {i: found for i, found in span_windows.items() if found},
+    }
 
 
 def _hierarchical_snap(

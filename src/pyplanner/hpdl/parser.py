@@ -746,6 +746,11 @@ class _HPDLParser(_Parser):
                 raise PDDLSyntaxError(f"se esperaba {form}", element.location)
             node["every"] = self._number(items[5])
         node["literal"] = self._literal(items[-1])
+        if node["literal"]["op"] == "not":
+            raise PDDLSyntaxError(
+                f"una ventana dice cuándo es cierto un átomo, no un literal negado: {form}",
+                element.location,
+            )
         return self._with_loc(node, element)
 
     def _time_value(self, expr: SExpr) -> float | JSONDict:

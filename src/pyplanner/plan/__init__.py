@@ -173,6 +173,7 @@ class Plan:
     @classmethod
     def _temporal_hierarchical(cls, task: TemporalHTNTask, indices: tuple[int, ...]) -> "Plan":
         shown = task.shown
+        indices = task.tightened(indices)
         timed, makespan = task.timed_steps(indices)
         makespan = _clean(makespan)
         decomposition = decompose(task, indices)

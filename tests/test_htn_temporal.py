@@ -461,11 +461,226 @@ def test_not_yet_supported(old: str, new: str, message: str) -> None:
         temporal_task(text, problem)
 
 
+# --- Ventanas y literales temporizados ------------------------------------------------------
+
+TIENDA = """
+(define (domain tienda)
+  (:requirements :htn-expansion :durative-actions :timed-initial-literals
+                 :negative-preconditions :conditional-effects)
+  (:predicates (abierta) (reparto) (hecho) (avisado))
+  (:durative-action vender :parameters () :duration (= ?duration 5)
+    :condition (over all (abierta)) :effect (at end (hecho)))
+  (:durative-action limpiar :parameters () :duration (= ?duration 4)
+    :condition (over all (not (abierta))) :effect ())
+  (:durative-action recibir :parameters () :duration (= ?duration 3)
+    :condition (and (over all (abierta)) (at end (reparto))) :effect ())
+  (:durative-action esperar :parameters () :duration (= ?duration 12) :condition () :effect ())
+  (:action abrir :parameters () :precondition () :effect (abierta))
+  (:action cerrar :parameters () :precondition () :effect (not (abierta)))
+  (:action avisar :parameters () :precondition () :effect (when (abierta) (avisado)))
+  (:action comprobar :parameters () :precondition (avisado) :effect ())
+  (:task Atender :parameters ()
+    (:method con-cliente :precondition (abierta) :tasks ((esperar))))
+  (:task Elegir :parameters ()
+    (! (:method dentro :precondition (abierta) :tasks ((vender)))
+       (:method fuera :precondition () :tasks ((esperar)))))
+)
+"""
+
+
+def tienda(init: str, tasks: str, more: str = "", changed: bool = False) -> TemporalHTNTask:
+    """Sin ``changed``, sin las acciones que abren y cierran: las ventanas van por intervalos."""
+    text = TIENDA
+    if not changed:
+        for line in ("(:action abrir", "(:action cerrar", "(:action avisar", "(:action comprobar"):
+            start = text.index(line)
+            text = text[:start] + text[text.index("\n", start) + 1 :]
+        start = text.index("(:task Elegir")
+        text = text[:start] + ")"
+    return temporal_task(
+        text,
+        f"""(define (problem uno) (:domain tienda) {more} (:init {init})
+          (:tasks-goal :tasks {tasks}))""",
+    )
+
+
+@pytest.mark.parametrize(
+    ("init", "tasks", "plan"),
+    [
+        ("(between 10 and 20 (abierta))", "((vender))", {"vender": (10, 5)}),
+        # Los extremos cuentan, y lo que no cabe espera a la siguiente.
+        ("(between 10 and 15 (abierta))", "((vender))", {"vender": (10, 5)}),
+        ("(between 10 and 14 (abierta))", "((vender))", None),
+        (
+            "(between 0 and 4 (abierta)) (between 7 and 12 (abierta))",
+            "((vender))",
+            {"vender": (7, 5)},
+        ),
+        (
+            "(between 0 and 8 and every 16 (abierta))",
+            "((esperar) (vender))",
+            {"esperar": (0, 12), "vender": (24, 5)},
+        ),
+        # Las que se tocan o se pisan son una.
+        (
+            "(between 0 and 3 (abierta)) (between 3 and 9 (abierta))",
+            "((vender))",
+            {"vender": (0, 5)},
+        ),
+        # Cuándo no es cierto: antes de abrir, entre dos y después.
+        ("(between 2 and 8 and every 4 (abierta))", "((limpiar))", {"limpiar": (8, 4)}),
+        ("(between 4 and 8 (abierta))", "((limpiar))", {"limpiar": (0, 4)}),
+        # Literales temporizados.
+        ("(at 6 (abierta))", "((vender))", {"vender": (6, 5)}),
+        ("(abierta) (at 3 (not (abierta))) (at 9 (abierta))", "((vender))", {"vender": (9, 5)}),
+        # Dos ventanas a la vez, una toda la acción y otra al acabar.
+        (
+            "(between 0 and 9 and every 3 (abierta)) (between 13 and 16 (reparto))",
+            "((recibir))",
+            {"recibir": (12, 3)},
+        ),
+        (
+            "(between 0 and 9 and every 3 (abierta)) (between 10 and 11 (reparto))",
+            "((recibir))",
+            None,
+        ),
+        # El método se aplica cuando se abre (en SIADEX, sus tareas pueden empezar antes).
+        ("(between 10 and 20 (abierta))", "((Atender))", {"esperar": (10, 12)}),
+        # Abierta y cerrada en el instante en que cambia, pero en orden: después de vender hasta
+        # el cierre, limpiar cabe; después de atender al abrir, hay que esperar a que cierre.
+        (
+            "(between 0 and 5 (abierta))",
+            "((vender) (limpiar))",
+            {"vender": (0, 5), "limpiar": (5, 4)},
+        ),
+        ("(between 4 and 30 (abierta))", "[ (Atender) ]", {"esperar": (4, 12)}),
+    ],
+)
+def test_windows_by_intervals(
+    init: str, tasks: str, plan: dict[str, tuple[float, float | None]] | None
+) -> None:
+    task = tienda(init, tasks)
+    assert not task.literals  # no están en el estado ni son pasos
+    assert timed(solved(task)) == plan
+
+
+def test_two_periodic_windows_that_never_meet() -> None:
+    # De 0 a 2 y de 3 a 5, cada 6: recibir necesita las dos a la vez.
+    init = "(between 0 and 2 and every 4 (abierta)) (between 3 and 5 and every 4 (reparto))"
+    assert solved(tienda(init, "((recibir))")) is None
+
+
+def test_windows_with_dates() -> None:
+    more = """(:customization (= :time-unit :minutes) (= :time-format "%d/%m/%Y %H:%M:%S")
+                (= :time-start "01/03/2027 08:00:00"))"""
+    init = """(between "01/03/2027 09:00:00" and "01/03/2027 13:00:00" and every 1200 (abierta))
+              (at "02/03/2027 10:00:00" (reparto))"""
+    # Abre a las 9 todos los días; el reparto llega el segundo, a las 10.
+    plan = timed(solved(tienda(init, "((recibir))", more)))
+    assert plan == {"recibir": (26 * 60 - 3, 3)}
+
+
+@pytest.mark.parametrize(
+    ("init", "tasks", "plan"),
+    [
+        # Lo que hace cierto una acción sigue siéndolo cuando se cierra la ventana.
+        (
+            "(between 2 and 6 (abierta))",
+            "((esperar) (abrir) (vender))",
+            {"esperar": (0, 12), "abrir": (12, None), "vender": (12, 5)},
+        ),
+        ("(abierta) (between 2 and 6 (abierta))", "((vender))", {"vender": (0, 5)}),
+        # Una acción la cierra hasta la ventana siguiente.
+        (
+            "(between 0 and 10 and every 5 (abierta))",
+            "((cerrar) (vender))",
+            {"cerrar": (0, None), "vender": (15, 5)},
+        ),
+        # Lo que decide un efecto condicional, y qué método se usa con corte.
+        (
+            "(between 5 and 9 (abierta))",
+            "((avisar) (comprobar))",
+            {"avisar": (5, None), "comprobar": (5, None)},
+        ),
+        ("(between 5 and 9 (abierta))", "((Elegir))", {"esperar": (0, 12)}),
+        ("(between 0 and 9 (abierta))", "((Elegir))", {"vender": (0, 5)}),
+    ],
+)
+def test_windows_of_facts_that_actions_change(
+    init: str, tasks: str, plan: dict[str, tuple[float, float | None]]
+) -> None:
+    task = tienda(init, tasks, changed=True)
+    assert task.literals and not task.windows
+    assert timed(solved(task)) == plan
+
+
+ESQUINA = """
+(define (domain esquina)
+  (:requirements :htn-expansion :durative-actions :timed-initial-literals)
+  (:predicates (p) (q) (r))
+  (:durative-action a :parameters () :duration (= ?duration 2)
+    :condition (and (at start (p)) (at start (q))) :effect (at end (r)))
+  (:action quitar :parameters () :precondition () :effect (and (not (p)) (not (q))))
+  (:task nada :parameters () (:method m :precondition () :tasks ((quitar)))))
+"""
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    ("init", "start", "expected"),
+    [
+        # Una ventana de un solo instante.
+        ("(q) (between 5 and 5 (p))", 4, 5),
+        ("(q) (between 5 and 5 (p))", 6, None),
+        ("(q) (between 5 and 5 and every 3 (p))", 6, 8),
+        ("(q) (between 0 and 0 (p))", 1, None),
+        # Una se cierra cuando se abre la otra: ese instante es de las dos.
+        ("(between 1 and 5 (p)) (between 5 and 9 (q))", 0, 5),
+        ("(p) (at 5 (not (p))) (at 5 (q))", 0, 5),
+    ],
+)
+def test_both_ends_of_a_window_count(
+    init: str, start: int, expected: int | None, changed: bool
+) -> None:
+    text = ESQUINA
+    if not changed:
+        text = text.replace(":effect (and (not (p)) (not (q)))", ":effect (r)")
+    task = temporal_task(
+        text,
+        f"""(define (problem x) (:domain esquina) (:customization (= :time-horizon-limit 40))
+        (:init {init}) (:tasks-goal :tasks (((>= ?start {start}) (a)))))""",
+    )
+    assert bool(task.literals) == changed
+    assert timed(solved(task)) == (None if expected is None else {"a": (expected, 2)})
+
+
+def test_unfolded_windows_stop_at_the_horizon() -> None:
+    init, tasks = "(between 0 and 8 and every 16 (abierta))", "((vender))"
+    (note,) = tienda(init, tasks, changed=True).notes
+    assert "hasta 1008" in note
+    more = "(:customization (= :time-horizon-limit 50))"
+    task = tienda(init, tasks, more, changed=True)
+    assert task.notes == () and len(task.literals) == 5  # cierra 3 veces y se abre 2
+    with pytest.raises(UnsupportedFeatureError, match=":time-horizon-limit"):
+        more = "(:customization (= :time-horizon-limit 1000000))"
+        tienda("(between 0 and 1 and every 1 (abierta))", tasks, more, changed=True)
+
+
+def test_state_goal_waits_for_a_window() -> None:
+    text, problem = (
+        TIENDA,
+        """(define (problem uno) (:domain tienda) (:init (between 20 and 30 (reparto)))
+             (:tasks-goal :tasks ((esperar))) (:goal (reparto)))""",
+    )
+    plan = solved(temporal_task(text, problem))
+    assert timed(plan) == {"esperar": (0, 12)} and plan is not None and plan.makespan == 12
+
+
 # --- Al azar, contra el comprobador y el oráculo -------------------------------------------------
 
 
-def _literal(r: random.Random, negated: float = 0.35) -> str:
-    atom = f"({r.choice('fgh')})"
+def _literal(r: random.Random, negated: float = 0.35, facts: str = "fgh") -> str:
+    atom = f"({r.choice(facts)})"
     return f"(not {atom})" if r.random() < negated else atom
 
 
@@ -474,26 +689,43 @@ def _constraint(r: random.Random) -> str:
     return f"({r.choice(['=', '<=', '<=', '>='])} {variable} {r.choice([2, 3, 4, 5, 6])})"
 
 
-def random_problem(seed: int, brackets: list[str], timed: bool = False) -> tuple[str, str]:
+def _change(r: random.Random, fact: str) -> str:
+    """Una ventana, quizá periódica, o un literal temporizado de ``fact``."""
+    start = r.randint(0, 6)
+    if r.random() < 0.3:
+        # En instantes impares se hace cierto y en pares falso: nunca las dos cosas a la vez.
+        added = r.random() < 0.6
+        literal = f"({fact})" if added else f"(not ({fact}))"
+        return f"(at {2 * (start // 2) + (1 if added else 2)} {literal})"
+    every = f" and every {r.randint(1, 4)}" if r.random() < 0.4 else ""
+    return f"(between {start} and {start + r.randint(0, 5)}{every} ({fact}))"
+
+
+def random_problem(
+    seed: int, brackets: list[str], timed: bool = False, windows: bool = False
+) -> tuple[str, str]:
     """Un dominio con tres acciones durativas, una sin duración y dos tareas compuestas. Con
-    ``timed``, las redes llevan restricciones de tiempo y tareas inmediatas."""
+    ``timed``, las redes llevan restricciones de tiempo y tareas inmediatas. Con ``windows``, hay
+    hechos que cambian con el tiempo: ``w``, solo con él, y ``v``, también las acciones."""
     r = random.Random(seed)
+    read, written = ("fgwwv", "fghv") if windows else ("fgh", "fgh")
     parts = []
     for i in range(3):
         conditions = " ".join(
-            f"({r.choice(['at start', 'over all', 'at end'])} {_literal(r)})"
+            f"({r.choice(['at start', 'over all', 'at end'])} {_literal(r, facts=read)})"
             for _ in range(r.choice([0, 1, 1, 2]))
         )
         effects = " ".join(
-            f"({r.choice(['at start', 'at end', 'at end'])} {_literal(r, 0.45)})"
+            f"({r.choice(['at start', 'at end', 'at end'])} {_literal(r, 0.45, written)})"
             for _ in range(r.choice([1, 2, 2]))
         )
         parts.append(
             f"(:durative-action d{i} :parameters () :duration (= ?duration {r.choice([1, 2, 3])})"
             f" :condition (and {conditions}) :effect (and {effects}))"
         )
-    condition = _literal(r) if r.random() < 0.5 else "()"
-    parts.append(f"(:action x :parameters () :precondition {condition} :effect {_literal(r)})")
+    condition = _literal(r, facts=read) if r.random() < 0.5 else "()"
+    effect = _literal(r, facts=written)
+    parts.append(f"(:action x :parameters () :precondition {condition} :effect {effect})")
 
     def network(pool: list[str], size: int) -> str:
         block = r.choice(brackets)
@@ -509,20 +741,31 @@ def random_problem(seed: int, brackets: list[str], timed: bool = False) -> tuple
             items.insert(0, _constraint(r))
         return f"{block[0]} {' '.join(items)} {block[1]}"
 
+    def condition_of_method() -> str:
+        return _literal(r, facts=read) if r.random() < 0.6 else "()"
+
     for t in range(2):
         methods = " ".join(
-            f"(:method m{t}{j} :precondition {_literal(r) if r.random() < 0.6 else '()'}"
+            f"(:method m{t}{j} :precondition {condition_of_method()}"
             f" :tasks {network(['d0', 'd1', 'd2', 'x'], r.choice([1, 2, 2]))})"
             for j in range(r.choice([1, 2]))
         )
         parts.append(f"(:task t{t} :parameters () {methods})")
     goal = network(["t0", "t1", "t0", "d0", "d1"], 2)
     init = " ".join(f"({f})" for f in "fgh" if r.random() < 0.5)
+    goal = f"(:tasks-goal :tasks {goal})"
+    limit = "(:customization (= :time-horizon-limit 60))" if windows else ""
+    if windows:
+        init += " " + " ".join(_change(r, fact) for fact in "wwv" if r.random() < 0.8)
+        if r.random() < 0.15:
+            goal += f" (:goal {_literal(r, facts='wv')})"
+    predicates = " ".join(f"({f})" for f in "fgh" + ("wv" if windows else ""))
     domain = (
         "(define (domain azar) (:requirements :htn-expansion :durative-actions"
-        f" :negative-preconditions) (:predicates (f) (g) (h)) {' '.join(parts)})"
+        " :timed-initial-literals :negative-preconditions)"
+        f" (:predicates {predicates}) {' '.join(parts)})"
     )
-    return domain, f"(define (problem p) (:domain azar) (:init {init}) (:tasks-goal :tasks {goal}))"
+    return domain, f"(define (problem p) (:domain azar) {limit} (:init {init}) {goal})"
 
 
 def checked(domain_text: str, problem_text: str, plan: Plan) -> bool:
@@ -535,7 +778,8 @@ def checked(domain_text: str, problem_text: str, plan: Plan) -> bool:
         for ident, s in zip(tree.actions, plan.steps, strict=True)
     ]
     nodes = [Node(n.ident, n.name, n.args, n.method, n.subtasks) for n in tree.tasks]
-    return Checker(domain, problem).check(steps, nodes, tree.root)
+    assert plan.makespan is not None
+    return Checker(domain, problem, plan.makespan + 20).check(steps, nodes, tree.root)
 
 
 def test_random_plans_are_valid_and_none_is_missed() -> None:
@@ -554,10 +798,11 @@ def test_random_plans_are_valid_and_none_is_missed() -> None:
     assert found > 5
 
 
-def test_random_constraints_and_immediate_tasks() -> None:
+@pytest.mark.parametrize("windows", [False, True])
+def test_random_constraints_and_immediate_tasks(windows: bool) -> None:
     found = 0
     for seed in range(40):
-        texts = random_problem(seed, ["()", "<>"], timed=True)
+        texts = random_problem(seed, ["()", "<>"], not windows or seed % 2 == 0, windows)
         domain = load_domain(parse_hpdl(texts[0]))
         best = best_makespan(domain, load_problem(parse_hpdl(texts[1]), domain), 7)
         plan = solved(temporal_task(*texts))
@@ -570,11 +815,15 @@ def test_random_constraints_and_immediate_tasks() -> None:
     assert found > 5
 
 
-@pytest.mark.parametrize("timed_networks", [False, True])
-def test_random_plans_with_overlapping_blocks_are_valid(timed_networks: bool) -> None:
+@pytest.mark.parametrize(
+    ("timed_networks", "windows"), [(False, False), (True, False), (True, True)]
+)
+def test_random_plans_with_overlapping_blocks_are_valid(
+    timed_networks: bool, windows: bool
+) -> None:
     found = 0
     for seed in range(120):
-        texts = random_problem(seed, ["()", "<>", "[]", "[]"], timed_networks)
+        texts = random_problem(seed, ["()", "<>", "[]", "[]"], timed_networks, windows)
         plan = solved(temporal_task(*texts))
         if plan is not None:
             assert checked(*texts, plan), seed

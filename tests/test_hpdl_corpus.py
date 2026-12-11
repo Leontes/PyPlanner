@@ -23,10 +23,8 @@ from tests.catalog import htn_instances, translated_htn, translated_htn_problems
 #: Lo que todavía no carga en la fase 2, por colección: el error y un trozo de su mensaje.
 #:
 #: * um-translog usa herencia múltiple de tipos, que PyPlanner todavía no admite.
-#: * satellite de HDDL 2.1 tiene literales temporizados, que en HPDL todavía no se admiten.
 KNOWN: dict[str, tuple[type[PDDLError], str]] = {
     "ipc-2020-htn-partial-order/um-translog": (UnsupportedFeatureError, "herencia múltiple"),
-    "hddl-2.1/satellite": (UnsupportedFeatureError, "literal inicial temporizado"),
 }
 
 

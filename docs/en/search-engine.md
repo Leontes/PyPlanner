@@ -1095,10 +1095,18 @@ composition.
   what goes after it.
 - **Immediate tasks.** Each leaf also carries the actions that end right before it (`since`), and
   its start is tied to them.
+- **Windows** (`grounding/htn_windows.py`, `grounding/windows.py`). The facts that only change with
+  time, and that only have to be met, are not in the state: the timeline delays each step until the
+  first window where it fits. It is a constraint that only delays, like the others, so the earliest
+  schedule is still unique and there is no window to choose. The periodic ones are computed when
+  they are asked for. The other facts go as timed literals, which are steps of the search (at
+  each instant, first what opens and then what closes, so that both ends count); the plan is rebuilt
+  at the end without those that were not needed.
 - **Second pass.** Two equal states with different timelines are the same node, and dropping one of
   them can lose a plan. If the queue is exhausted after dropping some, `search` starts again with
   `TemporalHTNTask.distinguishing`: states are compared also by the minimum distances between the steps that
-  still matter. Exhausting the queue then proves that there is no plan.
+  still matter. Exhausting the queue then proves that there is no plan. It has a node budget
+  proportional to that of the first pass; if it runs out, the first answer stands.
 - **Separation.** It is 0 in HPDL (`epsilon`), and 0.01 in PDDL 2.1.
 - **Checks.** The tests compare random problems with an independent checker, which starts from the
   written plan, and with an oracle that tries every small plan (`tests/htn_time.py`).

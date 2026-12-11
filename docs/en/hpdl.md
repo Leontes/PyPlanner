@@ -6,8 +6,8 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
-[Solving](#solving)). It does not accept all of HPDL yet: of time, only durative actions and
-the constraints of networks, and Python code is left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
+[Solving](#solving)). It does not accept all of HPDL yet: two things of time are missing, and
+Python code is left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -20,7 +20,7 @@ from pyplanner.frontend import read_domain, read_problem
 from pyplanner.planner import solve
 from pyplanner.search import PRESETS
 
-domain = read_domain("domain.hpdl")           # .hpdl: HPDL; .pddl: PDDL; .json: already converted
+domain = read_domain("domain.hpdl")  # .hpdl: HPDL; .pddl: PDDL; .json: already converted
 problem = read_problem("problem.hpdl", domain)
 for task in domain.tasks:
     print(task.name, [method.name for method in task.methods])
@@ -63,7 +63,7 @@ what SIADEX does, except where SIADEX has bugs, where it follows the manual or P
 - **Time** (durative actions with `between` and `at <expression>`, windows
   `(between a and b [and every n] <atom>)` in the initial state, dates and `:customization`),
   **Python code** (`{ … }` and `:PyInit`) and **metadata** (`:meta`). Phase 1 reads all of them;
-  phase 2 does not accept time or code yet.
+  phase 2, almost all of time, and not the code.
 
 ## Names
 
@@ -221,6 +221,29 @@ and they are evaluated when the task starts.
   waits for the interval to end (in SIADEX, only for the subtasks).
 - `<` and `>` leave a margin of 0.01. SIADEX works with integers: for it, `(> ?start 3)` is 4.
 
+**Windows and timed literals.** In the initial state, `(at 5 p)` makes `p` true at instant 5, and
+`(between 8 and 16 p)`, only from 8 to 16, both included. With `and every 16` it repeats, and 16 is
+the time between the end of a window and the beginning of the next one.
+- An `over all` condition needs the whole action to fit in a window; the others, only their
+  instant. So does the precondition of a method: it is applied when the window opens.
+- Windows that touch or overlap are one. In SIADEX, each condition has to fit in a single one of
+  those written.
+- `(not p)` holds outside the windows, with their ends (in SIADEX, never).
+- If an action changes it too, `p` is true because of the action or of the window: closing the
+  window does not delete what the action did. An action that deletes it closes it until the next one.
+
+**`:customization`.** `:time-unit`, `:time-format` (that of C's `strftime`) and `:time-start` give
+meaning to dates, which go between quotes wherever an instant of the initial state goes. Months and
+years are those of the calendar, and there are no time zones. `:time-horizon-limit` (an instant)
+and `:time-horizon-relative` (how long after the beginning) say until when windows repeat; they do
+not bound the actions. What the problem says prevails over the domain. Without a horizon, windows
+have no end, unless they have to be unfolded: then they repeat until 1000 units after the last
+written instant, and `solve` says so. The ones unfolded are those of a fact that some action
+deletes, or that decides more than whether a step can be taken (a conditional effect, a cut, a
+derived predicate or the goal). At one instant, all the unfolded ones open first and then all of them
+close: if one closes just when another opens, there is a moment when both hold, but none when neither
+does.
+
 **The plan** is written in the format of the IPC hierarchical track: the actions with their
 identifier, `root` with the tasks of the goal network and one line per compound task, with the
 method that decomposes it and its subtasks. Names keep their declared spelling:
@@ -256,9 +279,8 @@ With `-f json`, the plan also carries the decomposition (see
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
-- HPDL time, except durative actions and the constraints of networks: timed literals,
-  `:customization`, storing `?start` or `?end` in a function and, inside a durative action,
-  intermediate instants (`(at 5 …)`, `(between at 2 and at 5 …)`);
+- of HPDL time, storing `?start` or `?end` in a function and, inside a durative action, intermediate
+  instants (`(at 5 …)`, `(between at 2 and at 5 …)`);
 - Python code: functions and derived predicates with code, and `:PyInit`;
 - `(:achieve …)`, which the manual does not explain and SIADEX does not implement;
 - object functions;

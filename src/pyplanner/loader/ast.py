@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
+from pyplanner.loader.calendar import Calendar, TimeValue
+
 if TYPE_CHECKING:
     from pyplanner.loader.object_fluents import ObjectFunction
 
@@ -914,6 +916,8 @@ class Domain:
     events: tuple[Event, ...] = ()
     #: Tareas compuestas (HPDL).
     tasks: tuple[CompoundTask, ...] = ()
+    #: ``:customization`` (HPDL), tal como está escrita: la completa la del problema.
+    customization: tuple[tuple[str, TimeValue], ...] = ()
     #: ``"pddl"`` o ``"hpdl"``.
     language: str = "pddl"
     #: Grafía declarada de los nombres que no la tienen en minúsculas (HPDL).
@@ -993,15 +997,33 @@ class Domain:
 @dataclass(frozen=True)
 class TimedLiteral:
     """Literal inicial temporizado (PDDL 2.2): en el instante ``time``, ``atom`` pasa a ser
-    cierto (``positive``) o falso, sin que lo cause ninguna acción."""
+    cierto (``positive``) o falso, sin que lo cause ninguna acción. ``last``: se aplica detrás de
+    los demás de su instante (en HPDL, lo que deja de ser cierto)."""
 
     time: float
     atom: Atom
     positive: bool = True
+    last: bool = False
 
     def __str__(self) -> str:
         literal = str(self.atom) if self.positive else f"(not {self.atom})"
         return f"(at {self.time:g} {literal})"
+
+
+@dataclass(frozen=True)
+class TimeWindow:
+    """Ventana de HPDL: ``atom`` es cierto de ``start`` a ``end``, los dos incluidos. Con
+    ``every``, se repite: es lo que pasa entre el fin de una vez y el principio de la siguiente.
+    """
+
+    atom: Atom
+    start: float
+    end: float
+    every: float | None = None
+
+    def __str__(self) -> str:
+        every = "" if self.every is None else f" and every {self.every:g}"
+        return f"(between {self.start:g} and {self.end:g}{every} {self.atom})"
 
 
 @dataclass(frozen=True)
@@ -1038,3 +1060,6 @@ class Problem:
     #: HPDL: los hechos de ``init`` en el orden en que están escritos (el control de la
     #: búsqueda los liga en ese orden; ver :mod:`pyplanner.grounding.htn_control`).
     init_order: tuple[Atom, ...] = ()
+    #: HPDL: las ventanas del estado inicial, y el calendario de ``:customization``.
+    windows: tuple[TimeWindow, ...] = ()
+    calendar: Calendar = Calendar()

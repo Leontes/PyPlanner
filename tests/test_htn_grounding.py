@@ -22,6 +22,7 @@ from pyplanner.grounding.numeric import evaluate
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from pyplanner.loader.ast import (
+    And,
     Comparison,
     Domain,
     FluentTerm,
@@ -253,7 +254,8 @@ def test_equality_with_a_number_bound_by_bind_is_numeric() -> None:
     # Sin :equality: con una función numérica a un lado, = y != comparan números.
     domain = load_domain(parse_hpdl(IGUALDAD))
     (leer,) = domain.tasks
-    igual, distinto = (m.precondition.args[2] for m in leer.methods)  # type: ignore[attr-defined]
+    conditions = [m.precondition for m in leer.methods]
+    igual, distinto = (c.args[2] for c in conditions if isinstance(c, And))
     assert isinstance(igual, Comparison) and igual.comparator == "="
     assert isinstance(igual.right, VariableValue) and igual.right.variable.name == "?v"
     assert isinstance(distinto, Not) and isinstance(distinto.arg, Comparison)

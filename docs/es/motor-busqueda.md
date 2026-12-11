@@ -1102,10 +1102,18 @@ relajada.
   inferiores pasan a lo que va detrás.
 - **Tareas inmediatas.** Cada hoja lleva también las acciones que acaban justo antes (`since`), y
   su inicio se ata a ellas.
+- **Ventanas** (`grounding/htn_windows.py`, `grounding/windows.py`). Los hechos que solo cambian con
+  el tiempo, y que solo hay que cumplir, no están en el estado: la línea temporal retrasa cada paso
+  hasta la primera ventana en que cabe. Es una restricción que solo retrasa, como las demás, así
+  que la planificación más temprana sigue siendo única y no hay que elegir ventana. Las periódicas
+  se calculan al consultarlas. Los demás hechos van como literales temporizados, que son pasos de
+  la búsqueda (en cada instante, primero lo que se abre y después lo que se cierra, para que valgan
+  los dos extremos); el plan se reconstruye al final sin los que no hacían falta.
 - **Segunda pasada.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
   descartar uno se puede perder un plan. Si la cola se agota tras descartar alguno, `search` repite
   con `TemporalHTNTask.distinguishing`: los estados se comparan también por las distancias mínimas entre
-  los pasos que todavía cuentan. Entonces agotar la cola demuestra que no hay plan.
+  los pasos que todavía cuentan. Entonces agotar la cola demuestra que no hay plan. Tiene un
+  presupuesto de nodos proporcional al de la primera; si lo agota, se queda la primera respuesta.
 - **Separación.** En HPDL es 0 (`epsilon`), y en PDDL 2.1, 0,01.
 - **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente, que
   parte del plan escrito, y con un oráculo que prueba todos los planes pequeños

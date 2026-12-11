@@ -651,12 +651,12 @@ def test_captured_values_go_with_the_network() -> None:
     task = captura("(= (nivel) 1)", "(Medir)")
     state = task.init
     (root,) = task.applicable(state)
-    state = task.apply(state, root)
-    assert isinstance(state, HTNState)
-    (method,) = task.applicable(state)
-    state = task.apply(state, method)
-    assert isinstance(state, HTNState)
-    (inline,) = (leaf for leaf in leaves(state.network) if isinstance(leaf, GroundInlineLeaf))
+    opened = task.apply(state, root)
+    assert isinstance(opened, HTNState)
+    (method,) = task.applicable(opened)
+    reduced = task.apply(opened, method)
+    assert isinstance(reduced, HTNState)
+    (inline,) = (leaf for leaf in leaves(reduced.network) if isinstance(leaf, GroundInlineLeaf))
     assert [value for _, value in inline.captured] == [1.0]
     # Fuera de la inline, la variable auxiliar no tiene valor: no distingue estados.
     assert all(

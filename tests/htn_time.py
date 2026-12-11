@@ -19,6 +19,10 @@ instantes, las duraciones y la descomposición) y busca un orden de sus sucesos 
   de él a la vez; si sus restricciones lo alargan, el intervalo), y entre medias no va nada. En
   ``[ ]`` no les toca hasta que ha empezado todo lo de los elementos anteriores.
 
+* **Ventanas y literales temporizados:** sucesos que abren y cierran el hecho en su instante. Un
+  hecho es cierto si lo ha hecho cierto el estado inicial o una acción, o si está abierta su
+  ventana (``p@``); una acción que lo borra lo borra de los dos sitios.
+
 Admite lo que usan las pruebas: sin cortes, efectos condicionales ni inlines que hagan algo.
 """
 
@@ -93,10 +97,13 @@ class Event:
     starts: tuple[str, tuple[str, ...]] | None = None
     #: La tarea que empieza con él.
     opens: int = -1
+    #: El hecho que cambia solo, y si se añade.
+    change: tuple[Fact, bool] | None = None
 
 
 class Checker:
-    def __init__(self, domain: Domain, problem: Problem) -> None:
+    def __init__(self, domain: Domain, problem: Problem, horizon: float = 30.0) -> None:
+        """``horizon``: hasta cuándo se miran las ventanas periódicas."""
         self.domain = domain
         self.problem = problem
         self.objects = [(o.name, o.types) for o in (*domain.constants, *problem.objects)]
@@ -105,6 +112,18 @@ class Checker:
         self.tasks = {t.name: t for t in domain.tasks}
         facts = frozenset((a.predicate, _args(a.args, {})) for a in problem.init)
         values = frozenset(((t.function, _args(t.args, {})), v) for t, v in problem.values)
+        #: Lo que cambia solo: cuándo, qué hecho y si se añade.
+        self.changes: list[tuple[float, Fact, bool]] = [
+            (item.time, (item.atom.predicate, _args(item.atom.args, {})), item.positive)
+            for item in problem.timed_literals
+        ]
+        for fact, spans in _open_spans(problem, horizon).items():
+            for start, end in spans:
+                if start > 0:
+                    self.changes.append((start, fact, True))
+                else:
+                    facts |= {fact}
+                self.changes.append((end, fact, False))
         self.init: World = (facts, values)
 
     # --- Fórmulas y efectos -------------------------------------------------------------------
@@ -137,7 +156,8 @@ class Checker:
 
     def holds(self, node: Any, binding: Binding, world: World) -> bool:
         if isinstance(node, Atom):
-            return (node.predicate, _args(node.args, binding)) in world[0]
+            args = _args(node.args, binding)
+            return (node.predicate, args) in world[0] or (node.predicate + "@", args) in world[0]
         if isinstance(node, And):
             return all(self.holds(arg, binding, world) for arg in node.args)
         if isinstance(node, Or):
@@ -173,7 +193,8 @@ class Checker:
                     added.add((item.predicate, _args(item.args, binding)))
                 elif isinstance(item, Not):
                     assert isinstance(item.arg, Atom)
-                    deleted.add((item.arg.predicate, _args(item.arg.args, binding)))
+                    args = _args(item.arg.args, binding)
+                    deleted |= {(item.arg.predicate, args), (item.arg.predicate + "@", args)}
                 else:
                     assert isinstance(item, NumericEffect)
                     key = (item.fluent.function, _args(item.fluent.args, binding))
@@ -243,6 +264,16 @@ class Checker:
 
         for ident in root:
             descend(ident)
+        first = len(events)
+        events += [Event(time, change=(fact, added)) for time, fact, added in self.changes]
+        for closing in events[first:]:  # una ventana de un solo instante se abre y se cierra
+            closing.before.update(
+                i
+                for i in range(first, len(events))
+                if events[i].time == closing.time
+                and events[i].change == (closing.change[0], True)  # type: ignore[index]
+                and closing.change != events[i].change
+            )
         point_of = {ident: min(inside[ident] - _below(by_ident, inside, ident)) for ident in placed}
         assert self.problem.tasks_goal is not None
         choices: list[list[tuple[Any, Binding, tuple[int, ...], Any, int]]] = []
@@ -291,11 +322,13 @@ class Checker:
         count = len(events)
         seen: set[Any] = set()
 
+        own = sum(1 << i for i, event in enumerate(events) if event.change is None)
+
         def search(done: int, world: World, path: tuple[int, ...]) -> bool:
-            if done == (1 << count) - 1:
-                return self.holds(self.problem.goal, {}, world) and times.possible(path)
+            if done & own == own and self.holds(self.problem.goal, {}, world):
+                return times.possible(path)
             # Si nada depende de los instantes libres, el orden de los pasos anteriores da igual.
-            key = (done, world, path if times.free else ())
+            key = (done, world, _placed(events, path) if times.free else ())
             if key in seen:
                 return False
             seen.add(key)
@@ -310,9 +343,21 @@ class Checker:
                 if events[i].opens in times.immediate
                 and all(done >> j & 1 for j in times.immediate[events[i].opens])
             ]
-            for i in urgent or ready:
+            alone = [i for i in ready if events[i].change is not None]
+            for i in [*(urgent or ready), *(alone if urgent else [])]:
                 event = events[i]
                 if event.time is not None and event.time > now + TOLERANCE:
+                    continue
+                if event.change is not None:
+                    fact, added = event.change
+                    facts = world[0] | {fact} if added else world[0] - {fact}
+                    running = _running(invariants, done)
+                    if all(
+                        self.holds(c, b, (facts, world[1]))
+                        for k in running
+                        for c, b in invariants[k]
+                    ) and search(done | 1 << i, (facts, world[1]), (*path, i)):
+                        return True
                     continue
                 if not all(self.holds(c, b, world) for c, b in conditions[i]):
                     continue
@@ -329,9 +374,7 @@ class Checker:
                     continue
                 after = self.apply(event.effect, world)
                 now_done = done | 1 << i
-                running = [
-                    k for k in invariants if now_done >> k & 1 and not now_done >> (k + 1) & 1
-                ]
+                running = _running(invariants, now_done)
                 if all(self.holds(c, b, after) for k in running for c, b in invariants[k]) and (
                     search(now_done, after, (*path, i))
                 ):
@@ -339,6 +382,48 @@ class Checker:
             return False
 
         return search(0, self.init, ())
+
+
+def _placed(events: Any, path: tuple[int, ...]) -> tuple[Any, ...]:
+    """Entre qué instantes ha ido cada método: lo único del camino que cuenta después."""
+    found: list[Any] = []
+    for i in path:
+        item = i if events[i].time is None else (events[i].time,)
+        if not found or found[-1] != item:
+            found.append(item)
+    return tuple(found)
+
+
+def _running(invariants: Any, done: int) -> list[int]:
+    """Las acciones durativas en curso (por su suceso de inicio)."""
+    return [k for k in invariants if done >> k & 1 and not done >> (k + 1) & 1]
+
+
+def _open_spans(problem: Problem, horizon: float) -> dict[Fact, list[tuple[float, float]]]:
+    """Cuándo está abierta cada ventana, con las que se tocan unidas. Se repiten hasta
+    ``horizon`` o, si es antes, hasta el horizonte del problema."""
+    if problem.calendar.horizon is not None:
+        horizon = min(horizon, problem.calendar.horizon)
+    found: dict[Fact, list[tuple[float, float]]] = {}
+    for window in problem.windows:
+        fact = (window.atom.predicate + "@", _args(window.atom.args, {}))
+        start, end = window.start, window.end
+        while start <= horizon:
+            found.setdefault(fact, []).append((start, end))
+            if window.every is None:
+                break
+            step = max(end - start + window.every, 1.0)
+            start, end = start + step, end + step
+    merged: dict[Fact, list[tuple[float, float]]] = {}
+    for fact, spans in found.items():
+        joined: list[tuple[float, float]] = []
+        for start, end in sorted(spans):
+            if joined and start <= joined[-1][1]:
+                joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+            else:
+                joined.append((start, end))
+        merged[fact] = joined
+    return merged
 
 
 class _Times:
@@ -355,7 +440,7 @@ class _Times:
         #: que ir antes para que les toque (los inicios de lo anterior en ``[ ]``).
         self.immediate: dict[int, set[int]] = {}
         #: Si el orden de los métodos entre los demás sucesos puede importar.
-        self.free = False
+        self.free = bool(checker.changes) and bool(points)
         self.variables: list[Any] = ["origen", *range(len(events)), *(("fin", i) for i in points)]
         bounds = self.bounds
         for i, event in enumerate(events):
@@ -524,7 +609,7 @@ def best_makespan(domain: Domain, problem: Problem, horizon: int) -> float | Non
     checker = Checker(domain, problem)
     best: float | None = None
     for calls, nodes, root in _decompositions(checker):
-        lengths = []
+        lengths: list[float | None] = []
         for _, name, args in calls:
             durative = checker.durative.get(name)
             if durative is None:

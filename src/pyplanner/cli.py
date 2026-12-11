@@ -189,6 +189,8 @@ def _check(args: argparse.Namespace) -> int:
         if problem.timed_literals
         else ""
     )
+    if problem.windows:
+        timed += f", {len(problem.windows)} ventanas"
     print(
         f"Dominio '{domain.name}': {len(domain.predicates)} predicados, "
         f"{len(domain.actions)} acciones{durative}{derived}, {len(domain.constants)} constantes"

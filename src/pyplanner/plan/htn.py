@@ -86,6 +86,8 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
     spliced: dict[int, tuple[int, ...]] = {}
     for index in indices:
         base, k = task.actions[index % size], index // size
+        if task.is_timed_literal(index):
+            continue
         path, leaf = task.locate(network, base.index, k)
         instance = task.instances.get(base.index)
         if instance is None:

@@ -62,6 +62,7 @@ from pyplanner.grounding.htn_control import (
     cut_predicates,
     has_control,
 )
+from pyplanner.grounding.htn_windows import TimedFacts, timed_facts
 from pyplanner.grounding.numeric import NumExpr
 from pyplanner.grounding.task import GroundAction, GroundTask
 from pyplanner.grounding.temporal import (
@@ -70,7 +71,9 @@ from pyplanner.grounding.temporal import (
     compile_durative,
     durative_instances,
     temporal_task,
+    timed_literal_actions,
 )
+from pyplanner.grounding.windows import Windows
 from pyplanner.loader.ast import (
     END,
     START,
@@ -368,10 +371,13 @@ class HTNGrounding:
             hay (ver :mod:`pyplanner.grounding.htn_control`).
         ends: con acciones durativas, las acciones de fin de cada una (``primitive`` tiene las
             de inicio).
-        temporal: con acciones durativas o restricciones de tiempo, la tarea temporal de las
-            mismas acciones: su línea temporal, sus duraciones y sus invariantes.
+        temporal: con acciones durativas, restricciones de tiempo o hechos que cambian con él,
+            la tarea temporal de las mismas acciones: su línea temporal, sus duraciones y sus
+            invariantes.
         timings: las restricciones de tiempo de las tareas de las redes (ver
             :attr:`GroundTaskLeaf.timing`).
+        windows: los hechos que van por sus intervalos (ver
+            :mod:`pyplanner.grounding.htn_windows`).
     """
 
     task: GroundTask
@@ -387,6 +393,7 @@ class HTNGrounding:
     ends: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     temporal: TemporalTask | None = None
     timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
+    windows: Mapping[Atom, Windows] = field(default_factory=dict)
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -610,6 +617,9 @@ APPLIED = "@applied"
 ALLOWED = "@allowed"
 WANT = "@want"
 PROTECTED = "@protected"
+#: Las acciones auxiliares que hacen que el grounder no dé por fijos los hechos que van por sus
+#: intervalos (``@window@p``); no salen en la tarea.
+WINDOW = "@window"
 #: Las acciones auxiliares con los ``when`` que se aplican en la búsqueda (``@when@esquema``).
 WHEN = "@when"
 #: Las variables numéricas auxiliares con lo que liga ``bind`` en la precondición de un método
@@ -725,6 +735,11 @@ class _Builder:
         self.snaps: dict[str, tuple[str, bool]] = {}
         #: Las restricciones de tiempo instanciadas, sin repetir.
         self.timings: dict[tuple[GroundTimeConstraint, ...], int] = {}
+        #: Los hechos que cambian con el tiempo, y las acciones de los literales temporizados, con
+        #: sus instantes.
+        self.facts = TimedFacts(domain, problem)
+        self.literals: list[Action] = []
+        self.literal_times: list[float] = []
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
         self.order: dict[tuple[str, str], int] = {}
         #: Los when con variables propias de cada acción e inline (ver lower_effect), y la
@@ -755,6 +770,12 @@ class _Builder:
         """Compila las acciones durativas: sus acciones de inicio y fin pasan a ser esquemas
         como los demás (ver :func:`pyplanner.grounding.temporal.compile_durative`)."""
         compiled = compile_durative(self.domain)
+        self.facts = timed_facts(self.domain, self.problem, bool(compiled.extra_targeted))
+        self.problem = self.facts.problem
+        if self.facts.domain is not self.domain:
+            self.domain = self.facts.domain
+            compiled = compile_durative(self.domain)
+        self.literals, predicates, self.literal_times = timed_literal_actions(self.problem)
 
         def lowered(formula: Formula) -> Formula:
             return lower_formula(formula, {}, [])
@@ -776,11 +797,16 @@ class _Builder:
             invariant = None if item.invariant is None else lowered(item.invariant)
             actions.append(replace(item, invariant=invariant, watches=watches))
         self.compiled = replace(compiled, actions=tuple(actions))
-        self.domain = compiled.domain
+        self.domain = replace(
+            compiled.domain, predicates=(*compiled.domain.predicates, *predicates)
+        )
 
     def timed(self) -> bool:
-        """``True`` si hace falta el tiempo: hay acciones durativas o restricciones de tiempo."""
+        """``True`` si hace falta el tiempo: hay acciones durativas, restricciones de tiempo o
+        hechos que cambian con él."""
         assert self.problem.tasks_goal is not None
+        if self.problem.windows or self.problem.timed_literals:
+            return True
         networks = [m.network for task in self.domain.tasks for m in task.methods]
         return bool(self.domain.durative_actions) or any(
             call.constraints
@@ -852,7 +878,11 @@ class _Builder:
         allowed = self.composed(origin)
         final, context = self.ground(*self.restricted(allowed))
         by_key = _by_key(final)
-        auxiliary = {key: by_key.pop(key) for key in list(by_key) if key[0].startswith(WHEN)}
+        auxiliary = {
+            key: by_key.pop(key) for key in list(by_key) if key[0].startswith((WHEN, WINDOW))
+        }
+        timed = {action.name for action in self.literals}
+        literals = [i for key in list(by_key) if key[0] in timed for i in by_key.pop(key)]
         if self.compiled is not None:
             # Sin las acciones durativas cuya duración no está definida.
             _, defined, _ = durative_instances(final, context, self.compiled)
@@ -861,7 +891,7 @@ class _Builder:
                 for key, indices in by_key.items()
                 if key[0] not in self.snaps or (self.snaps[key[0]][0], key[1]) in defined
             }
-        return self.assemble(final, context, self.select(by_key, context), auxiliary)
+        return self.assemble(final, context, self.select(by_key, context), auxiliary, literals)
 
     def composed(self, origin: dict[str, str | None]) -> set[TaskKey]:
         """Las instancias que quedan de la composición relajada (en una función aparte para
@@ -1076,7 +1106,8 @@ class _Builder:
         ya no se instancia con todas las combinaciones de niño, pan y relleno. Las tareas
         auxiliares no salen en la descomposición del plan.
         """
-        static = self.static_predicates()
+        # Lo que va por sus intervalos no está en el estado, pero depende de cuándo se mira.
+        static = self.static_predicates() - self.facts.by_windows
         methods = [s for s in self.schemas.values() if s.kind == "method"]
         # Con acciones durativas, los elementos de [ ] también se intercalan.
         timed = self.compiled is not None
@@ -1115,11 +1146,13 @@ class _Builder:
         return {task: frozenset(found) for task, found in effects.items()}
 
     def static_predicates(self) -> frozenset[str]:
-        """Los predicados que no cambia ninguna acción ni inline (ni son derivados)."""
+        """Los predicados que no cambia ninguna acción, inline ni literal temporizado (ni son
+        derivados)."""
         changed = set(self.domain.derived_predicates)
         for schema in self.schemas.values():
             if schema.kind in ("action", "inline"):
                 changed.update(_changed(schema.effect))
+        changed |= self.facts.by_time
         return frozenset(p.name for p in self.domain.predicates) - changed
 
     def split_method(
@@ -1135,7 +1168,7 @@ class _Builder:
         # Lo que puede cambiar antes de empezar cada subtarea: lo que va antes en la red.
         before: list[set[str]] = []
         if effects is not None:
-            seen: set[str] = set()
+            seen: set[str] = set(self.facts.by_windows | self.facts.by_time)
             inline_names = iter(name for name, _ in schema.inlines)
             for leaf in _leaves_in_order(schema.network):
                 if isinstance(leaf, TaskCall):
@@ -1410,11 +1443,23 @@ class _Builder:
                 precondition = And((schema.precondition, applied))
                 effect = And((schema.effect, done))
                 actions.append(Action(schema.name, schema.parameters, precondition, effect))
+        for action in (*self.literals, *self.unfixed()):
+            origin[action.name] = None
+            actions.append(action)
         domain = replace(
             self.domain, predicates=tuple(predicates), actions=tuple(actions), tasks=()
         )
         root = Atom(_want(ROOT, frozenset()), ())
         return domain, replace(self.problem, init=self.problem.init | {root})
+
+    def unfixed(self) -> Iterator[Action]:
+        """Una acción auxiliar por cada predicado que va por sus intervalos, para que el grounder
+        no dé sus hechos por fijos: son ciertos en el estado inicial, pero dependen del tiempo."""
+        for predicate in self.domain.predicates:
+            if predicate.name in self.facts.by_windows:
+                atom = Atom(predicate.name, tuple(p.variable for p in predicate.parameters))
+                name = _aux(WINDOW, predicate.name)
+                yield Action(name, predicate.parameters, atom, Not(atom))
 
     def restricted(self, allowed: set[TaskKey]) -> tuple[Domain, Problem]:
         """La pasada de la tarea, con solo las instancias de ``allowed``."""
@@ -1433,6 +1478,7 @@ class _Builder:
                 name = _aux(WHEN, schema.name)
                 actions.append(Action(name, schema.parameters, precondition, only))
             actions.append(Action(schema.name, schema.parameters, precondition, effect))
+        actions += [*self.literals, *self.unfixed()]
         facts = {
             Atom(_aux(ALLOWED, name), tuple(Constant(arg) for arg in args))
             for name, args in allowed
@@ -1548,8 +1594,9 @@ class _Builder:
         context: GroundingContext,
         selection: _Selection,
         auxiliary: Mapping[TaskKey, list[int]],
+        literals: list[int],
     ) -> HTNGrounding:
-        kept = selection.actions()
+        kept = sorted([*selection.actions(), *literals])
         renumber = {old: new for new, old in enumerate(kept)}
         actions = []
         when_effects: dict[int, GroundAction] = {}
@@ -1560,7 +1607,8 @@ class _Builder:
             effects = auxiliary.get((_aux(WHEN, action.name), action.args))
             if effects:
                 when_effects[renumber[old]] = ground.actions[effects[0]]
-        task = replace(ground, actions=tuple(actions))
+        notes = (*ground.notes, *self.facts.notes)
+        task = replace(ground, actions=tuple(actions), notes=notes)
         instances = {
             renumber[i]: replace(instance, network=_renumbered(instance.network, renumber))
             for i, instance in selection.instances.items()
@@ -1588,8 +1636,9 @@ class _Builder:
             temporal=(
                 None
                 if self.compiled is None
-                else temporal_task(task, context, self.compiled, self.problem)
+                else temporal_task(task, context, self.compiled, self.problem, self.literal_times)
             ),
+            windows=self.facts.windows,
             timings=tuple(self.timings),
         )
 

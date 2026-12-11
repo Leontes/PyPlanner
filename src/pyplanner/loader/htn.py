@@ -23,7 +23,7 @@ añade lo jerárquico y lo que HPDL tiene distinto:
   las usan.
 
 Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`):
-del tiempo de HPDL, todo menos las acciones durativas y las restricciones de las redes; el
+del tiempo de HPDL, guardar ``?start`` o ``?end`` y los instantes intermedios de una acción; el
 código Python, ``:achieve``, las funciones de objetos y la herencia múltiple de tipos.
 """
 
@@ -75,8 +75,6 @@ def check_supported(ctx: "_Context", document: JSON) -> None:
 
 
 def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
-    if "customization" in document:
-        yield f"la sección :customization: {_TIME}", document, "customization"
     if "pyinit" in document:
         yield f":PyInit: {_PYTHON}", document, "pyinit"
     for i, node in enumerate(document.get("types", [])):
@@ -98,9 +96,6 @@ def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
                     and (item["from"], item["to"]) != ("at-start", "at-end")
                 ):
                     yield "un instante intermedio en una acción durativa", item, path
-    for i, node in enumerate(document.get("init", [])):
-        if node["op"] in ("at", "between"):
-            yield f"un literal inicial temporizado: {_TIME}", node, f"init[{i}]"
     for i, task in enumerate(document.get("tasks", [])):
         for j, method in enumerate(task["methods"]):
             yield from _network_unsupported(method["network"], f"tasks[{i}].methods[{j}].network")

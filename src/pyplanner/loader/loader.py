@@ -111,6 +111,7 @@ from pyplanner.loader.ast import (
     TimedCondition,
     TimedEffect,
     TimedLiteral,
+    TimeWindow,
     TotalTime,
     TrajectoryConstraint,
     TypeTest,
@@ -120,6 +121,7 @@ from pyplanner.loader.ast import (
     derived_uses,
     preference_names,
 )
+from pyplanner.loader.calendar import Calendar, CalendarError, TimeValue
 from pyplanner.loader.htn import (
     NUMBER,
     NetworkBuilder,
@@ -271,9 +273,20 @@ def load_domain(document: JSON) -> Domain:
         processes=processes,
         events=events,
         tasks=tasks,
+        customization=tuple(_customization(document).items()),
         language="hpdl" if hpdl else "pddl",
         spelling=_spelling(document),
     )
+
+
+def _customization(document: JSON) -> dict[str, TimeValue]:
+    """``:customization``, con cada fecha como su texto."""
+    section = document.get("customization", {})
+    return {
+        key: value["date"] if isinstance(value, Mapping) else value
+        for key, value in section.items()
+        if key != "loc"
+    }
 
 
 def load_problem(document: JSON, domain: Domain) -> Problem:
@@ -332,9 +345,16 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
     negated: list[tuple[Atom, JSON, str]] = []
     values: dict[FluentTerm, float] = {}
     timed: dict[tuple[float, Atom], TimedLiteral] = {}
+    windows: list[TimeWindow] = []
+    try:
+        dates = Calendar.of({**dict(domain.customization), **_customization(document)})
+    except CalendarError as error:
+        ctx.fail(str(error), document.get("customization"), "customization")
     for i, node in enumerate(document.get("init", [])):
         path = f"init[{i}]"
-        if node["op"] == "not":
+        if node["op"] == "between":
+            windows.append(ctx.window(node, path, scope, dates))
+        elif node["op"] == "not":
             # Redundante (lo que no se declara es falso), pero no puede contradecir el resto.
             atom = ctx.basic_atom(node["arg"], f"{path}.arg", scope, "el estado inicial")
             negated.append((atom, node, path))
@@ -344,7 +364,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
                 ctx.fail(f"la función {fluent} tiene dos valores iniciales", node, path)
             values[fluent] = float(node["value"])
         elif node["op"] == "at":
-            literal = ctx.timed_literal(node, path, scope)
+            literal = ctx.timed_literal(node, path, scope, dates)
             previous = timed.setdefault((literal.time, literal.atom), literal)
             if previous.positive != literal.positive:
                 ctx.fail(
@@ -402,6 +422,8 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         language="hpdl" if hpdl else "pddl",
         spelling=_spelling(document),
         init_order=tuple(init) if hpdl else (),
+        windows=tuple(windows),
+        calendar=dates,
     )
 
 
@@ -986,23 +1008,44 @@ class _Context:
             )
         return atom
 
-    def timed_literal(self, node: JSON, path: str, scope: _Scope) -> TimedLiteral:
+    def instant(self, value: Any, node: JSON, path: str, dates: Calendar) -> float:
+        """Un instante del estado inicial: un número o, en HPDL, una fecha."""
+        try:
+            result = dates.instant(value["date"] if isinstance(value, Mapping) else value)
+        except CalendarError as error:
+            self.fail(str(error), node, path)
+        if result < 0:
+            self.fail(
+                f'la fecha "{value["date"]}" es anterior al principio (:time-start)', node, path
+            )
+        return result
+
+    def window(self, node: JSON, path: str, scope: _Scope, dates: Calendar) -> TimeWindow:
+        start = self.instant(node["from"], node, f"{path}.from", dates)
+        end = self.instant(node["to"], node, f"{path}.to", dates)
+        if end < start:
+            self.fail(f"la ventana acaba ({end:g}) antes de empezar ({start:g})", node, path)
+        atom = self.basic_atom(node["literal"], f"{path}.literal", scope, "una ventana")
+        every = node.get("every")
+        return TimeWindow(atom, start, end, None if every is None else float(every))
+
+    def timed_literal(self, node: JSON, path: str, scope: _Scope, dates: Calendar) -> TimedLiteral:
         assert self.domain is not None
-        if not {":durative-actions", ":time"} & set(self.domain.requirements):
+        temporal = {":durative-actions", ":time"} & set(self.domain.requirements)
+        if not temporal and self.domain.language != "hpdl":
             self.fail(
                 "los literales iniciales temporizados solo tienen sentido en un dominio "
                 "temporal (:durative-actions o :time)",
                 node,
                 path,
             )
+        time = self.instant(node["time"], node, f"{path}.time", dates)
         literal = node["literal"]
         where = "un literal inicial temporizado"
         if literal["op"] == "not":
             atom = self.basic_atom(literal["arg"], f"{path}.literal.arg", scope, where)
-            return TimedLiteral(float(node["time"]), atom, positive=False)
-        return TimedLiteral(
-            float(node["time"]), self.basic_atom(literal, f"{path}.literal", scope, where)
-        )
+            return TimedLiteral(time, atom, positive=False)
+        return TimedLiteral(time, self.basic_atom(literal, f"{path}.literal", scope, where))
 
     # --- Procesos y eventos (PDDL+) --------------------------------------------------
 

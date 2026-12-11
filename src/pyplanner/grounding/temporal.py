@@ -87,7 +87,7 @@ import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding import temporal_lp
@@ -122,6 +122,7 @@ if TYPE_CHECKING:
     from pyplanner.grounding.monitors import Monitor
     from pyplanner.grounding.preferences import PreferenceModel
 from pyplanner.grounding.temporal_lp import LinearModel, LinearState
+from pyplanner.grounding.windows import Windows
 from pyplanner.loader.ast import (
     ALL,
     END,
@@ -175,6 +176,8 @@ from pyplanner.loader.ast import (
 EPSILON = 0.01
 #: Tolerancia numérica de la red temporal.
 _TOLERANCE = 1e-9
+#: Cuántas veces se retrasa lo que tiene que caer en varias ventanas a la vez.
+_MAX_DELAYS = 10_000
 
 #: Tipos de paso: acción instantánea, inicio y fin de una acción durativa, y literales
 #: iniciales temporizados de un instante.
@@ -728,6 +731,9 @@ class SnapInfo:
 
 #: Una arista de la red temporal: ``(i, j, w)`` es ``t_j ≥ t_i + w``.
 Edge = tuple[int, int, float]
+#: Lo que tiene que caer en un intervalo de una ventana: del paso ``i`` al ``j``, o, si ``j`` es -1
+#: (todavía no ha ocurrido), a ``w`` después de ``i``; y la ventana (en ``TemporalTask.windows``).
+Pin = tuple[int, int, float, int]
 
 
 class Timeline:
@@ -745,9 +751,12 @@ class Timeline:
         linear: el programa lineal, si la tarea tiene variables lineales.
         obligations: restricciones ``always-within`` pendientes: monitor → paso en que se
             disparó φ (el paso en que se cumpla ψ irá como mucho t después).
+        pins: lo que tiene que caer en una ventana (ver :data:`Pin`).
     """
 
-    __slots__ = ("earliest", "out", "changer", "readers", "running", "linear", "obligations")
+    __slots__ = (
+        "earliest", "out", "changer", "readers", "running", "linear", "obligations", "pins",
+    )  # fmt: skip
 
     def __init__(
         self,
@@ -758,6 +767,7 @@ class Timeline:
         running: dict[int, tuple[int, float, float]] | None = None,
         linear: LinearState | None = None,
         obligations: dict[int, int] | None = None,
+        pins: tuple[Pin, ...] = (),
     ) -> None:
         self.earliest = earliest
         self.out = out
@@ -766,6 +776,7 @@ class Timeline:
         self.running = running or {}
         self.linear = linear
         self.obligations = obligations or {}
+        self.pins = pins
 
     @property
     def makespan(self) -> float:
@@ -851,6 +862,8 @@ class TemporalTask(GroundTask):
             sus condiciones y efectos sobre ellas, y los efectos continuos integrados al
             terminar (ritmo × duración).
         til_times: instantes de los TIL, en orden (el de la acción ``til@k`` es el *k*).
+        windows: en una tarea jerárquica, los intervalos de los hechos que van por ellos (ver
+            :mod:`pyplanner.grounding.htn_windows`).
         til_done_mask: hechos ``til-done@k`` (cuántos son ciertos dice cuántos TIL han
             ocurrido).
     """
@@ -863,6 +876,7 @@ class TemporalTask(GroundTask):
     relaxation_actions: tuple[GroundAction, ...] = ()
     til_times: tuple[float, ...] = ()
     til_done_mask: int = 0
+    windows: tuple[Windows, ...] = ()
 
     def with_unit_costs(self) -> "TemporalTask":
         """Como en :class:`GroundTask`, también con las acciones de la relajación: si no, la
@@ -1074,14 +1088,15 @@ class TemporalTask(GroundTask):
         applied: GroundAction | None = None,
         edges: Iterable[Edge] = (),
         extra_reads: Iterable[int] = (),
+        pins: tuple[Pin, ...] = (),
     ) -> tuple[Timeline, dict[int, float]] | None:
         """Añade el paso a la línea temporal. Devuelve la nueva línea y los valores de las
         variables lineales según el programa lineal, o ``None`` si es inconsistente.
 
         La búsqueda jerárquica da además ``applied``, la acción que se ha aplicado si no es la
         de la tarea (con los ``when`` que aplica la búsqueda); ``edges``, aristas entre pasos,
-        en cualquier sentido, contando el nuevo, y ``extra_reads``, lo que lee el paso además
-        de lo que lee su acción."""
+        en cualquier sentido, contando el nuevo; ``extra_reads``, lo que lee el paso además de lo
+        que lee su acción, y ``pins``, todo lo que tiene que caer en una ventana."""
         snap = self.snaps[action]
         epsilon = self.epsilon
         step = len(timeline.earliest)
@@ -1205,6 +1220,8 @@ class TemporalTask(GroundTask):
             if moved is None:
                 return None
             propagated = propagated or moved
+        if pins and not _pinned(earliest, out, pins, self.windows):
+            return None
 
         linear = timeline.linear
         linear_values: dict[int, float] = {}
@@ -1244,7 +1261,9 @@ class TemporalTask(GroundTask):
                 if solution is None:
                     return None
                 linear_values = temporal_lp.last_values(linear, solution, model.variables)
-        new = Timeline(tuple(earliest), tuple(out), changer, readers, running, linear, obligations)
+        new = Timeline(
+            tuple(earliest), tuple(out), changer, readers, running, linear, obligations, pins
+        )
         return new, linear_values
 
     def _next_til(self, state: State) -> float:
@@ -1333,18 +1352,99 @@ def _tighten(
     if origin == target:
         return None if weight > _TOLERANCE else False
     out[origin] = (*out[origin], (target, weight))
-    pending = [(target, earliest[origin] + weight)]
+    return _delay(earliest, out, target, earliest[origin] + weight, origin)
+
+
+def _delay(
+    earliest: list[float],
+    out: list[tuple[tuple[int, float], ...]],
+    step: int,
+    time: float,
+    fixed: int = 0,
+) -> bool | None:
+    """Retrasa ``step`` hasta ``time`` y propaga: ``True`` si se ha movido algo, ``None`` si
+    retrasaría el origen o ``fixed``."""
+    pending = [(step, time)]
     moved = False
     while pending:
         node, time = pending.pop()
         if time <= earliest[node] + _TOLERANCE:
             continue
-        if node in (0, origin):
+        if node in (0, fixed):
             return None
         earliest[node] = time
         moved = True
         pending.extend((successor, time + w) for successor, w in out[node])
     return moved
+
+
+def _pinned(
+    earliest: list[float],
+    out: list[tuple[tuple[int, float], ...]],
+    pins: tuple[Pin, ...],
+    windows: tuple[Windows, ...],
+) -> bool:
+    """Retrasa cada paso hasta la primera ventana en que cabe lo suyo, y propaga, hasta que todo
+    cabe; ``False`` si algo no cabe en ninguna (ver :mod:`pyplanner.grounding.windows`), o si
+    dos ventanas periódicas que tienen que coincidir no lo hacen en :data:`_MAX_DELAYS` intentos."""
+    opposed = _opposed(out, pins, windows)
+    if opposed is None:
+        return False
+    for _ in range(_MAX_DELAYS):
+        changed = False
+        for step, index, later in opposed:
+            closing = windows[index].until(earliest[step])
+            if closing > earliest[later] + _TOLERANCE:
+                if closing == math.inf or _delay(earliest, out, later, closing) is None:
+                    return False
+                changed = True
+        for start, end, length, index in pins:
+            until = earliest[start] + length if end < 0 else earliest[end]
+            time = windows[index].delayed(earliest[start], until)
+            if time is None:
+                return False
+            if time > earliest[start] + _TOLERANCE:
+                if _delay(earliest, out, start, time) is None:
+                    return False
+                changed = True
+        if not changed:
+            return True
+    return False
+
+
+def _opposed(
+    out: list[tuple[tuple[int, float], ...]], pins: tuple[Pin, ...], windows: tuple[Windows, ...]
+) -> list[tuple[int, int, int]] | None:
+    """Cada paso que consulta un hecho ``(paso, ventana, otro)`` con otro que va detrás de él en
+    la red y lo consulta al revés: tiene que esperar a que se abra o se cierre. ``None`` si un
+    mismo paso lo consulta de las dos formas."""
+    groups: dict[tuple[Any, ...], tuple[list[Pin], list[Pin]]] = {}
+    for pin in pins:
+        found = windows[pin[3]]
+        groups.setdefault(found.parts, ([], []))[found.outside].append(pin)
+    opposed = []
+    for inside, outside in groups.values():
+        for here, there in ((inside, outside), (outside, inside)):
+            starts = {pin[0] for pin in there}
+            ends = {pin[1] for pin in there if pin[1] >= 0}
+            for start, end, _, index in here if there else ():
+                if start in starts or end in starts or end in ends:
+                    return None
+                if end >= 0:
+                    opposed += [(end, index, later) for later in starts & _behind(out, end)]
+    return opposed
+
+
+def _behind(out: list[tuple[tuple[int, float], ...]], step: int) -> set[int]:
+    """Los pasos que la red temporal pone detrás de ``step``."""
+    found: set[int] = set()
+    pending = [step]
+    while pending:
+        for successor, weight in out[pending.pop()]:
+            if successor > step and weight >= 0 and successor not in found:
+                found.add(successor)
+                pending.append(successor)
+    return found
 
 
 def _propagate(
@@ -1419,7 +1519,7 @@ def ground_temporal(
 ) -> TemporalTask:
     """Instancia un dominio con acciones durativas (ver la documentación del módulo)."""
     compiled = compile_durative(domain)
-    til_actions, til_predicates, til_times = _timed_literal_actions(problem, marker_times)
+    til_actions, til_predicates, til_times = timed_literal_actions(problem, marker_times)
     snap_domain = replace(
         compiled.domain,
         actions=(*compiled.domain.actions, *til_actions),
@@ -1719,16 +1819,18 @@ class _MonitorWatch:
         return replace(info, reads=tuple(sorted(reads)), writes=tuple(sorted(writes)))
 
 
-def _timed_literal_actions(
+def timed_literal_actions(
     problem: Problem, marker_times: frozenset[float] = frozenset()
 ) -> tuple[list[Action], list[Predicate], list[float]]:
     """Una acción ``til@k`` por cada instante distinto de los TIL y de las restricciones con
     tiempo (``marker_times``, sin literales), con sus hechos ``til-done@k`` (ver la
-    documentación del módulo), y los instantes."""
-    times = sorted({literal.time for literal in problem.timed_literals} | marker_times)
+    documentación del módulo), y los instantes. Los literales que van los últimos de su instante
+    (``TimedLiteral.last``) tienen su propia acción, detrás."""
+    steps = {(literal.time, literal.last) for literal in problem.timed_literals}
+    times = sorted(steps | {(time, False) for time in marker_times})
     actions: list[Action] = []
     predicates: list[Predicate] = []
-    for k, time in enumerate(times):
+    for k, step in enumerate(times):
         done = Atom(f"til-done@{k}")
         predicates.append(Predicate(done.predicate))
         precondition: list[Formula] = [Not(done)]
@@ -1736,12 +1838,12 @@ def _timed_literal_actions(
             precondition.append(Atom(f"til-done@{k - 1}"))
         effects: list[Effect] = [done]
         for literal in problem.timed_literals:
-            if literal.time == time:
+            if (literal.time, literal.last) == step:
                 effects.append(literal.atom if literal.positive else Not(literal.atom))
         # Con ceros delante, para que su orden por nombre, el de la tarea instanciada, sea el suyo.
         name = f"{_TIL}{k:0{len(str(len(times) - 1))}}"
         actions.append(Action(name, (), And(tuple(precondition)), And(tuple(effects))))
-    return actions, predicates, times
+    return actions, predicates, [time for time, _ in times]
 
 
 def _derived_support(task: GroundTask) -> dict[int, frozenset[int]]:

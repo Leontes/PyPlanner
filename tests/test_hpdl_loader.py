@@ -4,7 +4,12 @@ from typing import Any
 
 import pytest
 
-from pyplanner.errors import SemanticError, UndeclaredRequirementError, UnsupportedFeatureError
+from pyplanner.errors import (
+    PDDLSyntaxError,
+    SemanticError,
+    UndeclaredRequirementError,
+    UnsupportedFeatureError,
+)
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from pyplanner.loader.ast import (
@@ -270,10 +275,6 @@ def test_domain_errors(text: str, error: type[Exception], message: str) -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (
-            lambda t: t.replace("(:types", "(:customization (= :time-unit :hours)) (:types"),
-            ":customization",
-        ),
         (lambda t: t.replace("(:types", "(:PyInit { x = 1 }) (:types"), "PyInit"),
         (
             lambda t: t.replace("(tiempo-total))", "(tiempo-total) (doble ?n) { return ?n })"),
@@ -296,8 +297,16 @@ def test_problem_errors(domain: Domain) -> None:
     timed = PROBLEM.replace("(libre M2)", "(libre M2) (between 1 and 5 (marca))").replace(
         "(:requirements :typing)", "(:requirements :typing :timed-initial-literals)"
     )
-    with pytest.raises(UnsupportedFeatureError, match="literal inicial temporizado"):
-        load_problem(parse_hpdl(timed), domain)
+    (window,) = load_problem(parse_hpdl(timed), domain).windows
+    assert (str(window.atom), window.start, window.end, window.every) == ("(marca)", 1, 5, None)
+    for wrong, message in (
+        ("(between 5 and 1 (marca))", "antes de empezar"),
+        ('(at "1/1/2026" (marca))', ":time-format"),
+    ):
+        with pytest.raises(SemanticError, match=message):
+            load_problem(parse_hpdl(timed.replace("(between 1 and 5 (marca))", wrong)), domain)
+    with pytest.raises(PDDLSyntaxError, match="no un literal negado"):
+        load_problem(parse_hpdl(timed.replace("5 (marca)", "5 (not (marca))")), domain)
     unknown = PROBLEM.replace("(FabricarTodo P1 ?otra)", "(FabricarTodo P1 P9)")
     with pytest.raises(SemanticError, match="'p9' no declarado"):
         load_problem(parse_hpdl(unknown), domain)

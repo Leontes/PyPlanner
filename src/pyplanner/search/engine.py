@@ -104,6 +104,12 @@ _Group = tuple[tuple[float, ...], float, int, tuple[int, ...], int]
 BOUND_TOLERANCE = 1e-9
 
 
+#: Cuántos nodos expande como mucho la segunda pasada de una tarea jerárquica con tiempo (ver
+#: :func:`search`): un mínimo y, además, tantas veces los de la primera.
+SECOND_PASS_MINIMUM = 2_000
+SECOND_PASS_FACTOR = 10
+
+
 def search(
     task: GroundTask,
     config: SearchConfig,
@@ -145,16 +151,20 @@ def search(
         exact = task.distinguishing() if engine.lost_everything(result) else None
         if exact is None:
             return result
-        # Ha agotado la cola tras descartar estados repetidos: otra vez, sin perder ninguno.
+        # Ha agotado la cola tras descartar estados repetidos: otra vez, sin perder ninguno, pero
+        # sin alargar mucho la respuesta si no hay plan y hay muchas líneas temporales distintas.
+        first = result.statistics
+        budget = SECOND_PASS_MINIMUM + SECOND_PASS_FACTOR * first.expanded
+        if config.max_expansions is not None:
+            budget = min(budget, config.max_expansions - first.expanded)
+        config = config.with_changes(max_expansions=max(0, budget))
         if config.max_time is not None:
-            remaining = config.max_time - result.statistics.time
-            if remaining <= 0:
-                return result
-            config = config.with_changes(max_time=remaining)
+            config = config.with_changes(max_time=max(config.max_time - first.time, 1e-9))
         again = engine_class(exact, config, heuristic, stop, bound, on_plan).run()
-        total = again.statistics
-        total.add(result.statistics)
-        total.time += result.statistics.time
+        again.statistics.add(first)
+        again.statistics.time += first.time
+        if again.status is SearchStatus.LIMIT_REACHED:
+            return replace(result, statistics=again.statistics)  # no la ha mejorado
         return again
     except MemoryError:
         pass  # el resultado se crea fuera: la traza retiene la memoria de la búsqueda

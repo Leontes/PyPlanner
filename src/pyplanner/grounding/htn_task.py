@@ -204,6 +204,10 @@ class HTNTask(GroundTask):
             return leaf.actions
         return self.primitive.get(leaf.key) or self.methods.get(leaf.key, ())
 
+    def is_timed_literal(self, action: int) -> bool:
+        """``True`` si el paso no es de ninguna tarea: un literal temporizado."""
+        return False
+
     def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork) -> GroundNetwork:
         """La red de un método tal como queda en el lugar de su tarea: si es inmediata, lo son
         sus primeras tareas."""
