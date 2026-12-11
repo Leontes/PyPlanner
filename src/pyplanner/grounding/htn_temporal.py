@@ -60,7 +60,8 @@ acción, van como literales temporizados, que son pasos que se aplican en orden,
 **Sin separación.** Dos pasos que dependen uno de otro pueden coincidir en el tiempo, como en
 SIADEX: una acción puede empezar en el instante en que acaba la que consigue su condición. En
 PDDL 2.1 tiene que haber una separación entre ellos (``epsilon``). El orden de los pasos que
-coinciden es el del plan. Las comparaciones estrictas (``<``) dejan :data:`STRICT` de margen.
+coinciden es el del plan. Las comparaciones estrictas (``<``) dejan :data:`STRICT` de margen. Por lo
+mismo, un efecto que deja un hecho como estaba no obliga a esperarlo a quien lo consulta después.
 
 **Sin perder planes.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
 descartar uno se puede perder un plan. Si la búsqueda agota la cola tras descartar alguno, el
@@ -350,9 +351,14 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             if closing >= 0 and limits.stretch:
                 passed = Passed(((step, 0.0), (closing, 0.0)), ((closing, 0.0),))
             elif placed == EMPTY or limits.stretch:
-                passed = Passed(((step, 0.0), *limits.after(step)), limits.since(step, leaf.since))
+                passed = Passed(
+                    ((step, 0.0), *limits.after(step)), limits.since(step, _just_before(leaf))
+                )
             network = advanced(
-                state.network, path, preceded(placed, Passed(((step, 0.0),), leaf.since)), passed
+                state.network,
+                path,
+                preceded(placed, Passed(((step, 0.0),), _just_before(leaf))),
+                passed,
             )
             return HTNState(state.facts, state.values, network, state.order), extended[0]
         view: State = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
@@ -445,7 +451,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         done = None
         if remainder == EMPTY:
             here: tuple[StepBound, ...] = ((step, 0.0),)
-            done = Passed(here, leaf.since if isinstance(leaf, GroundInlineLeaf) else here)
+            done = Passed(here, _just_before(leaf) if isinstance(leaf, GroundInlineLeaf) else here)
         network = advanced(state.network, path, remainder, done)
         order = self._next_order(state, view, base, successor.facts, extra)
         values = _emptied(values, leaf)
@@ -530,10 +536,18 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     def _names_end(self, method: int, limits: "Limits") -> bool:
         """Si el fin de una tarea compuesta tiene que ser un punto de la línea temporal: lo guarda
         una inline de su red, lo limita otro punto, o la alargan sus restricciones y puede
-        hacer falta para saber cuándo acaba otra que la contiene."""
+        hacer falta para saber cuándo acaba otra que la contiene, o para que lo que va detrás
+        esté de acuerdo en cuándo acaba (una tarea inmediata empieza justo entonces)."""
         if method in self.storing_end or limits.relative_end:
             return True
-        return limits.stretch and self._ends_matter
+        return limits.stretch and (self._ends_matter or self._immediate)
+
+    @cached_property
+    def _immediate(self) -> bool:
+        """Si hay tareas inmediatas (el programa lineal no admite puntos que no son pasos)."""
+        return self.linear is None and any(
+            leaf.immediate for i in self.instances.values() for leaf in leaves(i.network)
+        )
 
     def _scope_values(self, index: int) -> tuple[tuple[int, float], ...]:
         """Los valores de ``?start`` y ``?end`` en el estado: qué paso es cada uno. No son
@@ -1024,9 +1038,14 @@ def _starting(leaf: GroundTaskLeaf | GroundInlineLeaf, step: int) -> Iterator[Ed
     for i, weight in leaf.after:
         yield (i, step, weight)
     if leaf.immediate:
-        last = [bound for bound in leaf.since if bound[0] not in leaf.over]
-        for i, weight in last or leaf.since:
+        for i, weight in _just_before(leaf):
             yield (step, i, -weight)
+
+
+def _just_before(leaf: GroundTaskLeaf | GroundInlineLeaf) -> tuple[StepBound, ...]:
+    """Lo que acaba justo antes de una tarea que empieza. Lo de antes del elemento que la precede
+    (``over``) le llega por sus ramas sin acciones, y solo cuenta si no hay nada más."""
+    return tuple(bound for bound in leaf.since if bound[0] not in leaf.over) or leaf.since
 
 
 def _inside(step: int, spans: Iterable[GroundSpan], remaining: float) -> Iterator[Edge]:

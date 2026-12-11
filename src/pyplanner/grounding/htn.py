@@ -749,6 +749,8 @@ class _Builder:
         self.snaps: dict[str, tuple[str, bool]] = {}
         #: Las restricciones de tiempo instanciadas, sin repetir.
         self.timings: dict[tuple[GroundTimeConstraint, ...], int] = {}
+        #: Las tareas de las redes ya instanciadas: muchos métodos tienen las mismas.
+        self.leaves: dict[tuple[TaskKey, bool, int], GroundTaskLeaf] = {}
         #: Los hechos que cambian con el tiempo, y las acciones de los literales temporizados, con
         #: sus instantes.
         self.facts = TimedFacts(domain, problem)
@@ -1583,7 +1585,11 @@ class _Builder:
                             GroundTimeConstraint(item.variable, item.comparator, value)
                         )
                     timing = self.timings.setdefault(tuple(constraints), len(self.timings))
-                return GroundTaskLeaf(key, network.immediate, timing=timing)
+                same = (key, network.immediate, timing)
+                leaf = self.leaves.get(same)
+                if leaf is None:
+                    leaf = self.leaves[same] = GroundTaskLeaf(key, network.immediate, timing=timing)
+                return leaf
             if isinstance(network, Inline):
                 indices = by_key.get((next(inlines)[0], args))
                 if not indices:

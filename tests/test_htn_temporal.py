@@ -241,6 +241,35 @@ def test_immediate_tasks_delay_what_goes_before_them() -> None:
     assert plan == {"a": (15, 5), "b": (20, 5)}
 
 
+def test_an_inline_does_not_tie_what_comes_later_to_the_beginning() -> None:
+    # Una inline deja pasar lo que la precede, pero solo cuenta si no hay nada más cercano: también
+    # al entrar en la segunda tarea, cuya primera acción va justo detrás de la primera.
+    text = TALLER.replace(
+        "(:task Sin-tareas",
+        "(:task Con-inline :parameters () (:method m5 :precondition ()"
+        " :tasks < !(a) (:inline () (listo)) >))\n  (:task Sin-tareas",
+    )
+    task = temporal_task(
+        text,
+        "(define (problem uno) (:domain taller) (:init (p))"
+        " (:tasks-goal :tasks ( (Con-inline) (Con-inline) !(b) )))",
+    )
+    plan = solved(task)
+    assert plan is not None
+    assert [(s.name, s.time) for s in plan.steps] == [("a", 0), ("a", 5), ("b", 10)]
+
+
+def test_what_follows_a_stretched_task_agrees_on_its_end() -> None:
+    # La tarea inmediata empieza justo cuando acaba la alargada, y lo demás, no antes: si una no
+    # puede hasta 20, la alargada acaba en 20 para todas.
+    tasks = "( ((>= ?end 6) (Seguidas)) [ (poner-q) !(Desde-20) ] )"
+    plan = solved(taller(tasks))
+    assert plan is not None
+    assert [(s.name, s.time) for s in plan.steps] == [
+        ("a", 0), ("b", 5), ("poner-q", 20), ("b", 20),
+    ]  # fmt: skip
+
+
 def test_constraints_on_domains_without_durative_actions() -> None:
     text = """
     (define (domain instantes) (:requirements :htn-expansion :durative-actions)
@@ -313,7 +342,7 @@ def test_exhausting_the_queue_proves_there_is_no_plan() -> None:
 
 
 def test_a_plan_lost_by_merging_states_is_found_in_the_second_pass() -> None:
-    texts = random_problem(4259, ["()", "<>"], timed=True)
+    texts = random_problem(447, ["()", "<>"], timed=True, windows=True)
     task = temporal_task(*texts)
     config = SearchConfig("gbfs-hadd", "gbfs", "hadd")
     first = EagerSearch(task, config, create_heuristic("hadd", task), None, None, None).run()
@@ -670,6 +699,36 @@ def test_both_ends_of_a_window_count(
     task = esquina(condition, init, start, changed)
     assert bool(task.literals) == changed
     assert timed(solved(task)) == (None if expected is None else {"a": (expected, 2)})
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    ("init", "tasks", "times"),
+    [
+        # Una ventana de un instante se abre y se cierra una vez: después, la siguiente.
+        ("(between 5 and 5 and every 3 (p))", "(no) (si) (otro-no) (otro-si)", (0, 5, 5, 8)),
+        ("(between 5 and 5 and every 3 (p))", "(si) (no) (otro-si)", (5, 5, 8)),
+        # Abierta desde el principio, no hay ningún hueco antes.
+        ("(between 0 and 0 and every 4 (p))", "(no) (si)", (0, 4)),
+        ("(between 0 and 0 and every 4 (p))", "(si) (no) (si)", (0, 0, 4)),
+        ("(between 0 and 5 and every 3 (p))", "(no) (si)", (5, 8)),
+    ],
+)
+def test_a_window_of_one_instant_opens_once(
+    init: str, tasks: str, times: tuple[int, ...], changed: bool
+) -> None:
+    actions = "".join(
+        f"(:action {name} :parameters () :precondition {condition} :effect (r))"
+        for name, condition in (
+            ("si", "(p)"),
+            ("otro-si", "(p)"),
+            ("no", "(not (p))"),
+            ("otro-no", "(not (p))"),
+        )
+    )
+    plan = solved(esquina("(p)", init, 0, changed, f"{tasks} {{0:.0}}", actions))
+    assert plan is not None
+    assert tuple(step.time for step in plan.steps) == times
 
 
 def test_changes_at_one_instant_may_leave_a_doubt() -> None:

@@ -155,6 +155,25 @@ def test_the_decomposition_follows_the_search(preset: str) -> None:
     assert checked(*texts, Plan.from_indices(task, result.plan))
 
 
+def test_an_effect_that_changes_nothing_does_not_delay_who_reads_it() -> None:
+    # dar guarda su inicio al acabar y vuelve a hacer cierto (h), que ya lo era: usar, que lee los
+    # dos, puede ir antes en el tiempo.
+    texts = (
+        """(define (domain repetir)
+          (:requirements :htn-expansion :durative-actions :fluents)
+          (:predicates (h) (z)) (:functions (n))
+          (:durative-action dar :parameters () :duration (= ?duration 3) :condition ()
+            :effect (and (at end (h)) (at end (assign (n) ?start))))
+          (:durative-action usar :parameters () :duration (= ?duration 1) :condition (at start (h))
+            :effect (at end (z))))""",
+        """(define (problem uno) (:domain repetir) (:init (h))
+          (:tasks-goal :tasks < (dar) ((= ?end (- (n) 1)) (usar)) >))""",
+    )
+    found = solved(temporal_task(*texts))
+    assert timed(found) == {"dar": (2, 3), "usar": (0, 1)}
+    assert found is not None and checked(*texts, found)
+
+
 def test_the_initial_value_is_an_instant() -> None:
     texts = puntos("( ((= ?start (otro)) (ver)) )", "(= (otro) 7)")
     assert timed(solved(temporal_task(*texts))) == {"ver": (7, 2)}

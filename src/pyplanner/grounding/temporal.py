@@ -1143,14 +1143,17 @@ class TemporalTask(GroundTask):
             previous = changer.get(key)
             if previous is not None:
                 after_step(previous, epsilon)
-        # Hechos que el paso escribe de verdad: los que cambian de valor y los de sus efectos
-        # incondicionales y condicionales que se disparan, aunque no cambien el valor (VAL no
-        # admite que en un mismo instante una acción lea un hecho y otra lo escriba).
+        # Hechos que el paso escribe de verdad: los que cambian de valor y, si tiene que haber una
+        # separación, los de sus efectos incondicionales y condicionales que se disparan, aunque no
+        # cambien el valor (VAL no admite que en un mismo instante una acción lea un hecho y otra
+        # lo escriba).
         step_action = applied if applied is not None else self.actions[action]
-        written = (before.facts ^ after.facts) | step_action.add | step_action.delete
-        for effect in step_action.conditional:
-            if effect.condition.holds(before):
-                written |= effect.add | effect.delete
+        written = before.facts ^ after.facts
+        if epsilon > 0:
+            written |= step_action.add | step_action.delete
+            for effect in step_action.conditional:
+                if effect.condition.holds(before):
+                    written |= effect.add | effect.delete
         for key in snap.writes:
             previous = changer.get(key)
             if previous is not None:
@@ -1160,6 +1163,11 @@ class TemporalTask(GroundTask):
                 for reader in readers.get(key, ()):
                     after_step(reader, epsilon)
                 readers[key] = ()
+            elif not epsilon:
+                # Sin separación, volver a hacer cierto lo que ya lo era no obliga a esperar a quien
+                # lo consulta: es como leerlo. Solo lo que lo cambie después va detrás.
+                readers[key] = (*readers.get(key, ()), step)
+                continue
             changer[key] = step
         for key in reads:
             readers[key] = (*readers.get(key, ()), step)
@@ -1407,8 +1415,9 @@ def _pinned(
         return False
     for _ in range(_MAX_DELAYS):
         changed = False
-        for step, index, later in opposed:
-            closing = windows[index].until(earliest[step])
+        for step, index, later, before in opposed:
+            reopened = any(earliest[i] >= earliest[step] - _TOLERANCE for i in before)
+            closing = windows[index].until(earliest[step], reopened)
             if closing > earliest[later] + _TOLERANCE:
                 if closing == math.inf or _delay(earliest, out, later, closing) is None:
                     return False
@@ -1429,10 +1438,12 @@ def _pinned(
 
 def _opposed(
     out: list[tuple[tuple[int, float], ...]], pins: tuple[Pin, ...], windows: tuple[Windows, ...]
-) -> list[tuple[int, int, int]] | None:
-    """Cada paso que consulta un hecho ``(paso, ventana, otro)`` con otro que va detrás de él en
-    la red y lo consulta al revés: tiene que esperar a que se abra o se cierre. ``None`` si un
-    mismo paso lo consulta de las dos formas."""
+) -> list[tuple[int, int, int, list[int]]] | None:
+    """Cada paso que consulta un hecho ``(paso, ventana, otro, anteriores)`` con otro que va detrás
+    de él en la red y lo consulta al revés: tiene que esperar a que se abra o se cierre.
+    ``anteriores``, los que van delante y también lo consultan al revés: si coinciden con el paso,
+    la ventana ya se ha abierto y cerrado. ``None`` si un mismo paso lo consulta de las dos
+    formas."""
     groups: dict[int, tuple[list[Pin], list[Pin]]] = {}
     for pin in pins:
         found = windows[pin[3]]
@@ -1446,8 +1457,9 @@ def _opposed(
             for start, end, _, index in here if there else ():
                 if start in starts or end in starts or end in ends:
                     return None
-                if end >= 0:
-                    opposed += [(end, index, later) for later in starts & _behind(out, end)]
+                if end >= 0 and (behind := starts & _behind(out, end)):
+                    before = [i for i in ends if start in _behind(out, i)]
+                    opposed += [(end, index, later, before) for later in behind]
     return opposed
 
 

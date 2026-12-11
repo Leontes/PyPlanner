@@ -104,9 +104,12 @@ class Windows:
         since = self._hole(end) if self.outside else self._cover(start, end)
         return None if since is None else max(start, since)
 
-    def until(self, time: float) -> float:
-        """Hasta cuándo dura el intervalo en que está ``time``."""
+    def until(self, time: float, reopened: bool = False) -> float:
+        """Hasta cuándo dura el intervalo en que está ``time``. Fuera de una ventana de un solo
+        instante, ``time`` es el hueco de antes o, con ``reopened``, el de después."""
         if self.outside:
+            if reopened or time <= _TOLERANCE:  # antes del origen no hay ningún hueco
+                time += 2 * _TOLERANCE
             found = [item for part in self.parts if (item := part.starting_from(time))]
             return min(found)[0] if found else math.inf
         latest = time

@@ -275,6 +275,7 @@ class Checker:
             found = set()
             for k, inline in enumerate(_storing(network)):
                 events.append(Event(None, effect=[(inline.effect, binding)], inline=True))
+                events[-1].opens = _inline(parent, k)
                 events[-1].scope = (start, ("fin", parent))
                 inside[_inline(parent, k)] = {len(events) - 1}
                 found.add(len(events) - 1)
@@ -357,7 +358,7 @@ class Checker:
                 # El orden en que se hacen las tareas, que dice qué lee cada una, también tiene que
                 # cumplir las condiciones, sin mirar los instantes.
                 untimed = [replace(event, time=None) for event in events]
-                free = _Untimed()
+                free = _Untimed(times.immediate, times.logical)
                 if not self._ordered(untimed, invariants, durations, times.order, conditions, free):
                     continue
             if self._ordered(events, invariants, durations, before, conditions, times):
@@ -394,12 +395,14 @@ class Checker:
             ready = [i for i in pending if all(done >> j & 1 for j in before[i])]
             urgent = [
                 i
-                for i in ready
+                for i in pending
                 if events[i].opens in times.immediate
+                and all(done >> j & 1 for j in (times.network or before)[i])
                 and all(done >> j & 1 for j in times.immediate[events[i].opens])
             ]
             alone = [i for i in ready if events[i].change is not None]
-            for i in [*(urgent or ready), *(alone if urgent else [])]:
+            urgent_ready = [i for i in urgent if i in ready]
+            for i in [*(urgent_ready if urgent else ready), *(alone if urgent else [])]:
                 event = events[i]
                 if event.time is not None and event.time > now + TOLERANCE:
                     continue
@@ -492,10 +495,15 @@ def _open_spans(problem: Problem, horizon: float) -> dict[Fact, list[tuple[float
 
 
 class _Untimed:
-    """Los instantes, cuando solo importa el orden."""
+    """Los instantes, cuando solo importa el orden (``immediate``, como en :class:`_Times`)."""
 
-    immediate: Mapping[int, set[int]] = {}
     free = False
+
+    def __init__(self, immediate: dict[int, set[int]], network: list[set[int]]) -> None:
+        self.immediate = immediate
+        #: Lo que pone la red antes de cada suceso, sin lo que pide quien lee cada instante: a una
+        #: tarea inmediata no se le adelanta nadie por eso.
+        self.network: list[set[int]] | None = network
 
     def possible(self, path: tuple[int, ...]) -> bool:
         return True
@@ -522,6 +530,8 @@ class _Times:
         self.bounds: list[tuple[Any, Any, float]] = []
         #: El orden en que se hacen las tareas, si alguna consulta un instante guardado.
         self.order: list[set[int]] | None = None
+        self.logical: list[set[int]] = []
+        self.network: list[set[int]] | None = None
         #: Las tareas inmediatas, también las que lo son por la suya, y los sucesos que tienen
         #: que ir antes para que les toque (los inicios de lo anterior en ``[ ]``).
         self.immediate: dict[int, set[int]] = {}
@@ -554,6 +564,8 @@ class _Times:
         ) -> Any:
             """Lo último que acaba en la red, o ``last``, lo último de antes, si no hace nada."""
             if isinstance(network, Inline):
+                if order and (network.immediate or now):
+                    self.immediate[order[0]] = earlier
                 return last
             if isinstance(network, TaskCall):
                 (ident,) = order
@@ -909,7 +921,7 @@ def _times(
             ]
             for tie in product(*ties):
                 times = _Times(checker, events, inside, points, choice, references, [*extra, *tie])
-                times.order = order if references else None
+                times.order, times.logical = (order if references else None), logical
                 yield times
 
 
