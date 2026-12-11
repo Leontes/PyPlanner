@@ -111,6 +111,7 @@ from pyplanner.loader.ast import (
     TimedCondition,
     TimedEffect,
     TimedLiteral,
+    TimePoint,
     TimeWindow,
     TotalTime,
     TrajectoryConstraint,
@@ -132,6 +133,7 @@ from pyplanner.loader.htn import (
     durative_variables,
     goal_variables,
     numeric_equalities,
+    time_points,
     when_variables,
 )
 from pyplanner.loader.object_fluents import (
@@ -169,7 +171,7 @@ def load_domain(document: JSON) -> Domain:
         ctx.fail("se esperaba un documento de dominio", document, "kind")
     hpdl = document.get("language") == "hpdl"
     if hpdl:
-        document = numeric_equalities(document)
+        document = time_points(numeric_equalities(document))
         check_supported(ctx, document)
         document = durative_document(document)
         requirements = ctx.hpdl_requirements(document)
@@ -320,6 +322,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
             "domain",
         )
     if hpdl:
+        document = time_points(document)
         check_supported(ctx, document)
         requirements = ctx.hpdl_requirements(document) | domain.requirements
         ctx.check_declared_hpdl(document, requirements)
@@ -904,6 +907,8 @@ class _Context:
                     path,
                 )
             return VariableValue(Variable(name))
+        if op == "time-point":
+            return TimePoint(node["point"])
         if op == "#t":
             self.fail(
                 "'#t' solo puede aparecer en un efecto continuo: "

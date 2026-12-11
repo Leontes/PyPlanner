@@ -62,6 +62,7 @@ from pyplanner.grounding.htn_control import (
     cut_predicates,
     has_control,
 )
+from pyplanner.grounding.htn_points import POINTS, stored_points
 from pyplanner.grounding.htn_windows import TimedFacts, timed_facts
 from pyplanner.grounding.numeric import NumExpr
 from pyplanner.grounding.task import GroundAction, GroundTask
@@ -173,6 +174,10 @@ class GroundRunningLeaf(GroundTaskLeaf):
     empezó: entre qué instantes acaba y entre qué duraciones dura."""
 
     limits: tuple[float, float, float, float] = (0.0, math.inf, 0.0, math.inf)
+    #: Lo mismo, contado desde otros puntos: entre ``low`` y ``high`` después de cada uno.
+    relative: tuple[tuple[int, float, float], ...] = field(default=(), compare=False, repr=False)
+    #: El punto de su fin, si algo lo ha guardado antes de que llegue (-1, no).
+    closing: int = field(default=-1, compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
@@ -192,6 +197,8 @@ class GroundInlineLeaf:
     after: tuple[StepBound, ...] = field(default=(), compare=False, repr=False)
     since: tuple[StepBound, ...] = field(default=(), compare=False, repr=False)
     over: tuple[int, ...] = field(default=(), compare=False, repr=False)
+    #: Los puntos del principio y del fin de la tarea que la contiene, si los guarda.
+    scope: tuple[int, int] = field(default=(0, -1), compare=False, repr=False)
 
     @property
     def order(self) -> OrderKey:
@@ -238,6 +245,7 @@ class GroundSpan:
         deadline: cuándo acaba, como tarde.
         length: cuánto dura, como mucho, desde el paso ``anchor`` (el de su método).
         stretched: si sus restricciones pueden alargarla más allá de sus subtareas.
+        closing: el punto de su fin, si hace falta nombrarlo antes de que llegue (-1, no).
     """
 
     children: tuple["GroundNetwork", ...] = ()
@@ -245,6 +253,7 @@ class GroundSpan:
     length: float = math.inf
     stretched: bool = False
     anchor: int = field(default=0, compare=False, repr=False)
+    closing: int = field(default=-1, compare=False, repr=False)
 
     @cached_property
     def order(self) -> OrderKey:
@@ -379,6 +388,8 @@ class HTNGrounding:
         windows: los hechos que van por sus intervalos (ver
             :mod:`pyplanner.grounding.htn_windows`).
         doubt: por qué una búsqueda agotada no demuestra que no haya plan (``None``: sí).
+        points: las funciones que guardan puntos de tiempo (ver
+            :mod:`pyplanner.grounding.htn_points`).
     """
 
     task: GroundTask
@@ -396,6 +407,7 @@ class HTNGrounding:
     timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
     windows: Mapping[Atom, Windows] = field(default_factory=dict)
     doubt: str | None = None
+    points: frozenset[str] = frozenset()
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -740,6 +752,8 @@ class _Builder:
         #: Los hechos que cambian con el tiempo, y las acciones de los literales temporizados, con
         #: sus instantes.
         self.facts = TimedFacts(domain, problem)
+        #: Las funciones que guardan puntos de tiempo (ver :mod:`pyplanner.grounding.htn_points`).
+        self.points: frozenset[str] = frozenset()
         self.literals: list[Action] = []
         self.literal_times: list[float] = []
         #: La posición de cada método en su tarea (los métodos se prueban en ese orden).
@@ -777,6 +791,8 @@ class _Builder:
         if self.facts.domain is not self.domain:
             self.domain = self.facts.domain
             compiled = compile_durative(self.domain)
+        if self.points:  # ?start y ?end cambian en cada paso
+            compiled = replace(compiled, extra_targeted=compiled.extra_targeted | POINTS)
         self.literals, predicates, self.literal_times = timed_literal_actions(self.problem)
 
         def lowered(formula: Formula) -> Formula:
@@ -804,10 +820,10 @@ class _Builder:
         )
 
     def timed(self) -> bool:
-        """``True`` si hace falta el tiempo: hay acciones durativas, restricciones de tiempo o
-        hechos que cambian con él."""
+        """``True`` si hace falta el tiempo: hay acciones durativas, restricciones de tiempo,
+        hechos que cambian con él o instantes guardados."""
         assert self.problem.tasks_goal is not None
-        if self.problem.windows or self.problem.timed_literals:
+        if self.problem.windows or self.problem.timed_literals or self.points:
             return True
         networks = [m.network for task in self.domain.tasks for m in task.methods]
         return bool(self.domain.durative_actions) or any(
@@ -817,6 +833,7 @@ class _Builder:
         )
 
     def build(self) -> HTNGrounding:
+        self.domain, self.problem, self.points = stored_points(self.domain, self.problem)
         if self.timed():
             self.compile_time()
         for action in self.domain.actions:
@@ -1642,6 +1659,7 @@ class _Builder:
             ),
             windows=self.facts.windows,
             doubt=self.facts.doubt,
+            points=self.points,
             timings=tuple(self.timings),
         )
 

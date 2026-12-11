@@ -6,8 +6,8 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: del tiempo le faltan dos cosas, y el código Python queda fuera (ver
-[Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y el código
+Python queda fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -219,6 +219,29 @@ se evalúan al empezar la tarea.
   espera a que acabe el intervalo (en SIADEX, solo a las subtareas).
 - `<` y `>` dejan un margen de 0,01. SIADEX trabaja con enteros: para él, `(> ?start 3)` es 4.
 
+**Instantes guardados.** Una acción puede guardar cuándo empieza o acaba en una función, y las
+restricciones de otras tareas, usarla para sincronizarse con ella:
+
+```lisp
+(:durative-action pintar :parameters (?p - pieza) :duration (= ?duration 5)
+  :condition (at start (libre)) :effect (at start (assign (fin ?p) ?end)))
+
+[ (pintar P1) ((>= ?start (+ (fin P1) 2)) (embalar P1)) ]   ; al menos 2 después de pintarla
+[ (pintar P1) ((= ?end (fin P1)) (ventilar)) ]              ; acaban a la vez
+```
+
+- Se guarda **una referencia**, no un número, como en SIADEX: si `pintar` se retrasa, lo que
+  depende de ella también.
+- En una inline, `?start` y `?end` son los de la tarea compuesta que la contiene (en SIADEX, un
+  fallo de segmentación): empieza con su método y acaba con lo último que hay dentro. En la red
+  objetivo, los del plan.
+- Vale la última asignación en el orden en que se hacen las tareas. Antes de la primera, el valor
+  del estado inicial; si no lo hay, la tarea que lo consulta no se puede hacer todavía.
+- Consultar el instante no obliga a ir después: `((<= ?start (fin P1)) (t))` puede empezar antes que
+  `pintar`.
+- Un instante guardado se puede usar, más o menos un número, en las restricciones de `?start` y
+  `?end` y en un `assign` sobre otra función, y mover con `increase` y `decrease`.
+
 **Ventanas y literales temporizados.** En el estado inicial, `(at 5 p)` hace cierto `p` en el
 instante 5, y `(between 8 and 16 p)`, solo de 8 a 16, los dos incluidos. Con `and every 16` se
 repite, y 16 es lo que pasa entre el fin de una ventana y el principio de la siguiente.
@@ -282,14 +305,16 @@ Con `-f json`, el plan lleva además la descomposición (ver
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
-- del tiempo de HPDL, guardar `?start` o `?end` en una función y, dentro de una acción durativa, los
-  instantes intermedios (`(at 5 …)`, `(between at 2 and at 5 …)`);
+- del tiempo de HPDL, los instantes intermedios de una acción durativa (`(at 5 …)`,
+  `(between at 2 and at 5 …)`);
 - el código Python: funciones y derivados con código, y `:PyInit`;
 - `(:achieve …)`, que el manual no explica y SIADEX no implementa;
 - las funciones de objetos;
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
+- un instante guardado en una condición, en una duración, en el efecto de un `when` o en un dominio
+  con efectos continuos, y la diferencia entre dos (`(- (fin P1) (inicio P1))`);
 - una variable numérica de `bind` solo se puede usar en la condición que la liga, después del
   `bind`, en el efecto de esa acción o inline y, si la liga la precondición de un método, en
   sus inlines: usarla en otra parte (en otra inline, si la liga una inline) da un error de

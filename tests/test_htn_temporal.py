@@ -21,6 +21,7 @@ from pyplanner.grounding.htn_temporal import Passed, TemporalHTNTask, advanced, 
 from pyplanner.heuristics import create_heuristic
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
+from pyplanner.names import fold
 from pyplanner.plan import Plan, simulate
 from pyplanner.schema import validate_document
 from pyplanner.search.config import SearchConfig
@@ -747,12 +748,34 @@ def _change(r: random.Random, fact: str) -> str:
     return f"(between {start} and {start + r.randint(0, 5)}{every} ({fact}))"
 
 
+def _stored(r: random.Random) -> str:
+    point = r.choice(["?start", "?start", "?end"])
+    if r.random() < 0.2:
+        point = f"({r.choice('+-')} {point} {r.choice([1, 2])})"
+    return f"(assign ({r.choice('mn')}) {point})"
+
+
+def _relative(r: random.Random) -> str:
+    value = f"({r.choice('mn')})"
+    if r.random() < 0.4:
+        value = f"({r.choice('+-')} {value} {r.choice([1, 2])})"
+    comparator, point = r.choice(["=", "<=", ">=", ">=", ">="]), r.choice(["start", "start", "end"])
+    found = f"({comparator} ?{point} {value})"
+    return f"(and {found} {_constraint(r)})" if r.random() < 0.2 else found
+
+
 def random_problem(
-    seed: int, brackets: list[str], timed: bool = False, windows: bool = False
+    seed: int,
+    brackets: list[str],
+    timed: bool = False,
+    windows: bool = False,
+    points: bool = False,
 ) -> tuple[str, str]:
     """Un dominio con tres acciones durativas, una sin duración y dos tareas compuestas. Con
     ``timed``, las redes llevan restricciones de tiempo y tareas inmediatas. Con ``windows``, hay
-    hechos que cambian con el tiempo: ``w``, solo con él, y ``v``, también las acciones."""
+    hechos que cambian con el tiempo: ``w``, solo con él, y ``v``, también las acciones. Con
+    ``points``, las acciones y algunas inlines guardan instantes en ``m`` y ``n``, y las
+    restricciones los usan."""
     r = random.Random(seed)
     read, written = ("fgwwv", "fghv") if windows else ("fgh", "fgh")
     parts = []
@@ -765,12 +788,16 @@ def random_problem(
             f"({r.choice(['at start', 'at end', 'at end'])} {_literal(r, 0.45, written)})"
             for _ in range(r.choice([1, 2, 2]))
         )
+        if points and r.random() < 0.7:
+            effects += f" ({r.choice(['at start', 'at end'])} {_stored(r)})"
         parts.append(
             f"(:durative-action d{i} :parameters () :duration (= ?duration {r.choice([1, 2, 3])})"
             f" :condition (and {conditions}) :effect (and {effects}))"
         )
     condition = _literal(r, facts=read) if r.random() < 0.5 else "()"
     effect = _literal(r, facts=written)
+    if points and r.random() < 0.5:
+        effect = f"(and {effect} {_stored(r)})"
     parts.append(f"(:action x :parameters () :precondition {condition} :effect {effect})")
 
     def network(pool: list[str], size: int) -> str:
@@ -778,13 +805,18 @@ def random_problem(
         items = []
         for _ in range(size):
             item = f"({r.choice(pool)})"
-            if timed and r.random() < 0.25:
+            if points and r.random() < 0.3:
+                item = f"({_relative(r)} {item})"
+            elif timed and r.random() < 0.25:
                 item = f"!{item}"
             elif timed and r.random() < 0.35:
                 item = f"({_constraint(r)} {item})"
             items.append(item)
         if timed and r.random() < 0.15:
             items.insert(0, _constraint(r))
+        if points and r.random() < 0.3:
+            first = int(items[0].startswith(("(=", "(<", "(>")))  # la del bloque va la primera
+            items.insert(r.randint(first, len(items)), f"(:inline () {_stored(r)})")
         return f"{block[0]} {' '.join(items)} {block[1]}"
 
     def condition_of_method() -> str:
@@ -799,6 +831,8 @@ def random_problem(
         parts.append(f"(:task t{t} :parameters () {methods})")
     goal = network(["t0", "t1", "t0", "d0", "d1"], 2)
     init = " ".join(f"({f})" for f in "fgh" if r.random() < 0.5)
+    if points:
+        init += "".join(f" (= ({f}) {r.randint(0, 3)})" for f in "mn" if r.random() < 0.8)
     goal = f"(:tasks-goal :tasks {goal})"
     limit = "(:customization (= :time-horizon-limit 60))" if windows else ""
     if windows:
@@ -808,8 +842,9 @@ def random_problem(
     predicates = " ".join(f"({f})" for f in "fgh" + ("wv" if windows else ""))
     domain = (
         "(define (domain azar) (:requirements :htn-expansion :durative-actions"
-        " :timed-initial-literals :negative-preconditions)"
-        f" (:predicates {predicates}) {' '.join(parts)})"
+        f" :timed-initial-literals :negative-preconditions{' :fluents' if points else ''})"
+        f" (:predicates {predicates}){' (:functions (m) (n))' if points else ''}"
+        f" {' '.join(parts)})"
     )
     return domain, f"(define (problem p) (:domain azar) {limit} (:init {init}) {goal})"
 
@@ -820,10 +855,13 @@ def checked(domain_text: str, problem_text: str, plan: Plan) -> bool:
     tree = plan.decomposition
     assert tree is not None
     steps = [
-        Step(ident, s.name, s.args, s.time or 0.0, s.duration)
+        Step(ident, fold(s.name), tuple(map(fold, s.args)), s.time or 0.0, s.duration)
         for ident, s in zip(tree.actions, plan.steps, strict=True)
     ]
-    nodes = [Node(n.ident, n.name, n.args, n.method, n.subtasks) for n in tree.tasks]
+    nodes = [
+        Node(n.ident, fold(n.name), tuple(map(fold, n.args)), fold(n.method), n.subtasks)
+        for n in tree.tasks
+    ]
     assert plan.makespan is not None
     return Checker(domain, problem, plan.makespan + 20).check(steps, nodes, tree.root)
 

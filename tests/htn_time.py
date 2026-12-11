@@ -23,12 +23,19 @@ instantes, las duraciones y la descomposición) y busca un orden de sus sucesos 
   hecho es cierto si lo ha hecho cierto el estado inicial o una acción, o si está abierta su
   ventana (``p@``); una acción que lo borra lo borra de los dos sitios.
 
-Admite lo que usan las pruebas: sin cortes, efectos condicionales ni inlines que hagan algo.
+* **Instantes guardados** (``(assign (f) ?start)``): una restricción con ``(f)`` habla del punto
+  que guardó la última asignación, en el orden en que se hacen las tareas. El plan no dice ese
+  orden: se prueba con cada asignación que pueda serlo según la red. Las que tienen que ir antes
+  no pueden ser posteriores en el tiempo. El fin de una tarea compuesta es el de algo de dentro,
+  salvo que sus restricciones la alarguen.
+
+Admite lo que usan las pruebas: sin cortes ni efectos condicionales, y las inlines solo guardan
+instantes.
 """
 
 import math
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from itertools import pairwise, permutations, product
 from typing import Any
 
@@ -55,6 +62,7 @@ from pyplanner.loader.ast import (
     TaskCall,
     TimedCondition,
     TimedEffect,
+    TimePoint,
     TypeTest,
 )
 
@@ -99,6 +107,9 @@ class Event:
     opens: int = -1
     #: El hecho que cambia solo, y si se añade.
     change: tuple[Fact, bool] | None = None
+    #: Los puntos de ``?start`` y ``?end`` para sus efectos.
+    scope: tuple[Any, Any] | None = None
+    inline: bool = False
 
 
 class Checker:
@@ -110,6 +121,13 @@ class Checker:
         self.actions = {a.name: a for a in domain.actions}
         self.durative = {a.name: a for a in domain.durative_actions}
         self.tasks = {t.name: t for t in domain.tasks}
+        nodes = _every_node((domain.actions, domain.durative_actions, domain.tasks, problem))
+        #: Las funciones que guardan instantes.
+        self.stored = {
+            node.fluent.function
+            for node in nodes
+            if isinstance(node, NumericEffect) and _time_point(node.value) is not None
+        }
         facts = frozenset((a.predicate, _args(a.args, {})) for a in problem.init)
         values = frozenset(((t.function, _args(t.args, {})), v) for t, v in problem.values)
         #: Lo que cambia solo: cuándo, qué hecho y si se añade.
@@ -197,6 +215,8 @@ class Checker:
                     deleted |= {(item.arg.predicate, args), (item.arg.predicate + "@", args)}
                 else:
                     assert isinstance(item, NumericEffect)
+                    if _time_point(item.value) is not None:
+                        continue  # no es un número: lo usa _references
                     key = (item.fluent.function, _args(item.fluent.args, binding))
                     amount = self.value(item.value, binding, world)
                     sign = {"increase": 1, "decrease": -1}.get(item.op)
@@ -220,6 +240,7 @@ class Checker:
                     Event(step.time, [(action.precondition, binding)], [(action.effect, binding)])
                 )
                 events[-1].opens = step.ident
+                events[-1].scope = (len(events) - 1, len(events) - 1)
                 inside[step.ident] = {len(events) - 1}
                 continue
             durative = self.durative[step.name]
@@ -227,6 +248,7 @@ class Checker:
             start, end = Event(step.time), Event(step.time + step.duration)
             start.starts = (step.name, step.args)
             start.opens = step.ident
+            start.scope = end.scope = (len(events), len(events) + 1)
             end.before = {len(events)}
             invariants[len(events)] = []
             for item in _flat(durative.condition):
@@ -248,6 +270,16 @@ class Checker:
         shown |= {n.ident: (n.name, n.args) for n in nodes}
         placed: list[int] = []
 
+        def store(parent: int, network: Any, binding: Binding, start: Any) -> set[int]:
+            """Los sucesos de las inlines de una red que guardan instantes."""
+            found = set()
+            for k, inline in enumerate(_storing(network)):
+                events.append(Event(None, effect=[(inline.effect, binding)], inline=True))
+                events[-1].scope = (start, ("fin", parent))
+                inside[_inline(parent, k)] = {len(events) - 1}
+                found.add(len(events) - 1)
+            return found
+
         def descend(ident: int) -> set[int]:
             if ident not in inside:
                 node = by_ident[ident]
@@ -256,6 +288,9 @@ class Checker:
                 found = {point}
                 for child in node.subtasks:
                     found |= descend(child)
+                (method,) = (m for m in self.tasks[node.name].methods if m.name == node.method)
+                binding = _bound(self.tasks[node.name].parameters, node.args)
+                found |= store(ident, method.network, binding, point)
                 for other in found - {point}:
                     events[other].before.add(point)
                 inside[ident] = found
@@ -264,6 +299,7 @@ class Checker:
 
         for ident in root:
             descend(ident)
+        store(-1, self.problem.tasks_goal, {}, "origen")
         first = len(events)
         events += [Event(time, change=(fact, added)) for time, fact, added in self.changes]
         for closing in events[first:]:
@@ -294,7 +330,8 @@ class Checker:
             for full in self.bindings(free, binding):
                 for order in permutations(children):
                     if _matches(network, order, full, shown):
-                        options.append((network, full, order, precondition, parent))
+                        whole = _with_inlines(network, order, parent)
+                        options.append((network, full, whole, precondition, parent))
             choices.append(options)
         return any(
             self._valid(events, invariants, durations, inside, point_of, choice)
@@ -313,9 +350,30 @@ class Checker:
                         before[b].add(a)
             if parent >= 0:
                 conditions[points[parent]].append((precondition, binding))
-        times = _Times(self, events, inside, points, choice)
-        if not times.possible(()):
-            return False
+        for times in _times(self, events, before, inside, points, choice):
+            if not times.possible(()):
+                continue
+            if times.order is not None and not self.changes:
+                # El orden en que se hacen las tareas, que dice qué lee cada una, también tiene que
+                # cumplir las condiciones, sin mirar los instantes.
+                untimed = [replace(event, time=None) for event in events]
+                free = _Untimed()
+                if not self._ordered(untimed, invariants, durations, times.order, conditions, free):
+                    continue
+            if self._ordered(events, invariants, durations, before, conditions, times):
+                return True
+        return False
+
+    def _ordered(
+        self,
+        events: Any,
+        invariants: Any,
+        durations: Any,
+        before: Any,
+        conditions: Any,
+        times: "_Times | _Untimed",
+    ) -> bool:
+        """Si hay un orden de los sucesos que cumpla las condiciones, con esos instantes."""
         count = len(events)
         seen: set[Any] = set()
 
@@ -433,22 +491,45 @@ def _open_spans(problem: Problem, horizon: float) -> dict[Fact, list[tuple[float
     return merged
 
 
+class _Untimed:
+    """Los instantes, cuando solo importa el orden."""
+
+    immediate: Mapping[int, set[int]] = {}
+    free = False
+
+    def possible(self, path: tuple[int, ...]) -> bool:
+        return True
+
+
 class _Times:
     """Los instantes que el plan no dice (los de los métodos y los fines de las tareas
     compuestas) y lo que les piden la red, las restricciones de tiempo y ``!``."""
 
     def __init__(
-        self, checker: Checker, events: Any, inside: Any, points: Any, choice: Any
+        self,
+        checker: Checker,
+        events: Any,
+        inside: Any,
+        points: Any,
+        choice: Any,
+        references: Mapping[tuple[int, Fact], tuple[Any, float]],
+        extra: list[tuple[Any, Any, float]],
     ) -> None:
+        """``references``: el punto y el desplazamiento de cada instante guardado que consulta cada
+        tarea; ``extra``, las desigualdades que piden."""
         #: Desigualdades ``t_b ≥ t_a + w`` entre los sucesos (por su posición), los fines de las
         #: tareas compuestas (``("fin", tarea)``) y el principio del plan (``"origen"``).
         self.bounds: list[tuple[Any, Any, float]] = []
+        #: El orden en que se hacen las tareas, si alguna consulta un instante guardado.
+        self.order: list[set[int]] | None = None
         #: Las tareas inmediatas, también las que lo son por la suya, y los sucesos que tienen
         #: que ir antes para que les toque (los inicios de lo anterior en ``[ ]``).
         self.immediate: dict[int, set[int]] = {}
         #: Si el orden de los métodos entre los demás sucesos puede importar.
-        self.free = bool(checker.changes) and bool(points)
-        self.variables: list[Any] = ["origen", *range(len(events)), *(("fin", i) for i in points)]
+        self.free = bool(checker.changes) and bool(points) or bool(extra)
+        ends = [("fin", i) for i in (-1, *points)]
+        self.variables: list[Any] = ["origen", *range(len(events)), *ends]
+        self.bounds += extra
         bounds = self.bounds
         for i, event in enumerate(events):
             bounds.append(("origen", i, event.time or 0.0))
@@ -456,6 +537,8 @@ class _Times:
                 bounds.append((i, "origen", -event.time))
         for ident in points:
             bounds += [(e, ("fin", ident), 0.0) for e in inside[ident]]
+        own_events = [i for i, event in enumerate(events) if event.change is None]
+        bounds += [(e, ("fin", -1), 0.0) for e in (*own_events, *ends[1:])]
         networks = {parent: (network, order, b) for network, b, order, _, parent in choice}
 
         def end(ident: int) -> Any:
@@ -482,10 +565,14 @@ class _Times:
                         bounds.extend([(item, begin, 0.0), (begin, item, 0.0)])
                 stretched = False
                 for item in network.constraints:
-                    value = checker.value(item.value, binding, checker.init)
+                    origin: Any = "origen"
+                    fact, value = _split(checker, item.value, binding)
+                    if fact is not None:
+                        origin, offset = references[begin, fact]
+                        value += offset
                     a, b = {
-                        "start": ("origen", begin),
-                        "end": ("origen", end(ident)),
+                        "start": (origin, begin),
+                        "end": (origin, end(ident)),
                         "duration": (begin, end(ident)),
                     }[item.variable]
                     if item.comparator in ("=", ">="):
@@ -502,7 +589,7 @@ class _Times:
                 return [end(ident)] if stretched else found
             groups = []
             for child in network.children:
-                size = sum(1 for _ in _calls(child))
+                size = _size(child)
                 groups.append((child, order[:size]))
                 order = order[size:]
             if not isinstance(network, Sequence):
@@ -542,6 +629,16 @@ class _Times:
         return False
 
 
+def _every_node(node: Any) -> Iterator[Any]:
+    if isinstance(node, (tuple, list)):
+        for item in node:
+            yield from _every_node(item)
+    elif is_dataclass(node):
+        yield node
+        for item in fields(node):
+            yield from _every_node(getattr(node, item.name))
+
+
 def _satisfies(comparator: str, length: float, value: float) -> bool:
     difference = length - value
     return {
@@ -574,9 +671,7 @@ def _flat(node: Any) -> Iterator[Any]:
 def _calls(network: Any) -> Iterator[TaskCall]:
     if isinstance(network, TaskCall):
         yield network
-    elif isinstance(network, Inline):
-        assert network.condition == network.effect == And(), "inline sin comprobar"
-    else:
+    elif not isinstance(network, Inline):
         for child in network.children:
             yield from _calls(child)
 
@@ -595,7 +690,7 @@ def _precedences(network: Any, order: list[int]) -> Iterator[tuple[int, int]]:
         return
     groups = []
     for child in network.children:
-        size = sum(1 for _ in _calls(child))
+        size = _size(child)
         groups.append(order[:size])
         yield from _precedences(child, order[:size])
         order = order[size:]
@@ -603,6 +698,219 @@ def _precedences(network: Any, order: list[int]) -> Iterator[tuple[int, int]]:
         for i, group in enumerate(groups):
             for later in groups[i + 1 :]:
                 yield from product(group, later)
+
+
+# --- Instantes guardados ------------------------------------------------------------------------
+
+
+def _storing(network: Any) -> Iterator[Inline]:
+    """Las inlines de una red que hacen algo: guardar instantes."""
+    if isinstance(network, Inline):
+        assert network.condition == And(), "inline sin comprobar"
+        if network.effect != And():
+            yield network
+    elif not isinstance(network, TaskCall):
+        for child in network.children:
+            yield from _storing(child)
+
+
+def _inline(parent: int, k: int) -> int:
+    """Un número para la inline ``k`` de la red de ``parent``, que el plan no nombra."""
+    return -1000 * (parent + 2) - k
+
+
+def _size(network: Any) -> int:
+    return sum(1 for _ in _calls(network)) + sum(1 for _ in _storing(network))
+
+
+def _with_inlines(network: Any, order: tuple[int, ...], parent: int) -> tuple[int, ...]:
+    """Las tareas de la red, en su orden, con las inlines que guardan instantes en su sitio."""
+    calls, inlines = iter(order), (_inline(parent, k) for k in range(1000))
+
+    def walk(node: Any) -> Iterator[int]:
+        if isinstance(node, TaskCall):
+            yield next(calls)
+        elif isinstance(node, Inline):
+            if node.effect != And():
+                yield next(inlines)
+        else:
+            for child in node.children:
+                yield from walk(child)
+
+    return tuple(walk(network))
+
+
+def _time_point(value: Any) -> tuple[str, float] | None:
+    """``?start`` o ``?end`` más un número, o ``None`` si el valor es un número."""
+    if isinstance(value, TimePoint):
+        return value.point, 0.0
+    if isinstance(value, (Number, FluentTerm)):
+        return None
+    found = [_time_point(arg) for arg in value.args]
+    if not any(found):
+        return None
+    first, other = found[0], value.args[1]
+    assert first is not None and isinstance(other, Number) and value.op in "+-"
+    return first[0], first[1] + (other.value if value.op == "+" else -other.value)
+
+
+def _split(checker: Checker, value: Any, binding: Binding) -> tuple[Fact | None, float]:
+    """El instante guardado que consulta el valor de una restricción, si lo hay, y lo demás."""
+    if isinstance(value, FluentTerm) and value.function in checker.stored:
+        return (value.function, _args(value.args, binding)), 0.0
+    if isinstance(value, FluentTerm):
+        fact = (value.function, _args(value.args, binding))
+        if fact not in dict(checker.init[1]):
+            return fact, 0.0  # no está definida: no hay ninguna asignación
+    if isinstance(value, (Number, FluentTerm)):
+        return None, checker.value(value, binding, checker.init)
+    parts = [_split(checker, arg, binding) for arg in value.args]
+    if not any(fact for fact, _ in parts):
+        return None, checker.value(value, binding, checker.init)
+    (known, first), (other, second) = parts
+    assert known is not None and other is None and value.op in "+-"
+    return known, first + (second if value.op == "+" else -second)
+
+
+def _arranged(
+    logical: list[set[int]],
+    writers: Mapping[Fact, list[tuple[int, Any, float]]],
+    chosen: list[tuple[tuple[int, Fact], int | None]],
+) -> Iterator[list[set[int]]]:
+    """Los órdenes de las tareas (lo que va antes de cada suceso) en que cada tarea lee justo la
+    asignación elegida (``None``, el valor inicial): las demás van antes que esa o después de la
+    tarea."""
+
+    def added(order: list[set[int]], first: int, second: int) -> list[set[int]] | None:
+        if first == second or second in order[first]:
+            return None
+        if first in order[second]:
+            return order
+        before = order[first] | {first}
+        return [
+            found | before if i == second or second in found else found
+            for i, found in enumerate(order)
+        ]
+
+    def settle(order: list[set[int]], pending: Any) -> Iterator[list[set[int]]]:
+        if not pending:
+            yield order
+            return
+        (reader, writer, other), *rest = pending
+        for first, second in ((other, writer), (reader, other)):
+            new = None if second is None else added(order, first, second)
+            if new is not None:
+                yield from settle(new, rest)
+                if new is order:
+                    return  # ya estaba decidido
+
+    order = logical
+    for (reader, _), writer in chosen:
+        new = order if writer is None else added(order, writer, reader)
+        if new is None:
+            return
+        order = new
+    yield from settle(
+        order,
+        [
+            (reader, writer, other)
+            for (reader, fact), writer in chosen
+            for other, _, _ in writers.get(fact, [])
+            if other not in (writer, reader)
+        ],
+    )
+
+
+def _times(
+    checker: Checker, events: Any, before: Any, inside: Any, points: Any, choice: Any
+) -> Iterator[_Times]:
+    """Los instantes, con cada forma de repartir las asignaciones entre lo que las consulta."""
+    constrained: list[tuple[int, Any, Binding]] = []
+    logical = [set(found) for found in before]  # el orden en que se hacen las tareas
+
+    def walk(network: Any, order: tuple[int, ...], binding: Binding) -> None:
+        if isinstance(network, TaskCall):
+            constrained.append((order[0], network.constraints, binding))
+            return
+        if isinstance(network, Inline):
+            return
+        earlier: set[int] = set()
+        for child in network.children:
+            size = _size(child)
+            group, order = order[:size], order[size:]
+            walk(child, group, binding)
+            own = {e for ident in group for e in inside[ident]}
+            if isinstance(network, Parallel):  # les toca cuando ha empezado lo anterior
+                for event in own:
+                    logical[event] |= earlier
+            earlier |= {e for e in own if events[e].opens >= 0 or events[e].inline}
+
+    for network, binding, order, _, _ in choice:
+        walk(network, order, binding)
+    count = len(events)
+    for k in range(count):
+        for i in range(count):
+            if k in logical[i]:
+                logical[i] |= logical[k]
+
+    writers: dict[Fact, list[tuple[int, Any, float]]] = {}
+    for i, event in enumerate(events):
+        for effect, binding in event.effect:
+            for item in _flat(effect):
+                stored = _time_point(item.value) if isinstance(item, NumericEffect) else None
+                if stored is not None:
+                    which = event.scope[0 if stored[0] == "start" else 1]
+                    key = (item.fluent.function, _args(item.fluent.args, binding))
+                    writers.setdefault(key, []).append((i, which, stored[1]))
+
+    def begin(ident: int) -> int:
+        return int(points.get(ident, min(inside[ident])))
+
+    stretched = {
+        ident
+        for ident, constraints, _ in constrained
+        if any(c.variable != "start" and c.comparator in ("=", ">=") for c in constraints)
+    }
+    reads = {
+        (begin(ident), fact)
+        for ident, constraints, binding in constrained
+        for c in constraints
+        if (fact := _split(checker, c.value, binding)[0]) is not None
+    }
+    initial = dict(checker.init[1])
+    options = []
+    for reader, fact in sorted(reads):
+        ways: list[tuple[int | None, Any, float]] = [
+            (i, point, offset) for i, point, offset in writers.get(fact, []) if i != reader
+        ]
+        if fact in initial:
+            ways.append((None, "origen", initial[fact]))
+        options.append([((reader, fact), way) for way in ways])
+    for chosen in product(*options):
+        references = {key: (point, offset) for key, (_, point, offset) in chosen}
+        ends = {p[1] for p, _ in references.values() if isinstance(p, tuple)}
+        ties = []
+        for ident in sorted(ends - stretched):
+            within = [i for i, e in enumerate(events) if e.change is None]
+            if ident >= 0:
+                within = sorted(inside[ident])
+            nested = [("fin", c) for c in stretched if c in points and c != ident]
+            nested = [f for f in nested if ident < 0 or inside[f[1]] <= inside[ident]]
+            ties.append([(("fin", ident), last, 0.0) for last in (*within, *nested)])
+        for order in _arranged(logical, writers, [(key, way[0]) for key, way in chosen]):
+            # Las asignaciones de una función van en el tiempo en el orden en que se hacen.
+            extra = [
+                (a, b, 0.0)
+                for fact, found in writers.items()
+                if any(fact == read for _, read in reads)  # si nadie lo consulta, da igual
+                for a, _, _ in found
+                for b, _, _ in found
+                if a in order[b]
+            ]
+            for tie in product(*ties):
+                times = _Times(checker, events, inside, points, choice, references, [*extra, *tie])
+                times.order = order if references else None
+                yield times
 
 
 # --- El oráculo: todos los planes pequeños -------------------------------------------------------

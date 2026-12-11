@@ -1102,6 +1102,11 @@ relajada.
   inferiores pasan a lo que va detrás.
 - **Tareas inmediatas.** Cada hoja lleva también las acciones que acaban justo antes (`since`), y
   su inicio se ata a ellas.
+- **Instantes guardados** (`grounding/htn_points.py`). Una función que guarda `?start` o `?end` es un
+  punto de la línea temporal más un desplazamiento (`Timeline.points`), y la restricción que la usa,
+  una arista con ese punto: se mueven juntos, sin programación lineal. Un fin que todavía no ha
+  llegado es un punto que no es un paso; va detrás de todo lo que hay dentro de su tarea y se ata a
+  lo último al acabarla. Que dos estados guarden instantes de acciones distintas los distingue.
 - **Ventanas** (`grounding/htn_windows.py`, `grounding/windows.py`). Los hechos que solo cambian con
   el tiempo, y que solo hay que cumplir, no están en el estado: la línea temporal retrasa cada paso
   hasta la primera ventana en que cabe. Es una restricción que solo retrasa, como las demás, así

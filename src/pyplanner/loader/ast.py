@@ -249,9 +249,29 @@ class VariableValue:
         return str(self.variable)
 
 
+@dataclass(frozen=True)
+class TimePoint:
+    """HPDL: ``?start`` o ``?end`` en el valor de un efecto numérico: el instante en que empieza o
+    acaba la acción o, en una inline, la tarea de su red. ``point`` es ``"start"`` o ``"end"``."""
+
+    point: str
+
+    def __str__(self) -> str:
+        return f"?{self.point}"
+
+
 #: Expresión numérica. ``Arithmetic`` admite además, en HPDL, ``abs`` y ``sqrt`` (un
 #: argumento) y ``pow`` (dos).
-Expression = Number | FluentTerm | Arithmetic | TotalTime | DurationVar | IsViolated | VariableValue
+Expression = (
+    Number
+    | FluentTerm
+    | Arithmetic
+    | TotalTime
+    | DurationVar
+    | IsViolated
+    | VariableValue
+    | TimePoint
+)
 
 
 @dataclass(frozen=True)

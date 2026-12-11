@@ -23,8 +23,8 @@ añade lo jerárquico y lo que HPDL tiene distinto:
   las usan.
 
 Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`):
-del tiempo de HPDL, guardar ``?start`` o ``?end`` y los instantes intermedios de una acción; el
-código Python, ``:achieve``, las funciones de objetos y la herencia múltiple de tipos.
+del tiempo de HPDL, los instantes intermedios de una acción durativa; el código Python,
+``:achieve``, las funciones de objetos y la herencia múltiple de tipos.
 """
 
 from collections.abc import Iterator, Mapping
@@ -51,6 +51,7 @@ from pyplanner.loader.ast import (
     TimeConstraint,
 )
 from pyplanner.names import fold
+from pyplanner.requirements import NUMERIC_EFFECTS
 
 if TYPE_CHECKING:
     from pyplanner.loader.loader import _Context, _Scope
@@ -103,7 +104,7 @@ def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
         yield from _network_unsupported(document["tasks_goal"], "tasks_goal")
     for node, path in _walk(document, ""):
         if node.get("op") == "variable" and node.get("name") in _TIME_VARIABLES:
-            yield f"'{node['name']}' fuera de una restricción: {_TIME}", node, path
+            yield f"'{node['name']}' fuera de una restricción y de un efecto: {_TIME}", node, path
 
 
 def _network_unsupported(node: JSON, path: str) -> Iterator[tuple[str, JSON, str]]:
@@ -500,6 +501,33 @@ def numeric_equalities(document: JSON) -> JSON:
                 converted["loc"] = node["loc"]
             return converted
         changed = {key: convert(value) for key, value in node.items()}
+        return node if all(changed[k] is node[k] for k in node) else changed
+
+    return cast(JSON, convert(document))
+
+
+def time_points(document: JSON) -> JSON:
+    """El documento con ``?start`` y ``?end`` como puntos de tiempo en los valores de los efectos
+    numéricos (``(assign (f) ?start)``): no son variables."""
+
+    def value(node: Any) -> Any:
+        name = node.get("name") if isinstance(node, Mapping) else node
+        if isinstance(name, str) and fold(name) in _TIME_VARIABLES:
+            loc = {"loc": node["loc"]} if isinstance(node, Mapping) and "loc" in node else {}
+            return {"op": "time-point", "point": fold(name)[1:], **loc}
+        if isinstance(node, Mapping) and "args" in node and node["op"] != "fluent":
+            return {**node, "args": [value(arg) for arg in node["args"]]}
+        return node
+
+    def convert(node: Any) -> Any:
+        if isinstance(node, list):
+            items = [convert(item) for item in node]
+            return node if all(a is b for a, b in zip(items, node, strict=True)) else items
+        if not isinstance(node, Mapping):
+            return node
+        if node.get("op") in NUMERIC_EFFECTS and "fluent" in node:
+            return {**node, "value": value(node["value"])}
+        changed = {key: convert(item) for key, item in node.items()}
         return node if all(changed[k] is node[k] for k in node) else changed
 
     return cast(JSON, convert(document))

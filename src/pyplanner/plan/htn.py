@@ -116,7 +116,7 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
                     subtasks,
                 )
             )
-        network = replace_at(network, path, task.placed(leaf, sub))
+        network = replace_at(network, path, task.placed(leaf, sub, base.index))
 
     def expand(idents: tuple[int, ...]) -> tuple[int, ...]:
         return tuple(

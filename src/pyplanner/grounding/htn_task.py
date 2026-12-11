@@ -208,9 +208,9 @@ class HTNTask(GroundTask):
         """``True`` si el paso no es de ninguna tarea: un literal temporizado."""
         return False
 
-    def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork) -> GroundNetwork:
-        """La red de un método tal como queda en el lugar de su tarea: si es inmediata, lo son
-        sus primeras tareas."""
+    def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int) -> GroundNetwork:
+        """La red ``sub`` del método ``method`` tal como queda en el lugar de su tarea: si es
+        inmediata, lo son sus primeras tareas."""
         return immediate_start(sub) if leaf.immediate else sub
 
     def remainder(self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int) -> GroundNetwork:
@@ -315,7 +315,7 @@ class HTNTask(GroundTask):
                 )
                 sub = _with_captured(sub, captured)
             assert isinstance(leaf, GroundTaskLeaf)
-            network = replace_at(state.network, path, self.placed(leaf, sub))
+            network = replace_at(state.network, path, self.placed(leaf, sub, base.index))
             return HTNState(state.facts, state.values, network, state.order), 0.0
         view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
         found = self._with_whens(base, view)

@@ -1095,6 +1095,11 @@ composition.
   what goes after it.
 - **Immediate tasks.** Each leaf also carries the actions that end right before it (`since`), and
   its start is tied to them.
+- **Stored instants** (`grounding/htn_points.py`). A function that stores `?start` or `?end` is a point
+  of the timeline plus an offset (`Timeline.points`), and the constraint that uses it, an edge with
+  that point: they move together, without linear programming. An end that has not arrived yet is a
+  point that is not a step; it goes after everything inside its task and is tied to the last thing
+  when the task ends. Two states that store instants of different actions are told apart.
 - **Windows** (`grounding/htn_windows.py`, `grounding/windows.py`). The facts that only change with
   time, and that only have to be met, are not in the state: the timeline delays each step until the
   first window where it fits. It is a constraint that only delays, like the others, so the earliest

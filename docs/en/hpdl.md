@@ -6,8 +6,9 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
-[Solving](#solving)). It does not accept all of HPDL yet: two things of time are missing, and
-Python code is left out (see [What is not accepted yet](#what-is-not-accepted-yet)).
+[Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
+action are missing, and Python code is left out (see
+[What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -221,6 +222,29 @@ and they are evaluated when the task starts.
   waits for the interval to end (in SIADEX, only for the subtasks).
 - `<` and `>` leave a margin of 0.01. SIADEX works with integers: for it, `(> ?start 3)` is 4.
 
+**Stored instants.** An action can store when it starts or ends in a function, and the constraints
+of other tasks can use it to synchronize with it:
+
+```lisp
+(:durative-action paint :parameters (?p - part) :duration (= ?duration 5)
+  :condition (at start (free)) :effect (at start (assign (end ?p) ?end)))
+
+[ (paint P1) ((>= ?start (+ (end P1) 2)) (pack P1)) ]   ; at least 2 after painting it
+[ (paint P1) ((= ?end (end P1)) (air)) ]                ; they end at the same time
+```
+
+- What is stored is **a reference**, not a number, as in SIADEX: if `paint` is delayed, so is what
+  depends on it.
+- In an inline, `?start` and `?end` are those of the compound task that contains it (in SIADEX, a
+  segmentation fault): it starts with its method and ends with the last thing inside. In the goal
+  network, those of the plan.
+- The last assignment counts, in the order in which the tasks are carried out. Before the first one,
+  the value of the initial state; if there is none, the task that asks for it cannot be done yet.
+- Asking for the instant does not force the task to go after it: `((<= ?start (end P1)) (t))` can
+  start before `paint`.
+- A stored instant can be used, plus or minus a number, in the constraints on `?start` and `?end`
+  and in an `assign` to another function, and be moved with `increase` and `decrease`.
+
 **Windows and timed literals.** In the initial state, `(at 5 p)` makes `p` true at instant 5, and
 `(between 8 and 16 p)`, only from 8 to 16, both included. With `and every 16` it repeats, and 16 is
 the time between the end of a window and the beginning of the next one.
@@ -284,14 +308,16 @@ With `-f json`, the plan also carries the decomposition (see
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
-- of HPDL time, storing `?start` or `?end` in a function and, inside a durative action, intermediate
-  instants (`(at 5 …)`, `(between at 2 and at 5 …)`);
+- of HPDL time, the intermediate instants of a durative action (`(at 5 …)`,
+  `(between at 2 and at 5 …)`);
 - Python code: functions and derived predicates with code, and `:PyInit`;
 - `(:achieve …)`, which the manual does not explain and SIADEX does not implement;
 - object functions;
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
+- a stored instant in a condition, in a duration, in the effect of a `when` or in a domain with
+  continuous effects, and the difference between two (`(- (end P1) (start P1))`);
 - a numeric variable bound by `bind` can only be used in the condition that binds it, after
   the `bind`, in the effect of that action or inline and, if a method precondition binds it,
   in the method's inlines: using it anywhere else (in another inline, if an inline binds it)

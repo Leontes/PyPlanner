@@ -740,7 +740,8 @@ class Timeline:
     """Planificación en el tiempo de los pasos de un estado (inmutable).
 
     El paso 0 es el origen (tiempo 0); el paso *k* es la acción *k* del camino hasta el
-    estado.
+    estado. En una tarea jerárquica que guarda instantes puede haber además puntos que no son
+    pasos: fines que todavía no han llegado (ver :mod:`pyplanner.grounding.htn_temporal`).
 
     Attributes:
         earliest: tiempo más temprano de cada paso.
@@ -752,10 +753,13 @@ class Timeline:
         obligations: restricciones ``always-within`` pendientes: monitor → paso en que se
             disparó φ (el paso en que se cumpla ψ irá como mucho t después).
         pins: lo que tiene que caer en una ventana (ver :data:`Pin`).
+        points: los instantes guardados en funciones: variable → punto y desplazamiento (ver
+            :mod:`pyplanner.grounding.htn_points`).
     """
 
     __slots__ = (
         "earliest", "out", "changer", "readers", "running", "linear", "obligations", "pins",
+        "points",
     )  # fmt: skip
 
     def __init__(
@@ -768,6 +772,7 @@ class Timeline:
         linear: LinearState | None = None,
         obligations: dict[int, int] | None = None,
         pins: tuple[Pin, ...] = (),
+        points: dict[int, tuple[int, float]] | None = None,
     ) -> None:
         self.earliest = earliest
         self.out = out
@@ -777,6 +782,7 @@ class Timeline:
         self.linear = linear
         self.obligations = obligations or {}
         self.pins = pins
+        self.points = points or {}
 
     @property
     def makespan(self) -> float:
@@ -1089,6 +1095,8 @@ class TemporalTask(GroundTask):
         edges: Iterable[Edge] = (),
         extra_reads: Iterable[int] = (),
         pins: tuple[Pin, ...] = (),
+        points: dict[int, tuple[int, float]] | None = None,
+        ending: bool = False,
     ) -> tuple[Timeline, dict[int, float]] | None:
         """Añade el paso a la línea temporal. Devuelve la nueva línea y los valores de las
         variables lineales según el programa lineal, o ``None`` si es inconsistente.
@@ -1096,7 +1104,9 @@ class TemporalTask(GroundTask):
         La búsqueda jerárquica da además ``applied``, la acción que se ha aplicado si no es la
         de la tarea (con los ``when`` que aplica la búsqueda); ``edges``, aristas entre pasos,
         en cualquier sentido, contando el nuevo; ``extra_reads``, lo que lee el paso además de lo
-        que lee su acción, y ``pins``, todo lo que tiene que caer en una ventana."""
+        que lee su acción; ``pins``, todo lo que tiene que caer en una ventana; ``points``, los
+        instantes guardados después del paso, y ``ending``, si se añade además un punto detrás del
+        paso (el siguiente número), que es un fin que todavía no ha llegado."""
         snap = self.snaps[action]
         epsilon = self.epsilon
         step = len(timeline.earliest)
@@ -1108,7 +1118,7 @@ class TemporalTask(GroundTask):
 
         others: list[Edge] = []
         for edge in edges:
-            if edge[1] == step and edge[0] != step:
+            if edge[1] == step and edge[0] < step:
                 after_step(edge[0], edge[2])
             else:
                 others.append(edge)
@@ -1192,6 +1202,10 @@ class TemporalTask(GroundTask):
             if earliest[step] > deadline + _TOLERANCE:
                 return None
             out[step] = ((0, -deadline),)
+        if ending:
+            earliest.append(earliest[step])
+            out[step] = (*out[step], (step + 1, 0.0))
+            out.append(())
         # Aristas de vuelta: el paso va como mucho ``bound`` después de un paso anterior (la
         # duración máxima de una acción que termina, o el plazo de un always-within).
         backward: list[tuple[int, float]] = []
@@ -1262,8 +1276,9 @@ class TemporalTask(GroundTask):
                     return None
                 linear_values = temporal_lp.last_values(linear, solution, model.variables)
         new = Timeline(
-            tuple(earliest), tuple(out), changer, readers, running, linear, obligations, pins
-        )
+            tuple(earliest), tuple(out), changer, readers, running, linear, obligations, pins,
+            points,
+        )  # fmt: skip
         return new, linear_values
 
     def _next_til(self, state: State) -> float:
