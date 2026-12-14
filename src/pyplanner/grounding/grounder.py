@@ -250,6 +250,12 @@ class _Values(Mapping[Fact, float]):
 
 
 def _schemas(domain: Domain) -> list["_Schema"]:
+    coded = next((rule.predicate for rule in domain.derived if rule.code is not None), None)
+    if coded is not None:  # la búsqueda jerárquica los convierte antes en hechos
+        raise UnsupportedFeatureError(
+            f"el derivado '{coded}' tiene código Python, que solo se admite en la búsqueda "
+            "jerárquica"
+        )
     schemas = [_Schema(action) for action in domain.actions]
     # Cada regla de un predicado derivado, como un esquema que "añade" su cabeza. Los
     # nombres no chocan con los de las acciones porque empiezan por ':'.

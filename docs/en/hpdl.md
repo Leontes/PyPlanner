@@ -7,7 +7,7 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
 [Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
-action are missing, and of Python code, derived predicates with code and the `siadex` module (see
+action are missing, and of Python code, the `siadex` module (see
 [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
@@ -64,7 +64,7 @@ what SIADEX does, except where SIADEX has bugs, where it follows the manual or P
 - **Time** (durative actions with `between` and `at <expression>`, windows
   `(between a and b [and every n] <atom>)` in the initial state, dates and `:customization`),
   **Python code** (`{ … }` and `:PyInit`) and **metadata** (`:meta`). Phase 1 reads all of them;
-  phase 2, almost all of time and, of the code, functions and `:PyInit`.
+  phase 2, almost all of time and all the code.
 
 ## Names
 
@@ -315,7 +315,8 @@ gives, in one comment per action, the dates when it starts and ends:
 With `-f json`, the plan also carries the decomposition (see
 [JSON format](json-format.md#plan-output)).
 
-**Python code.** A function can have code, and `:PyInit`, code that runs before:
+**Python code.** A function or a derived predicate can have code, and `:PyInit`, code that runs
+before:
 
 ```lisp
 (:PyInit { import math })
@@ -338,17 +339,40 @@ With `-f json`, the plan also carries the decomposition (see
   grounding. If an action assigns the function, from then on it is worth what was assigned, as in
   SIADEX.
 
+A derived predicate with code, as in SIADEX, receives the bound arguments and, in place of each
+free variable, an empty list that it fills with its values:
+
+```lisp
+(:derived (vecino ?x ?y - casilla) {
+if ?x == "c1":
+    ?y.extend(["c2", "c3"])
+})
+(:task mover :parameters (?x - casilla)
+  (:method siguiente :precondition (! (vecino ?x ?y)) :tasks ((ir ?x ?y))))
+```
+
+- With several free variables, all the combinations count, in SIADEX's order: the last value of
+  each variable comes first (with `?y` = `[b, c]` and `?z` = `[d, e]`, they come out b e, c e, b d
+  and c d). What it returns does not count.
+- With all the arguments bound, it is true if what it returns is (in SIADEX it is always false).
+- What it gives has to be declared objects of the argument's type: creating objects is not
+  accepted.
+- It is also assumed to depend only on the arguments. Before grounding, it is called in each way
+  it is queried (which arguments arrive bound, from left to right, as HPDL evaluates them), and
+  what it gives becomes facts of the initial state, in the order they come out: a cut keeps the
+  first one, as in SIADEX.
+
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - of HPDL time, the intermediate instants of a durative action (`(at 5 …)`,
   `(between at 2 and at 5 …)`);
-- of Python code, derived predicates with code;
 - `(:achieve …)`, which the manual does not explain and SIADEX does not implement;
 - object functions;
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
+- the `siadex` module of Python code (`import siadex` gives an error);
 - a stored instant in a condition, in a duration, in the effect of a `when` or in a domain with
   continuous effects, and the difference between two (`(- (end P1) (start P1))`);
 - a numeric variable bound by `bind` can only be used in the condition that binds it, after

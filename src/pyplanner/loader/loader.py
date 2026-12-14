@@ -995,6 +995,8 @@ class _Context:
                     node,
                     f"{path}.parameters[{i}]",
                 )
+        if "code" in node:
+            return DerivedRule(name, parameters, And(()), node["code"])
         condition = self.formula(node["condition"], f"{path}.condition", scope.bind(parameters))
         return DerivedRule(name, parameters, condition)
 

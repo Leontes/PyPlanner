@@ -23,8 +23,8 @@ añade lo jerárquico y lo que HPDL tiene distinto:
   las usan.
 
 Lo que el planificador todavía no usa da un error de «todavía no» (:func:`check_supported`):
-del tiempo de HPDL, los instantes intermedios de una acción durativa; el código Python,
-``:achieve``, las funciones de objetos y la herencia múltiple de tipos.
+del tiempo de HPDL, los instantes intermedios de una acción durativa; ``:achieve``, las
+funciones de objetos y la herencia múltiple de tipos.
 """
 
 from collections.abc import Iterator, Mapping
@@ -62,7 +62,6 @@ JSON = Mapping[str, Any]
 NUMBER = "number"
 
 _TIME = "el tiempo de HPDL"
-_PYTHON = "el código Python"
 _TIME_VARIABLES = ("?start", "?end")
 
 
@@ -82,9 +81,6 @@ def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
     for i, node in enumerate(document.get("functions", [])):
         if "type" in node:
             yield "una función de objetos en HPDL", node, f"functions[{i}]"
-    for i, node in enumerate(document.get("derived", [])):
-        if "code" in node:
-            yield f"un predicado derivado con código: {_PYTHON}", node, f"derived[{i}]"
     for i, node in enumerate(document.get("durative_actions", [])):
         for part in ("condition", "effect"):
             for item, path in _walk(node.get(part, {}), f"durative_actions[{i}].{part}"):

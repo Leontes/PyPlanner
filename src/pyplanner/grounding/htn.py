@@ -63,6 +63,7 @@ from pyplanner.grounding.htn_control import (
     has_control,
 )
 from pyplanner.grounding.htn_points import POINTS, stored_points
+from pyplanner.grounding.htn_python import derived_facts
 from pyplanner.grounding.htn_windows import TimedFacts, timed_facts
 from pyplanner.grounding.numeric import NumExpr
 from pyplanner.grounding.task import GroundAction, GroundTask
@@ -433,6 +434,7 @@ def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGro
     code = PythonCode.of(domain, problem)
     if code is not None:
         code.compile()  # :PyInit se ejecuta siempre, como en SIADEX
+        domain, problem = derived_facts(domain, problem, code)
         problem = replace(problem, computed=code)
     builder = _Builder(domain, problem)
     return builder.build()

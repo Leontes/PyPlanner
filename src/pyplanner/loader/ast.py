@@ -715,15 +715,20 @@ class DerivedRule:
     esos valores de los parámetros. Si el predicado tiene varias reglas, basta con una. Los
     predicados derivados no aparecen en efectos ni en el estado inicial: su valor se deduce
     siempre de los demás hechos.
+
+    ``code`` (HPDL): el cuerpo de un derivado con código Python, tal como está escrito, en lugar
+    de la condición (que es entonces ``And(())``; ver :mod:`pyplanner.grounding.htn_python`).
     """
 
     predicate: str
     parameters: tuple[Parameter, ...]
     condition: Formula
+    code: str | None = None
 
     def __str__(self) -> str:
         head = " ".join([self.predicate, *(p.name for p in self.parameters)])
-        return f"(:derived ({head}) {self.condition})"
+        body = self.condition if self.code is None else f"{{{self.code}}}"
+        return f"(:derived ({head}) {body})"
 
 
 @dataclass(frozen=True)

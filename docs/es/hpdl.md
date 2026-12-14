@@ -7,8 +7,7 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
 Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
-Python, los derivados con código y el módulo `siadex` (ver
-[Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Python, el módulo `siadex` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -63,7 +62,7 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
 - **Tiempo** (acciones durativas con `between` y `at <expresión>`, ventanas
   `(between a and b [and every n] <átomo>)` en el estado inicial, fechas y `:customization`),
   **código Python** (`{ … }` y `:PyInit`) y **metadatos** (`:meta`). La fase 1 los lee
-  todos; la fase 2, casi todo el tiempo y, del código, las funciones y `:PyInit`.
+  todos; la fase 2, casi todo el tiempo y todo el código.
 
 ## Nombres
 
@@ -313,7 +312,8 @@ también, en un comentario por acción, las fechas en que empieza y acaba:
 Con `-f json`, el plan lleva además la descomposición (ver
 [Formato JSON](formato-json.md#plan-salida)).
 
-**Código Python.** Una función puede tener código, y `:PyInit`, código que se ejecuta antes:
+**Código Python.** Una función o un derivado pueden tener código, y `:PyInit`, código que se
+ejecuta antes:
 
 ```lisp
 (:PyInit { import math })
@@ -335,17 +335,41 @@ Con `-f json`, el plan lleva además la descomposición (ver
 - Se supone que el resultado solo depende de los argumentos: se calcula una vez por argumentos, al
   instanciar. Si una acción asigna la función, desde entonces vale lo asignado, como en SIADEX.
 
+Un derivado con código, como en SIADEX, recibe los argumentos ligados y, en lugar de cada variable
+libre, una lista vacía que rellena con sus valores:
+
+```lisp
+(:derived (vecino ?x ?y - casilla) {
+if ?x == "c1":
+    ?y.extend(["c2", "c3"])
+})
+(:task mover :parameters (?x - casilla)
+  (:method siguiente :precondition (! (vecino ?x ?y)) :tasks ((ir ?x ?y))))
+```
+
+- Con varias variables libres valen todas las combinaciones, en el orden de SIADEX: el último valor
+  de cada variable va primero (con `?y` = `[b, c]` y `?z` = `[d, e]`, salen b e, c e, b d y c d). Lo
+  que devuelve no cuenta.
+- Con todos los argumentos ligados, es cierto si lo que devuelve lo es (en SIADEX es siempre
+  falso).
+- Los valores que da tienen que ser objetos declarados del tipo del argumento: crear objetos no se
+  admite.
+- También se supone que solo depende de los argumentos. Antes de instanciar, se le llama de cada
+  forma en que se consulta (qué argumentos llegan ligados, de izquierda a derecha, como los evalúa
+  HPDL), y lo que da son hechos del estado inicial, en el orden en que salen: un corte se queda con
+  el primero, como en SIADEX.
+
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - del tiempo de HPDL, los instantes intermedios de una acción durativa (`(at 5 …)`,
   `(between at 2 and at 5 …)`);
-- del código Python, los derivados con código;
 - `(:achieve …)`, que el manual no explica y SIADEX no implementa;
 - las funciones de objetos;
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
+- el módulo `siadex` del código Python (`import siadex` da un error);
 - un instante guardado en una condición, en una duración, en el efecto de un `when` o en un dominio
   con efectos continuos, y la diferencia entre dos (`(- (fin P1) (inicio P1))`);
 - una variable numérica de `bind` solo se puede usar en la condición que la liga, después del

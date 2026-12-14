@@ -1,17 +1,21 @@
-"""El código Python de HPDL: ``:PyInit`` y las funciones con código."""
+"""El código Python de HPDL: ``:PyInit``, las funciones y los derivados con código."""
 
 import pickle
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from pyplanner.cli import main
 from pyplanner.errors import SchemaValidationError, SemanticError, UnsupportedFeatureError
+from pyplanner.grounding.grounder import ground
 from pyplanner.grounding.htn import ground_htn
+from pyplanner.grounding.htn_python import derived_facts
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.hpdl.python import PythonCode, PythonCodeError, PythonNotAllowedError
 from pyplanner.loader import load_domain, load_problem
+from pyplanner.loader.ast import Domain, Problem
 from pyplanner.pddl import parse_pddl
 from pyplanner.plan import Plan
 from pyplanner.planner import solve
@@ -195,12 +199,176 @@ def test_portfolio_with_code() -> None:
     assert result.plan is not None
 
 
-def test_derived_predicates_with_code_are_not_supported_yet() -> None:
-    text = (
-        CODIGO.replace("CONDICION", "()")
-        .replace("(:predicates (hecho))", "(:predicates (hecho) (listo ?x - obj))")
-        .replace("(:action probar", "(:derived (listo ?x - obj) { return 1 })\n  (:action probar")
-        .replace(":fluents", ":fluents :derived-predicates")
+DERIVADOS = """
+(define (domain derivados)
+  (:requirements :typing :htn-expansion :derived-predicates)
+  (:PyInit { LLAMADAS = [] })
+  (:types obj otro)
+  (:constants a b c d e - obj f - otro)
+  (:predicates (p ?x - obj) (vecino ?x ?y - obj) (positivo ?x - obj) (es-b ?x - obj)
+    (par ?x ?y ?z - obj) (hecho))
+  (:derived (vecino ?x ?y - obj) {
+LLAMADAS.append(("vecino", ?x))
+if ?x == "a":
+    VECINOS
+})
+  (:derived (positivo ?x - obj) {
+LLAMADAS.append(("positivo", ?x))
+return ?x == "a"
+})
+  (:derived (es-b ?x - obj) { return ?x == "b" })
+  (:derived (par ?x ?y ?z - obj) {
+?y.extend(["b", "c"])
+?z.extend(["d", "e"])
+return False  # con variables libres, no cuenta
+})
+  (:action marcar :parameters (?y - obj) :precondition () :effect (p ?y))
+  (:action juntar :parameters (?y ?z - obj) :precondition () :effect (hecho))
+  (:action ok :parameters (?x - obj) :precondition (positivo ?x) :effect (hecho))
+  (:task Vecinos :parameters ()
+    (:method m :precondition CONDICION :tasks ((marcar ?y))))
+  (:task Encadenar :parameters ()
+    (:method m :precondition ()
+      :tasks ((:inline (! (vecino a ?y)) ()) (:inline (es-b ?y) ()) (marcar ?y))))
+  (:task Pares :parameters ()
+    (:method m :precondition (! (par a ?y ?z)) :tasks ((juntar ?y ?z)))))
+"""
+
+
+def derivados(
+    tasks: str,
+    condition: str = "()",
+    vecinos: str = '?y.extend(["b", "c"])',
+    python: bool = True,
+) -> tuple[Domain, Problem]:
+    text = DERIVADOS.replace("CONDICION", condition).replace("VECINOS", vecinos)
+    domain = load_domain(parse_hpdl(text))
+    problem = load_problem(
+        parse_hpdl(
+            f"(define (problem uno) (:domain derivados) (:init (p c)) (:tasks-goal :tasks {tasks}))"
+        ),
+        domain,
     )
-    with pytest.raises(UnsupportedFeatureError, match="derivado con código"):
-        load_domain(parse_hpdl(text))
+    return domain, problem
+
+
+def resuelve_derivados(tasks: str, condition: str = "()") -> list[str]:
+    domain, problem = derivados(tasks, condition)
+    return resuelve(HTNTask.from_grounding(ground_htn(domain, problem, True)))
+
+
+@pytest.mark.parametrize(
+    ("tasks", "condition", "plan"),
+    [
+        # Las variables libres llegan como listas que el código rellena, y las ligaduras salen
+        # en el orden en que las da: un corte se queda con la primera.
+        ("((Vecinos))", "(! (vecino a ?y))", ["marcar b"]),
+        ("((Vecinos))", "(and (vecino a ?y) (p ?y))", ["marcar c"]),
+        ("((Vecinos))", "(vecino b ?y)", []),
+        # Con todo ligado, cierto o falso según lo que devuelve (en SIADEX, siempre falso).
+        ("((ok a))", "()", ["ok a"]),
+        ("((ok b))", "()", []),
+        # Lo que liga una inline está ligado en las siguientes.
+        ("((Encadenar))", "()", ["marcar b"]),
+        # Con varias libres, en el orden de SIADEX: el último valor de cada una va primero.
+        ("((Pares))", "()", ["juntar b e"]),
+    ],
+)
+def test_derived_predicates_with_code(tasks: str, condition: str, plan: list[str]) -> None:
+    assert resuelve_derivados(tasks, condition) == plan
+
+
+def test_derived_facts_and_calls() -> None:
+    domain, problem = derivados("((Vecinos) (Pares) (ok a))", "(! (vecino a ?y))")
+    code = PythonCode.of(domain, problem)
+    assert code is not None
+    domain, problem = derived_facts(domain, problem, code)
+    assert not domain.derived
+    facts = [str(atom) for atom in problem.init_order]
+    assert facts == [
+        "(p c)",
+        "(positivo a)",
+        "(vecino a b)",
+        "(vecino a c)",
+        "(es-b b)",  # en Encadenar, aunque no se use
+        "(par a b e)",
+        "(par a c e)",
+        "(par a b d)",
+        "(par a c d)",
+    ]
+    # Se llama con lo que llega ligado: los parámetros de la acción, para cada objeto de su
+    # tipo, y la constante a.
+    calls = [("positivo", x) for x in "abcde"] + [("vecino", "a")]
+    assert code._compiled()["LLAMADAS"] == calls
+
+
+def test_derived_combinations() -> None:
+    derived = {
+        "t": (("?x", "?y", "?z"), "?x += [1, 2]\n?y += [3, 4]\n?z += [5, 6]"),
+        "u": (("?x", "?y"), "?x.append(1)"),
+    }
+    code = PythonCode({}, derived=derived)
+    assert code.call_derived("t", (None, None, None)) == [
+        (1, 4, 6),
+        (2, 4, 6),
+        (1, 3, 6),
+        (2, 3, 6),
+        (1, 4, 5),
+        (2, 4, 5),
+        (1, 3, 5),
+        (2, 3, 5),
+    ]
+    assert code.call_derived("u", (None, None)) == []  # ?y no tiene ningún valor
+
+
+@pytest.mark.parametrize(
+    ("vecinos", "error"),
+    [
+        ('?y.append("zeta")', r"'zeta', que no es un objeto declarado \(crear objetos"),
+        ("?y.append(3)", "3, que no es un objeto declarado"),
+        ('?y.append("f")', "'f', que no es de tipo obj"),
+        ('raise ValueError("mal")', r"\(vecino a \?\) falla: ValueError: mal"),
+    ],
+)
+def test_derived_code_errors(vecinos: str, error: str) -> None:
+    domain, problem = derivados("((Vecinos))", "(vecino a ?y)", vecinos)
+    with pytest.raises(PythonCodeError, match=error):
+        ground_htn(domain, problem, True)
+
+
+def test_derived_code_that_does_not_give_a_truth_value() -> None:
+    domain, problem = derivados("((ok a))")
+    domain = replace(
+        domain,
+        derived=tuple(
+            replace(r, code="return ?x") if r.predicate == "positivo" else r for r in domain.derived
+        ),
+    )
+    with pytest.raises(PythonCodeError, match=r"\(positivo a\) devuelve str"):
+        ground_htn(domain, problem, True)
+
+
+def test_derived_code_only_runs_if_asked() -> None:
+    domain, problem = derivados("((Vecinos))", "(vecino a ?y)")
+    with pytest.raises(PythonNotAllowedError, match="código en vecino, positivo, es-b…"):
+        ground_htn(domain, problem)
+
+
+def test_derived_with_and_without_code() -> None:
+    text = DERIVADOS.replace("CONDICION", "()").replace(
+        "  (:action marcar", "  (:derived (vecino ?x ?y - obj) (p ?x))\n  (:action marcar"
+    )
+    domain = load_domain(parse_hpdl(text))
+    problem = load_problem(
+        parse_hpdl("(define (problem uno) (:domain derivados) (:tasks-goal :tasks ((Vecinos))))"),
+        domain,
+    )
+    with pytest.raises(UnsupportedFeatureError, match="reglas con código y sin él: vecino"):
+        ground_htn(domain, problem, True)
+
+
+def test_derived_code_is_only_for_the_hierarchical_search() -> None:
+    # El instanciador clásico no lo tomaría por siempre cierto: da un error.
+    domain, problem = derivados("((Vecinos))", "(vecino a ?y)")
+    with pytest.raises(UnsupportedFeatureError, match="'vecino' tiene código Python"):
+        ground(domain, problem)
