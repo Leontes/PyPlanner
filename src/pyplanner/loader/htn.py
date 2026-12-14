@@ -76,14 +76,10 @@ def check_supported(ctx: "_Context", document: JSON) -> None:
 
 
 def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:
-    if "pyinit" in document:
-        yield f":PyInit: {_PYTHON}", document, "pyinit"
     for i, node in enumerate(document.get("types", [])):
         if isinstance(node.get("parent"), list):
             yield "la herencia múltiple de tipos", node, f"types[{i}].parent"
     for i, node in enumerate(document.get("functions", [])):
-        if "code" in node:
-            yield f"una función con código: {_PYTHON}", node, f"functions[{i}]"
         if "type" in node:
             yield "una función de objetos en HPDL", node, f"functions[{i}]"
     for i, node in enumerate(document.get("derived", [])):

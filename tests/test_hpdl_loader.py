@@ -275,11 +275,6 @@ def test_domain_errors(text: str, error: type[Exception], message: str) -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda t: t.replace("(:types", "(:PyInit { x = 1 }) (:types"), "PyInit"),
-        (
-            lambda t: t.replace("(tiempo-total))", "(tiempo-total) (doble ?n) { return ?n })"),
-            "código",
-        ),
         (
             lambda t: t.replace("Torno - máquina", "Torno - (either máquina pieza)"),
             "herencia múltiple",

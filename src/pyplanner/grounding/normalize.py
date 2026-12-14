@@ -153,7 +153,7 @@ class Normalizer:
         self.static_predicates = static_predicates
         self.static_facts = static_facts
         self.static_functions = static_functions
-        self.static_values: Mapping[Fact, float] = static_values or {}
+        self.static_values: Mapping[Fact, float] = {} if static_values is None else static_values
         # Cada hecho (y término de función) se guarda una sola vez: los candidatos de una
         # tarea grande comparten unos pocos cientos de hechos, y con una tupla por candidato
         # eran la mitad de la memoria del grounding.

@@ -7,7 +7,7 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
 [Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
-action are missing, and Python code is left out (see
+action are missing, and of Python code, derived predicates with code and the `siadex` module (see
 [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
@@ -64,7 +64,7 @@ what SIADEX does, except where SIADEX has bugs, where it follows the manual or P
 - **Time** (durative actions with `between` and `at <expression>`, windows
   `(between a and b [and every n] <atom>)` in the initial state, dates and `:customization`),
   **Python code** (`{ … }` and `:PyInit`) and **metadata** (`:meta`). Phase 1 reads all of them;
-  phase 2, almost all of time, and not the code.
+  phase 2, almost all of time and, of the code, functions and `:PyInit`.
 
 ## Names
 
@@ -315,12 +315,35 @@ gives, in one comment per action, the dates when it starts and ends:
 With `-f json`, the plan also carries the decomposition (see
 [JSON format](json-format.md#plan-output)).
 
+**Python code.** A function can have code, and `:PyInit`, code that runs before:
+
+```lisp
+(:PyInit { import math })
+(:functions (distancia ?x1 ?y1 ?x2 ?y2) { return math.hypot(?x2 - ?x1, ?y2 - ?y1) })
+(:action ir :parameters (?a ?b - sitio)
+  :precondition (< (distancia 0 0 3 4) 6) …)
+```
+
+- It is arbitrary code of the domain, so it only runs if asked: `solve --python`, or `python=True`
+  in the API. Without that, a task with code gives an error that says so. Reading the file
+  (`parse`, `check`) never runs it.
+- As in SIADEX, the body is wrapped in `def distancia(x1, y1, x2, y2):` and the `?` outside strings
+  are removed. Objects arrive as strings, with their declared name, and numbers as `float`; the
+  arguments are objects, variables or numbers, not other functions. It has to return a number or a
+  boolean.
+- It is Python 3 (SIADEX uses Python 2.7: what was written for it may need changes). If the code
+  fails or does not give a number, `solve` stops with an error that says which function and with
+  which arguments (SIADEX warns and gives 0).
+- The result is assumed to depend only on the arguments: it is computed once per arguments, when
+  grounding. If an action assigns the function, from then on it is worth what was assigned, as in
+  SIADEX.
+
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - of HPDL time, the intermediate instants of a durative action (`(at 5 …)`,
   `(between at 2 and at 5 …)`);
-- Python code: functions and derived predicates with code, and `:PyInit`;
+- of Python code, derived predicates with code;
 - `(:achieve …)`, which the manual does not explain and SIADEX does not implement;
 - object functions;
 - multiple type inheritance (`a - (either b c)`).

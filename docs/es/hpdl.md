@@ -6,8 +6,9 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y el código
-Python queda fuera (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
+Python, los derivados con código y el módulo `siadex` (ver
+[Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -62,7 +63,7 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
 - **Tiempo** (acciones durativas con `between` y `at <expresión>`, ventanas
   `(between a and b [and every n] <átomo>)` en el estado inicial, fechas y `:customization`),
   **código Python** (`{ … }` y `:PyInit`) y **metadatos** (`:meta`). La fase 1 los lee
-  todos; la fase 2, casi todo el tiempo, y no el código.
+  todos; la fase 2, casi todo el tiempo y, del código, las funciones y `:PyInit`.
 
 ## Nombres
 
@@ -312,12 +313,34 @@ también, en un comentario por acción, las fechas en que empieza y acaba:
 Con `-f json`, el plan lleva además la descomposición (ver
 [Formato JSON](formato-json.md#plan-salida)).
 
+**Código Python.** Una función puede tener código, y `:PyInit`, código que se ejecuta antes:
+
+```lisp
+(:PyInit { import math })
+(:functions (distancia ?x1 ?y1 ?x2 ?y2) { return math.hypot(?x2 - ?x1, ?y2 - ?y1) })
+(:action ir :parameters (?a ?b - sitio)
+  :precondition (< (distancia 0 0 3 4) 6) …)
+```
+
+- Es código arbitrario del dominio, así que solo se ejecuta si se pide: `solve --python`, o
+  `python=True` en la API. Sin eso, una tarea con código da un error que lo dice. Leer el fichero
+  (`parse`, `check`) nunca lo ejecuta.
+- Como en SIADEX, el cuerpo se envuelve en `def distancia(x1, y1, x2, y2):` y se quitan los `?`
+  fuera de las cadenas. Los objetos llegan como cadenas, con su nombre declarado, y los números,
+  como `float`; los argumentos son objetos, variables o números, no otras funciones. Tiene que
+  devolver un número o un booleano.
+- Es Python 3 (SIADEX usa Python 2.7: lo escrito para él puede necesitar retoques). Si el código
+  falla o no da un número, `solve` para con un error que dice qué función y con qué argumentos
+  (SIADEX avisa y da 0).
+- Se supone que el resultado solo depende de los argumentos: se calcula una vez por argumentos, al
+  instanciar. Si una acción asigna la función, desde entonces vale lo asignado, como en SIADEX.
+
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - del tiempo de HPDL, los instantes intermedios de una acción durativa (`(at 5 …)`,
   `(between at 2 and at 5 …)`);
-- el código Python: funciones y derivados con código, y `:PyInit`;
+- del código Python, los derivados con código;
 - `(:achieve …)`, que el manual no explica y SIADEX no implementa;
 - las funciones de objetos;
 - la herencia múltiple de tipos (`a - (either b c)`).

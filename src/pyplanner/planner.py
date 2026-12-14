@@ -90,6 +90,7 @@ def solve(
     time_limit: float | None = None,
     memory_limit: float | None = None,
     delta: float | None = None,
+    python: bool = False,
 ) -> PlanningResult:
     """Resuelve una tarea con una configuración o, si hay varias, con un portfolio paralelo.
 
@@ -110,6 +111,8 @@ def solve(
             memoria disponible, para que una búsqueda larga nunca agote la de la máquina.
             Las configuraciones con ``max_memory`` propio lo conservan.
         delta: paso de tiempo de las tareas con procesos y eventos.
+        python: si se puede ejecutar el código Python de una tarea HPDL (ver
+            :mod:`pyplanner.hpdl.python`). Sin él, una tarea con código da un error.
 
     Si es HPDL, la búsqueda es jerárquica (:mod:`pyplanner.grounding.htn_task`), y el plan
     lleva su descomposición.
@@ -123,7 +126,7 @@ def solve(
     start = time.perf_counter()
     task: GroundTask
     if domain.language == "hpdl" or problem.language == "hpdl":
-        task = HTNTask.from_grounding(ground_htn(domain, problem))
+        task = HTNTask.from_grounding(ground_htn(domain, problem, python))
     else:
         task = ground(domain, problem, delta)
     grounding_time = time.perf_counter() - start

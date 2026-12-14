@@ -14,8 +14,8 @@ varios si se declaró con ``(either ...)``. Sin ``:typing``, todo es de tipo ``o
 raíz de la jerarquía.
 """
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -728,10 +728,16 @@ class DerivedRule:
 
 @dataclass(frozen=True)
 class Function:
-    """Declaración de una función numérica: nombre y parámetros con tipo."""
+    """Declaración de una función numérica: nombre y parámetros con tipo.
+
+    ``code`` (HPDL): el cuerpo de una función con código Python, tal como está escrito (ver
+    :mod:`pyplanner.hpdl.python`). Sus argumentos pueden ser números, que van en el término
+    como constantes con el número escrito.
+    """
 
     name: str
     parameters: tuple[Parameter, ...] = ()
+    code: str | None = None
 
     @property
     def arity(self) -> int:
@@ -942,6 +948,9 @@ class Domain:
     language: str = "pddl"
     #: Grafía declarada de los nombres que no la tienen en minúsculas (HPDL).
     spelling: tuple[tuple[str, str], ...] = ()
+    #: ``(:PyInit { … })`` (HPDL): código Python que se ejecuta una vez, antes que el de las
+    #: funciones.
+    pyinit: str | None = None
 
     @cached_property
     def preference_names(self) -> frozenset[str]:
@@ -1084,3 +1093,11 @@ class Problem:
     #: HPDL: las ventanas del estado inicial, y el calendario de ``:customization``.
     windows: tuple[TimeWindow, ...] = ()
     calendar: Calendar = Calendar()
+    #: HPDL: ``(:PyInit { … })`` del problema, que se ejecuta después del del dominio.
+    pyinit: str | None = None
+    #: Los valores que da el código de las funciones con código (HPDL): un término instanciado
+    #: (función y argumentos) da su valor (ver :class:`pyplanner.hpdl.python.PythonCode`). Lo
+    #: pone la búsqueda jerárquica cuando se pide ejecutar el código.
+    computed: Mapping[tuple[str, tuple[str, ...]], float] | None = field(
+        default=None, compare=False, repr=False
+    )

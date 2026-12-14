@@ -38,6 +38,7 @@ construcción tenga su requisito) lo comprueba la fase 2.
 import re
 from difflib import get_close_matches
 from pathlib import Path
+from typing import Any
 
 from pyplanner.errors import PDDLSyntaxError
 from pyplanner.hpdl.requirements import HPDL_REQUIREMENTS
@@ -891,6 +892,20 @@ class _HPDLParser(_Parser):
             node = {"op": "release", "arg": self._atom(self._list(inner.items[1], "un átomo"))}
             return self._with_loc(node, effect)
         return super()._effect(expr, conditional=conditional, context=context)
+
+    def _fluent(self, expr: SList) -> JSONDict:
+        """Como en PDDL, y también con números como argumentos (en SIADEX, los de una función
+        con código Python, como ``(doble 21)``)."""
+        if not expr.items:
+            raise PDDLSyntaxError("función vacía", expr.location)
+        name = self._name(expr.items[0], "el nombre de la función")
+        args: list[Any] = []
+        for item in expr.items[1:]:
+            if isinstance(item, Name) and _NUMBER.match(item.value):
+                args.append(float(item.value))
+            else:
+                args.append(self._term(item))
+        return self._with_loc({"op": "fluent", "function": name, "args": args}, expr)
 
     def _expression(self, expr: SExpr) -> JSONDict:
         """Como en PDDL, más ``(:abs x)``, ``(:sqrt x)``, ``(:pow x y)`` y variables (las que

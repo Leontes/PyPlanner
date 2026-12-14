@@ -24,7 +24,7 @@ PDDL_DOMAIN = """
 @pytest.mark.parametrize("locations", [True, False])
 def test_hpdl_documents_follow_the_schema(text: str, locations: bool) -> None:
     document = parse_hpdl(text, "f.hpdl", locations=locations)
-    assert document["version"] == SCHEMA_VERSION == 10
+    assert document["version"] == SCHEMA_VERSION == 11
     validate_document(document)
 
 
@@ -81,9 +81,9 @@ def test_each_language_needs_its_goal() -> None:
 
 
 def test_loader_rejects_what_is_not_supported_yet() -> None:
-    # El ejemplo usa :PyInit (código Python): cumple el esquema, pero la fase 2 todavía no
-    # lo carga.
-    with pytest.raises(UnsupportedFeatureError, match=":PyInit"):
+    # El ejemplo usa una función de objetos: cumple el esquema, pero la fase 2 todavía no la
+    # carga.
+    with pytest.raises(UnsupportedFeatureError, match="función de objetos"):
         load_domain(parse_hpdl(DOMAIN))
 
 

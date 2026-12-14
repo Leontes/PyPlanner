@@ -27,7 +27,7 @@ planner: compound tasks, methods and task networks. It solves them with a hierar
 progression search that follows SIADEX's search control (method cut, cut and `:sortby` in
 formulas, `:random`), and the plan comes with its decomposition. It accepts almost all of
 HPDL time (durative actions, constraints in the networks, windows, dates and instants stored in
-functions), but not Python code yet ([HPDL](docs/en/hpdl.md)).
+functions) and, if asked, runs the functions with Python code ([HPDL](docs/en/hpdl.md)).
 
 ## Features
 

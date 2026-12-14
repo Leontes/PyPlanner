@@ -198,7 +198,8 @@ def load_domain(document: JSON) -> Domain:
     for i, node in enumerate(document.get("functions", [])):
         path = f"functions[{i}]"
         name = fold(node["name"])
-        functions[name] = Function(name, ctx.parameters(node.get("parameters", []), path))
+        parameters = ctx.parameters(node.get("parameters", []), path)
+        functions[name] = Function(name, parameters, node.get("code"))
 
     # Dominio provisional (sin acciones) para consultar la jerarquía de tipos al comprobar.
     ctx.domain = Domain(fold(document["name"]), requirements, types, constants, (), ())
@@ -278,6 +279,7 @@ def load_domain(document: JSON) -> Domain:
         customization=tuple(_customization(document).items()),
         language="hpdl" if hpdl else "pddl",
         spelling=_spelling(document),
+        pyinit=document.get("pyinit"),
     )
 
 
@@ -427,6 +429,7 @@ def load_problem(document: JSON, domain: Domain) -> Problem:
         init_order=tuple(init) if hpdl else (),
         windows=tuple(windows),
         calendar=dates,
+        pyinit=document.get("pyinit"),
     )
 
 
@@ -934,6 +937,30 @@ class _Context:
                 node,
                 path,
             )
+        if function.code is not None and any(isinstance(arg, Mapping) for arg in args):
+            self.fail(
+                f"un argumento de '{name}', que tiene código Python, tiene que ser un objeto, una "
+                "variable o un número",
+                node,
+                path,
+            )
+        if any(not isinstance(arg, str) for arg in args):
+            if function.code is None:
+                self.fail(
+                    f"un número solo puede ser argumento de una función con código Python, y "
+                    f"'{name}' no lo tiene",
+                    node,
+                    path,
+                )
+            # El número va como una constante con el número escrito: no hay objetos que se
+            # llamen así (un nombre empieza por una letra).
+            terms = tuple(
+                self.term(fold(arg), node, path, scope)
+                if isinstance(arg, str)
+                else Constant(_number_name(arg))
+                for arg in args
+            )
+            return FluentTerm(name, terms)
         terms = tuple(self.term(fold(arg), node, path, scope) for arg in args)
         self.check_argument_types(name, terms, function.parameters, scope, node, path)
         return FluentTerm(name, terms)
@@ -1313,6 +1340,11 @@ class _Context:
         if name not in scope.objects:
             self.fail(f"objeto o constante '{name}' no declarado", node, path)
         return Constant(name)
+
+
+def _number_name(value: float) -> str:
+    """El nombre de la constante de un argumento numérico: el número, sin ``.0`` si es entero."""
+    return str(int(value)) if value == int(value) else repr(value)
 
 
 #: Momento de cada operador temporal del JSON.

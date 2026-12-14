@@ -37,6 +37,7 @@ los predicados que aparecen dentro de alguno (:attr:`~pyplanner.grounding.htn_ta
 Fuera de un corte, el orden de las ligaduras solo ordena los sucesores.
 """
 
+from collections import ChainMap
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
@@ -248,10 +249,14 @@ class Control:
             (term.function, tuple(cast(Constant, arg).name for arg in term.args)): i
             for i, term in enumerate(task.variables)
         }
-        self.static_values = {
+        written = {
             (term.function, tuple(cast(Constant, arg).name for arg in term.args)): value
             for term, value in problem.values
         }
+        computed = problem.computed  # las funciones con código (HPDL)
+        self.static_values: Mapping[tuple[str, tuple[str, ...]], float] = (
+            written if computed is None else ChainMap(written, cast(Any, computed))
+        )
         declared = [(o.name, o.types) for o in (*domain.constants, *problem.objects)]
         self.objects: dict[tuple[str, ...], tuple[str, ...]] = {}
         evaluated = [c.formula for c in self.formulas.values()]

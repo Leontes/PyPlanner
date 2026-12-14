@@ -16,7 +16,7 @@ from jsonschema.exceptions import ValidationError, best_match
 from pyplanner.errors import SchemaValidationError
 
 #: Versión más reciente del formato JSON que genera y acepta el planificador.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 #: Lo que solo puede aparecer en un documento HPDL (``"language": "hpdl"``): secciones del
 #: documento, operadores y claves de cualquier nodo.
@@ -91,6 +91,8 @@ def _hpdl_construct(document: dict[str, Any]) -> tuple[str, str] | None:
             return "una variable con tipo dentro de un literal", path
         if isinstance(node.get("parent"), list):
             return "la herencia múltiple de tipos", path
+        if node.get("op") == "fluent" and any(not isinstance(a, str | dict) for a in node["args"]):
+            return "un número como argumento de una función", path
         for key in _HPDL_KEYS:
             if key in node:
                 return f"la clave '{key}'", path

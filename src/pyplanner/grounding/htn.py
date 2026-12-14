@@ -75,6 +75,7 @@ from pyplanner.grounding.temporal import (
     timed_literal_actions,
 )
 from pyplanner.grounding.windows import Windows
+from pyplanner.hpdl.python import PythonCode, require_permission
 from pyplanner.loader.ast import (
     END,
     START,
@@ -417,14 +418,22 @@ class HTNGrounding:
         return action.index not in self.instances and action.index not in self.inlines
 
 
-def ground_htn(domain: Domain, problem: Problem) -> HTNGrounding:
-    """Instancia una tarea HPDL para la búsqueda jerárquica.
+def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGrounding:
+    """Instancia una tarea HPDL para la búsqueda jerárquica. ``python``: si se puede ejecutar
+    su código Python (ver :mod:`pyplanner.hpdl.python`).
 
     Raises:
         UnsupportedFeatureError: si usa algo que la búsqueda jerárquica todavía no admite.
+        PythonNotAllowedError: si tiene código Python y no se puede ejecutar.
+        PythonCodeError: si su código falla.
     """
     if problem.tasks_goal is None:
         raise UnsupportedFeatureError("el problema no tiene red objetivo")
+    require_permission(domain, problem, python)
+    code = PythonCode.of(domain, problem)
+    if code is not None:
+        code.compile()  # :PyInit se ejecuta siempre, como en SIADEX
+        problem = replace(problem, computed=code)
     builder = _Builder(domain, problem)
     return builder.build()
 

@@ -118,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="paso de tiempo de las tareas con procesos y eventos (PDDL+; por defecto, 1)",
     )
+    solve_cmd.add_argument(
+        "--python",
+        action="store_true",
+        help="ejecuta el código Python del dominio (HPDL), si lo tiene: es código arbitrario",
+    )
     solve_cmd.add_argument("--batch-size", type=int, help="tamaño de lote de evaluación")
     solve_cmd.add_argument(
         "--device",
@@ -263,6 +268,7 @@ def _solve(args: argparse.Namespace) -> int:
             time_limit=args.time_limit,
             memory_limit=args.memory_limit,
             delta=args.delta,
+            python=args.python,
         )
     except MemoryError:
         limit = "" if total is None else f" ({total:.0f} MB)"

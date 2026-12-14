@@ -196,7 +196,7 @@ class _Setup(NamedTuple):
     fluent_predicates: frozenset[str]
     init: set[Fact]
     targeted: frozenset[str]
-    initial_values: dict[Fact, float]
+    initial_values: Mapping[Fact, float]
     normalizer: Normalizer
 
 
@@ -214,15 +214,39 @@ def _prepare(domain: Domain, problem: Problem, extra_targeted: frozenset[str]) -
         for effect in _numeric_effects(action.effect)
     )
     static_functions = frozenset(f.name for f in domain.functions) - targeted
-    initial_values = {(t.function, _args(t)): v for t, v in problem.values}
+    initial_values: Mapping[Fact, float] = {(t.function, _args(t)): v for t, v in problem.values}
+    static_values: Mapping[Fact, float] = {
+        k: v for k, v in initial_values.items() if k[0] in static_functions
+    }
+    if problem.computed is not None:  # las funciones con código (HPDL)
+        initial_values = _Values(initial_values, problem.computed)
+        static_values = _Values(static_values, problem.computed)
     normalizer = Normalizer(
         universe.objects_of,
         static_predicates,
         frozenset(f for f in init_facts if f[0] in static_predicates),
         static_functions,
-        {k: v for k, v in initial_values.items() if k[0] in static_functions},
+        static_values,
     )
     return _Setup(universe, fluent_predicates, init_facts, targeted, initial_values, normalizer)
+
+
+class _Values(Mapping[Fact, float]):
+    """Los valores escritos y, si no lo están, los que da el código de una función (HPDL)."""
+
+    def __init__(self, written: Mapping[Fact, float], computed: Mapping[Fact, float]) -> None:
+        self.written = written
+        self.computed = computed
+
+    def __getitem__(self, key: Fact) -> float:
+        value = self.written.get(key)
+        return self.computed[key] if value is None else value
+
+    def __iter__(self) -> Iterator[Fact]:
+        return iter(self.written)
+
+    def __len__(self) -> int:
+        return len(self.written)
 
 
 def _schemas(domain: Domain) -> list["_Schema"]:

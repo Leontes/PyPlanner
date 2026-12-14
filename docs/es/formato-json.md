@@ -1,4 +1,4 @@
-# Formato JSON de entrada (versión 10)
+# Formato JSON de entrada (versión 11)
 
 [English](../en/json-format.md) · **Español**
 
@@ -37,8 +37,10 @@ fichero PDDL ──(fase 1: pyplanner.pddl)──► JSON ──(fase 2: pyplann
   - v8: HPDL, el lenguaje jerárquico de SIADEX, en documentos con `"language": "hpdl"` (ver
     [HPDL](#hpdl-v8));
   - v9: planes jerárquicos, con su descomposición;
-  - v10 (actual): `maintain` y `release` en los efectos de una acción durativa, y las fechas de
-    los pasos de un plan con calendario.
+  - v10: `maintain` y `release` en los efectos de una acción durativa, y las fechas de los pasos
+    de un plan con calendario;
+  - v11 (actual): números como argumentos de una función, en HPDL (los de las funciones con
+    código Python, como `(doble 21)`).
 
   Cada versión solo **añade** construcciones, así que un documento v1 sigue siendo
   válido.
@@ -439,6 +441,7 @@ tareas, también las de los bloques que tiene dentro: `{"variable": "start" | "e
 
 - `functions` y `derived` pueden llevar `code`, su código Python. Un derivado con código no
   tiene `condition`.
+- Desde la v11, un argumento de una función puede ser un número (`"args": [21]`).
 - `actions` y `durative_actions` pueden llevar `meta`.
 - Un tipo puede tener varios supertipos (`"parent": ["b", "c"]`).
 
