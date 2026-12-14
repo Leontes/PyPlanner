@@ -14,10 +14,14 @@ derivado.
 
 Los valores que da tienen que ser objetos declarados del tipo del argumento: crear objetos no se
 admite.
+
+Los que leen el estado (``siadex.get_lunifiers``) no son puros: los evalúa el control de la
+búsqueda (:mod:`pyplanner.grounding.htn_control`), así que aquí solo se quitan de los derivados,
+y se comprueba que no estén donde todavía no se admiten.
 """
 
-from collections.abc import Iterable, Mapping
-from dataclasses import replace
+from collections.abc import Container, Iterable, Iterator
+from dataclasses import fields, is_dataclass, replace
 from itertools import product
 
 from pyplanner.errors import UnsupportedFeatureError
@@ -42,9 +46,11 @@ from pyplanner.loader.ast import (
     Network,
     Not,
     Or,
+    Parallel,
     Permutation,
     Preference,
     Problem,
+    Sequence,
     SortBy,
     TaskCall,
     TimedCondition,
@@ -78,26 +84,29 @@ def derived_facts(domain: Domain, problem: Problem, code: PythonCode) -> tuple[D
             "todavía no se admite que un derivado tenga reglas con código y sin él: "
             f"{', '.join(sorted(mixed))}"
         )
-    patterns = _Patterns(frozenset(rules))
+    _check_reading(domain, problem, code.impure & rules.keys())
+    patterns = _Patterns(frozenset(rules) - code.impure)
     patterns.collect(domain, problem)
     types = {o.name: o.types for o in (*domain.constants, *problem.objects)}
     order = list(problem.init_order)
     init = set(problem.init)
     for name, args in patterns.found:
         parameters = rules[name].parameters
+        allowed = [
+            frozenset(o for o, own in types.items() if domain.is_subtype(own, p.types))
+            for p in parameters
+        ]
         choices = [
-            [o for o, own in types.items() if domain.is_subtype(own, p.types)]
-            if arg == ANY
-            else [arg]
-            for arg, p in zip(args, parameters, strict=True)
+            [o for o in types if o in objects] if arg == ANY else [arg]
+            for arg, objects in zip(args, allowed, strict=True)
         ]
         for call in product(*choices):
             for values in code.call_derived(name, call):
                 atom = Atom(
                     name,
                     tuple(
-                        Constant(_object(value, types, domain, p.types, name))
-                        for value, p in zip(values, parameters, strict=True)
+                        Constant(declared_object(value, types, objects, p.types, name))
+                        for value, objects, p in zip(values, allowed, parameters, strict=True)
                     ),
                 )
                 if atom not in init:
@@ -107,25 +116,73 @@ def derived_facts(domain: Domain, problem: Problem, code: PythonCode) -> tuple[D
     return domain, replace(problem, init=frozenset(init), init_order=tuple(order))
 
 
-def _object(
+def declared_object(
     value: object,
-    types: Mapping[str, tuple[str, ...]],
-    domain: Domain,
+    declared: Container[str],
+    allowed: Container[str],
     of: tuple[str, ...],
     name: str,
 ) -> str:
-    """El objeto que da el código del derivado ``name`` para un argumento de tipo ``of``."""
+    """El objeto que da el código del derivado ``name`` para un argumento de tipo ``of``, cuyos
+    objetos son ``allowed``.
+
+    Raises:
+        PythonCodeError: si no es un objeto declarado (``declared``) de ese tipo.
+    """
     found = fold(value) if isinstance(value, str) else None
-    if found is None or found not in types:
+    if found is None or found not in declared:
         raise PythonCodeError(
             f"el derivado '{name}' da {value!r}, que no es un objeto declarado (crear objetos no "
             "se admite)"
         )
-    if not domain.is_subtype(types[found], of):
+    if found not in allowed:
         raise PythonCodeError(
             f"el derivado '{name}' da '{value}', que no es de tipo {' | '.join(of)}"
         )
     return found
+
+
+def _check_reading(domain: Domain, problem: Problem, names: frozenset[str]) -> None:
+    """Los derivados ``names``, que leen el estado, solo pueden estar en las precondiciones de
+    las acciones y los métodos y en las condiciones de las inlines.
+
+    Raises:
+        UnsupportedFeatureError: si hay alguno en otro sitio.
+    """
+    if not names:
+        return
+    places: list[object] = [a.effect for a in domain.actions]
+    places += [*domain.durative_actions, problem.goal]
+    places += [r.condition for r in domain.derived if r.code is None]
+    networks = [m.network for task in domain.tasks for m in task.methods]
+    if problem.tasks_goal is not None:
+        networks.append(problem.tasks_goal)
+    places += [inline.effect for network in networks for inline in _inlines(network)]
+    for node in _nodes(places):
+        if isinstance(node, Atom) and node.predicate in names:
+            raise UnsupportedFeatureError(
+                f"todavía no se admite el derivado '{node.predicate}', que lee el estado "
+                "(siadex.get_lunifiers), fuera de las precondiciones de las acciones y los "
+                "métodos y de las condiciones de las inlines"
+            )
+
+
+def _inlines(network: Network) -> Iterator[Inline]:
+    if isinstance(network, Inline):
+        yield network
+    elif isinstance(network, Sequence | Parallel | Permutation):
+        for child in network.children:
+            yield from _inlines(child)
+
+
+def _nodes(node: object) -> Iterator[object]:
+    if isinstance(node, tuple | list):
+        for item in node:
+            yield from _nodes(item)
+    elif is_dataclass(node) and not isinstance(node, type):
+        yield node
+        for item in fields(node):
+            yield from _nodes(getattr(node, item.name))
 
 
 class _Patterns:
@@ -234,4 +291,4 @@ def _variables(args: Iterable[object]) -> Bound:
     return frozenset(arg.name for arg in args if isinstance(arg, Variable))
 
 
-__all__ = ["derived_facts"]
+__all__ = ["declared_object", "derived_facts"]

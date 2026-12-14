@@ -372,3 +372,187 @@ def test_derived_code_is_only_for_the_hierarchical_search() -> None:
     domain, problem = derivados("((Vecinos))", "(vecino a ?y)")
     with pytest.raises(UnsupportedFeatureError, match="'vecino' tiene código Python"):
         ground(domain, problem)
+
+
+LEE = """
+(define (domain lee)
+  (:requirements :typing :htn-expansion :fluents :derived-predicates :durative-actions
+    :conditional-effects :negative-preconditions)
+  (:PyInit { PYINIT })
+  (:types obj)
+  (:constants Alfa b c - obj)
+  (:predicates (p ?x - obj) (hecho) (otro ?x ?y - obj))
+  (:functions
+    (cuenta) {
+import siadex
+return len(siadex.get_lunifiers(("p", None)))
+}
+    (oculta) { return ayuda() }
+    (version) {
+import siadex
+return siadex.ver().startswith("PyPlanner")
+}
+    (total))
+  (:derived (otro ?x ?y - obj) {
+import siadex
+for (z,) in siadex.get_lunifiers(("p", None)):
+    if z != ?x:
+        ?y.append(z)
+})
+  ACCION
+  (:action marcar :parameters (?y - obj) :precondition () :effect (p ?y))
+  (:task Leer :parameters () (:method m :precondition () :tasks RED)))
+"""
+
+
+def lee(
+    accion: str = "",
+    red: str = "((x))",
+    init: str = "(p Alfa) (p c)",
+    pyinit: str = "pass",
+) -> list[str]:
+    text = LEE.replace("ACCION", accion).replace("RED", red).replace("PYINIT", pyinit)
+    domain = load_domain(parse_hpdl(text))
+    problem = load_problem(
+        parse_hpdl(
+            f"(define (problem uno) (:domain lee) (:init {init} (= (total) 0))"
+            " (:tasks-goal :tasks ((Leer))))"
+        ),
+        domain,
+    )
+    return resuelve(HTNTask.from_grounding(ground_htn(domain, problem, True)))
+
+
+def accion(precondition: str = "()", effect: str = "(hecho)") -> str:
+    return f"(:action x :parameters () :precondition {precondition} :effect {effect})"
+
+
+@pytest.mark.parametrize(
+    ("accion_", "red", "init", "plan"),
+    [
+        # Lo que lee el estado se evalúa en la búsqueda, en el estado de cada momento (en
+        # SIADEX, get_lunifiers devuelve una tupla vacía).
+        (accion("(= (cuenta) 2)"), "((x))", "(p Alfa) (p c)", ["x"]),
+        (accion("(= (cuenta) 2)"), "((x))", "(p Alfa)", []),
+        (accion("(= (cuenta) 2)"), "((marcar b) (x))", "(p Alfa)", ["marcar b", "x"]),
+        (accion("(not (> (cuenta) 1))"), "((x))", "(p Alfa) (p c)", []),
+        (accion("(not (> (cuenta) 1))"), "((x))", "(p Alfa)", ["x"]),
+        (accion("(and (bind ?v (cuenta)) (> ?v 1))"), "((x))", "(p Alfa) (p c)", ["x"]),
+        (accion("(= (version) 1)"), "((x))", "", ["x"]),
+        # Un derivado que lee el estado: en un método, en una inline y en una acción.
+        ("", "((:inline (otro Alfa ?y) ()) (marcar ?y))", "(p Alfa) (p c)", ["marcar c"]),
+        ("", "((:inline (otro Alfa ?y) ()) (marcar ?y))", "(p Alfa)", []),
+        (accion("(otro c ?y)"), "((x))", "(p Alfa)", ["x"]),
+        (accion("(otro c ?y)"), "((x))", "(p c)", []),
+    ],
+)
+def test_code_that_reads_the_state(accion_: str, red: str, init: str, plan: list[str]) -> None:
+    assert lee(accion_, red, init) == plan
+
+
+def test_a_method_with_code_that_reads_the_state() -> None:
+    text = LEE.replace("ACCION", "").replace(
+        "(:method m :precondition () :tasks RED)",
+        "(:method m :precondition (! (otro Alfa ?y)) :tasks ((marcar ?y)))",
+    )
+    domain = load_domain(parse_hpdl(text.replace("PYINIT", "pass")))
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain lee) (:init (p Alfa) (p c) (p b))"
+            " (:tasks-goal :tasks ((Leer))))"
+        ),
+        domain,
+    )
+    task = HTNTask.from_grounding(ground_htn(domain, problem, True))
+    assert resuelve(task) == ["marcar c"]  # el primero, en el orden de :init
+
+
+@pytest.mark.parametrize(
+    ("accion_", "red", "error"),
+    [
+        (accion("()", "(assign (total) (cuenta))"), "((x))", "la función 'cuenta'"),
+        (accion("(bind ?v (cuenta))", "(assign (total) ?v)"), "((x))", "la función 'cuenta'"),
+        (accion("()", "(when (> (cuenta) 1) (hecho))"), "((x))", "la función 'cuenta'"),
+        (accion("()", "(when (otro Alfa b) (hecho))"), "((x))", "el derivado 'otro'"),
+        (
+            "(:durative-action x :parameters () :duration (= ?duration (cuenta))"
+            " :condition () :effect (at end (hecho)))",
+            "((x))",
+            "la función 'cuenta'",
+        ),
+        (
+            "(:durative-action x :parameters () :duration (= ?duration 1)"
+            " :condition (at start (otro Alfa ?y)) :effect (at end (hecho)))",
+            "((x))",
+            "el derivado 'otro'",
+        ),
+        (accion(), "((:!inline (> (cuenta) 1) (hecho)) (x))", ":!inline"),
+    ],
+)
+def test_code_that_reads_the_state_elsewhere(accion_: str, red: str, error: str) -> None:
+    with pytest.raises(UnsupportedFeatureError, match=f"todavía no se admite.*{error}"):
+        lee(accion_, red)
+
+
+def test_get_lunifiers_only_where_it_is_named() -> None:
+    # Una función que no lo nombra se calcula al instanciar, sin estado; :PyInit, también.
+    helper = "\nimport siadex\ndef ayuda():\n    return len(siadex.get_lunifiers(('p', None)))\n"
+    with pytest.raises(PythonCodeError, match=r"\(oculta\) falla: .*solo se puede usar"):
+        lee(accion("(> (oculta) 1)"), pyinit=helper)
+    with pytest.raises(PythonCodeError, match=":PyInit falla: .*solo se puede usar"):
+        lee(accion(), pyinit="import siadex; siadex.get_lunifiers(('p', None))")
+
+
+def test_add_literal_is_not_supported_yet() -> None:
+    # Solo si se llama: el dominio puede tenerlo en una función que no se usa.
+    meter = "\nimport siadex\ndef meter():\n    siadex.add_literal(('p', 'b'))\n    return 1\n"
+    assert lee(accion(), pyinit=meter) == ["x"]
+    with pytest.raises(UnsupportedFeatureError, match="siadex.add_literal: cambia el estado"):
+        lee(accion(), pyinit=meter + "meter()\n")
+
+
+def test_get_lunifiers() -> None:
+    code = PythonCode({}, spelling={"alfa": "Alfa"})
+    facts: dict[str, list[tuple[str, ...]]] = {"p": [("alfa",), ("b",)], "q": [("alfa", "b")]}
+
+    def lunifiers(pattern: object) -> list[list[object]]:
+        return code.lunifiers(pattern, lambda predicate: facts.get(predicate, []))
+
+    assert lunifiers(("P", None)) == [["Alfa"], ["b"]]
+    assert lunifiers(["q", "ALFA", None]) == [["b"]]
+    assert lunifiers(("p", "alfa")) == [[]]
+    assert lunifiers(("p", "c")) == []
+    assert lunifiers(("p", 3)) == []  # un número no es un objeto
+    assert lunifiers(("p", None, None)) == []
+    assert lunifiers(("r", None)) == []
+    with pytest.raises(TypeError, match="tupla"):
+        lunifiers("p")
+    with pytest.raises(TypeError, match="no es un objeto"):
+        lunifiers(("p", ["a"]))
+
+
+def test_portfolio_with_code_that_reads_the_state() -> None:
+    text = LEE.replace("ACCION", accion("(= (cuenta) 2)")).replace("RED", "((x))")
+    domain = load_domain(parse_hpdl(text.replace("PYINIT", "pass")))
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain lee) (:init (p Alfa) (p c))"
+            " (:tasks-goal :tasks ((Leer))))"
+        ),
+        domain,
+    )
+    configs = [PRESETS["gbfs-tff-pref-tb"], PRESETS["gbfs-goalcount-rnd"]]
+    result = solve(domain, problem, configs, time_limit=30, python=True)
+    assert result.plan is not None
+
+
+def test_code_that_reads_the_state_with_time() -> None:
+    esperar = (
+        "(:durative-action esperar :parameters () :duration (= ?duration 3) :condition ()"
+        " :effect (at end (p b)))"
+    )
+    assert lee(accion("(= (cuenta) 2)") + esperar, "((esperar) (x))", "(p Alfa)") == [
+        "esperar",
+        "x",
+    ]
+    assert lee(accion("(= (cuenta) 2)") + esperar, "((x) (esperar))", "(p Alfa)") == []

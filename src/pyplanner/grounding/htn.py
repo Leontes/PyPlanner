@@ -448,20 +448,37 @@ def lower_formula(
     substitution: dict[str, Expression],
     tests: list[TypeTest],
     top: bool = True,
+    reading: frozenset[str] = frozenset(),
 ) -> Formula:
     """La fórmula sin las construcciones de HPDL que el grounder no conoce.
 
     ``substitution`` acumula las variables numéricas que define ``bind`` (en el orden de una
     conjunción, como las evalúa SIADEX); ``tests``, las variables con tipo de la conjunción
     exterior, que estrechan el tipo de su parámetro. El corte y ``:sortby``, que controlan la
-    búsqueda de SIADEX, cuentan aquí como su fórmula.
+    búsqueda de SIADEX, cuentan aquí como su fórmula. Lo que usa las funciones o los derivados
+    con código ``reading``, que leen el estado, se puede cumplir (lo comprueba el control).
     """
 
     def lower(
-        formula: Formula, substitution: dict[str, Expression], tests: list[TypeTest], top: bool
+        formula: Formula,
+        substitution: dict[str, Expression],
+        tests: list[TypeTest],
+        top: bool,
+        positive: bool = True,
     ) -> Formula:
+        if reading and isinstance(formula, (Atom, Comparison)):
+            lowered = formula
+            if isinstance(formula, Comparison):
+                lowered = Comparison(
+                    formula.comparator,
+                    _substitute(formula.left, substitution),
+                    _substitute(formula.right, substitution),
+                )
+            if _reads(lowered, reading):
+                return And() if positive else Or()
+            return lowered
         if isinstance(formula, (Cut, SortBy)):
-            return lower(formula.arg, substitution, tests, top)
+            return lower(formula.arg, substitution, tests, top, positive)
         if isinstance(formula, Print):
             return And()
         if isinstance(formula, TypeTest):
@@ -479,27 +496,33 @@ def lower_formula(
             return And()
         if isinstance(formula, And):
             args = (cast(Formula, arg) for arg in formula.args)
-            return And(tuple(lower(arg, substitution, tests, top) for arg in args))
+            return And(tuple(lower(arg, substitution, tests, top, positive) for arg in args))
         if isinstance(formula, Or):
-            return Or(tuple(lower(arg, dict(substitution), tests, False) for arg in formula.args))
+            return Or(
+                tuple(
+                    lower(arg, dict(substitution), tests, False, positive) for arg in formula.args
+                )
+            )
         if isinstance(formula, Not):
-            return Not(lower(formula.arg, dict(substitution), tests, False))
+            return Not(lower(formula.arg, dict(substitution), tests, False, not positive))
         if isinstance(formula, Imply):
             scope = dict(substitution)
             return Imply(
-                lower(formula.left, scope, tests, False), lower(formula.right, scope, tests, False)
+                lower(formula.left, scope, tests, False, not positive),
+                lower(formula.right, scope, tests, False, positive),
             )
         if isinstance(formula, Exists):
             # Las variables con tipo de la conjunción del exists estrechan sus variables (así
             # llegan las de la precondición de una acción, que el loader cuantifica).
             inner: list[TypeTest] = []
-            body = lower(formula.arg, dict(substitution), inner, top)
+            body = lower(formula.arg, dict(substitution), inner, top, positive)
             names = {p.name for p in formula.parameters}
             own = [t for t in inner if isinstance(t.term, Variable) and t.term.name in names]
             tests.extend(t for t in inner if t not in own)
             return Exists(_narrowed(formula.parameters, own), body)
         if isinstance(formula, Forall):
-            return Forall(formula.parameters, lower(formula.arg, dict(substitution), tests, False))
+            body = lower(formula.arg, dict(substitution), tests, False, positive)
+            return Forall(formula.parameters, body)
         if isinstance(formula, Comparison):
             return Comparison(
                 formula.comparator,
@@ -509,6 +532,19 @@ def lower_formula(
         return formula
 
     return lower(formula, substitution, tests, top)
+
+
+def _reads(node: object, reading: frozenset[str]) -> bool:
+    """Si ``node`` usa alguna de las funciones o los derivados ``reading``."""
+    if isinstance(node, Atom):
+        return node.predicate in reading
+    if isinstance(node, FluentTerm):
+        return node.function in reading or any(_reads(arg, reading) for arg in node.args)
+    if isinstance(node, Comparison):
+        return _reads(node.left, reading) or _reads(node.right, reading)
+    if isinstance(node, Arithmetic):
+        return any(_reads(arg, reading) for arg in node.args)
+    return False
 
 
 def _substitute(expression: Expression, substitution: Mapping[str, Expression]) -> Expression:
@@ -755,6 +791,9 @@ class _Builder:
     def __init__(self, domain: Domain, problem: Problem) -> None:
         self.domain = domain
         self.problem = problem
+        #: Las funciones y los derivados con código que leen el estado: los evalúa el control.
+        code = problem.computed
+        self.reading = code.impure if isinstance(code, PythonCode) else frozenset()
         self.schemas: dict[str, _Schema] = {}
         self.task_parameters: dict[str, tuple[Parameter, ...]] = {ROOT: ()}
         #: Las acciones durativas compiladas en inicio y fin (``None`` si no hay), y la acción
@@ -855,14 +894,15 @@ class _Builder:
         for action in self.domain.actions:
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = {}
-            precondition = lower_formula(action.precondition, substitution, tests)
+            reading = frozenset() if action.name in self.snaps else self.reading
+            precondition = lower_formula(action.precondition, substitution, tests, True, reading)
             own: list[_Own] = []
             effect = lower_effect(action.effect, substitution, own)
             if own:
                 self.own[action.name] = own
             parameters = _narrowed(action.parameters, tests)
             names = tuple(p.name for p in action.parameters)
-            if has_control(action.precondition):
+            if has_control(action.precondition, reading):
                 self.controlled[action.name] = Controlled(action.precondition, names, names)
             self.added[action.name] = (names, added_atoms(action.effect))
             self.schemas[action.name] = _Schema(
@@ -877,10 +917,12 @@ class _Builder:
             for position, method in enumerate(task.methods):
                 tests = []
                 numbers: dict[str, Expression] = {}
-                precondition = lower_formula(method.precondition, numbers, tests)
+                precondition = lower_formula(
+                    method.precondition, numbers, tests, True, self.reading
+                )
                 parameters = _narrowed((*task.parameters, *method.variables), tests)
                 self.order[(task.name, method.name)] = position
-                if has_control(method.precondition):
+                if has_control(method.precondition, self.reading):
                     self.controlled[f"{task.name}{SEPARATOR}{method.name}"] = Controlled(
                         method.precondition,
                         tuple(p.name for p in parameters),
@@ -1002,7 +1044,12 @@ class _Builder:
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = dict(captured)
             top = not inline.cut  # una variable con tipo estrecha la inline si puede fallar
-            condition = lower_formula(inline.condition, substitution, tests, top)
+            if inline.cut and any(_reads(n, self.reading) for n in _all_nodes(inline.condition)):
+                raise UnsupportedFeatureError(
+                    "todavía no se admite el código que lee el estado (siadex.get_lunifiers) en "
+                    "la condición de una :!inline"
+                )
+            condition = lower_formula(inline.condition, substitution, tests, top, self.reading)
             own: list[_Own] = []
             effect = lower_effect(inline.effect, substitution, own)
             if own:
@@ -1011,7 +1058,7 @@ class _Builder:
                     self.guards[inline_name] = cast(
                         Formula, _map_values(inline.condition, captured)
                     )
-            if has_control(inline.condition):
+            if has_control(inline.condition, self.reading):
                 bound = tuple(n for n in names if n in before[k])
                 self.controlled[inline_name] = Controlled(
                     inline.condition,
@@ -1694,6 +1741,8 @@ class _Builder:
         ordered = {p for c in self.controlled.values() for p in cut_predicates(c.formula)}
         for records in self.own.values():
             ordered.update(p for record in records for p in cut_predicates(record.condition))
+        if self.reading:  # siadex.get_lunifiers da los hechos de cualquiera, en su orden
+            ordered.update(p.name for p in self.domain.predicates)
         self.ordered = frozenset(ordered - static)
         for name, records in self.own.items():
             if name not in self.schemas:

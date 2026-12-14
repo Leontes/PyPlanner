@@ -1076,6 +1076,12 @@ decide algo dentro de un corte: el estado lleva además (`HTNState.order`) el or
 hechos de los predicados que aparecen dentro de alguno, y dos estados con los mismos hechos
 en otro orden son distintos.
 
+`Control` evalúa también el código Python que lee el estado (`siadex.get_lunifiers`, ver
+[HPDL](hpdl.md#resolver)): al instanciar, lo que lo usa cuenta como que se puede cumplir, y en
+la búsqueda se llama al código con el estado, guardando los resultados por estado. Como
+`get_lunifiers` da los hechos de cualquier predicado en su orden, con ese código todos llevan su
+orden en el estado.
+
 Un `when` cuya condición liga variables propias se instancia como un `forall` de ellas sobre
 el `when`. Si el orden de sus ligaduras importa (lleva un corte o `:sortby`, asigna una
 variable o añade hechos con orden), lo aplica `Control` en la búsqueda: evalúa su condición y

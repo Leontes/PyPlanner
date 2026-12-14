@@ -1,4 +1,5 @@
-"""El código Python de HPDL: ``:PyInit``, las funciones y los derivados con código.
+"""El código Python de HPDL: ``:PyInit``, las funciones y los derivados con código, y el módulo
+``siadex``.
 
 Es código arbitrario del dominio, así que solo se ejecuta si se pide: la opción ``--python`` de
 ``solve`` o ``python=True`` en la API. Sin ella, una tarea con código da un error que lo dice.
@@ -29,23 +30,45 @@ argumentos ligados es cierto si lo que devuelve lo es (en SIADEX es siempre fals
 vez por argumentos, al instanciar, como el valor de una función fija. Si una acción la asigna, su
 código da el valor inicial, y desde entonces vale lo asignado (como en SIADEX). Los derivados
 con código pasan a ser hechos fijos (ver :mod:`pyplanner.grounding.htn_python`).
+
+**El módulo** ``siadex`` (``import siadex``):
+
+* ``get_lunifiers(("p", "a", None))``: las ligaduras de un patrón en el estado actual, una lista
+  por hecho cierto que encaja, con los valores de los ``None`` (los objetos, con su nombre
+  declarado). Sin ``None``, ``[[]]`` si el hecho es cierto y ``[]`` si no. En SIADEX las imprime
+  y devuelve una tupla vacía. Una función o un derivado cuyo código lo nombra lee el estado:
+  no es pura, y se evalúa en la búsqueda, con el control (ver
+  :mod:`pyplanner.grounding.htn_control`), en las precondiciones de las acciones y los métodos
+  y en las condiciones de las inlines; al instanciar, y para la heurística, cuenta como que se
+  puede cumplir. En otro sitio, todavía no se admite;
+* ``ver()``: la versión de PyPlanner;
+* ``add_literal``, que en SIADEX añade un hecho al estado desde una condición, todavía no se
+  admite: llamarlo da un error.
 """
 
 import keyword
 import re
+import sys
 import textwrap
-from collections.abc import Iterator, Mapping
+import types
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 from pyplanner.errors import PDDLError, UnsupportedFeatureError
 from pyplanner.loader.ast import Domain, Problem
+from pyplanner.names import fold
 
 #: Un término de una función instanciado: su nombre y sus argumentos.
 Key = tuple[str, tuple[str, ...]]
 
+#: Los hechos ciertos de un predicado en un estado: sus argumentos, en su orden.
+Facts = Callable[[str], Iterable[tuple[str, ...]]]
+
 _NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_READS_STATE = re.compile(r"\bget_lunifiers\b")
 
 
 class PythonCodeError(PDDLError):
@@ -101,6 +124,8 @@ class PythonCode(Mapping[Key, float]):
     spelling: dict[str, str] = field(default_factory=dict)
     #: Por derivado con código: los nombres de sus parámetros en Python y su cuerpo.
     derived: dict[str, tuple[tuple[str, ...], str]] = field(default_factory=dict)
+    #: Los tipos de los parámetros de cada derivado con código.
+    derived_types: dict[str, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
     _namespace: dict[str, Any] | None = field(default=None, repr=False)
     _values: dict[Key, float] = field(default_factory=dict, repr=False)
 
@@ -119,15 +144,32 @@ class PythonCode(Mapping[Key, float]):
             for r in domain.derived
             if r.code is not None
         }
+        derived_types = {
+            r.predicate: tuple(p.types for p in r.parameters)
+            for r in domain.derived
+            if r.code is not None
+        }
         pyinit = tuple(code for code in (domain.pyinit, problem.pyinit) if code)
         spelling = dict((*domain.spelling, *problem.spelling))
-        return cls(functions, pyinit, spelling, derived)
+        return cls(functions, pyinit, spelling, derived, derived_types)
+
+    @cached_property
+    def impure(self) -> frozenset[str]:
+        """Las funciones y los derivados que leen el estado (ver el módulo)."""
+        bodies = {**self.functions, **self.derived}
+        return frozenset(n for n, (_, code) in bodies.items() if _READS_STATE.search(code))
 
     # --- Como valores de una tarea ------------------------------------------------------------
 
     def __getitem__(self, key: Key) -> float:
         if key[0] not in self.functions:
             raise KeyError(key)
+        if key[0] in self.impure:
+            raise UnsupportedFeatureError(
+                f"todavía no se admite la función '{key[0]}', que lee el estado "
+                "(siadex.get_lunifiers), fuera de las precondiciones de las acciones y los "
+                "métodos y de las condiciones de las inlines"
+            )
         value = self._values.get(key)
         if value is None:
             value = self._values[key] = self.call(*key)
@@ -144,8 +186,9 @@ class PythonCode(Mapping[Key, float]):
 
     # --- Ejecutar el código -------------------------------------------------------------------
 
-    def call(self, function: str, args: tuple[str, ...]) -> float:
+    def call(self, function: str, args: tuple[str, ...], facts: Facts | None = None) -> float:
         """El valor de la función con esos argumentos (nombres de objetos o números escritos).
+        ``facts``: los hechos del estado, para ``siadex.get_lunifiers``.
 
         Raises:
             PythonCodeError: si el código falla o no da un número.
@@ -156,7 +199,10 @@ class PythonCode(Mapping[Key, float]):
         )
         shown = f"({' '.join([function, *(str(v) for v in values)])})"
         try:
-            result = namespace[_identifier(function)](*values)
+            with _State(self, facts):
+                result = namespace[_identifier(function)](*values)
+        except UnsupportedFeatureError:
+            raise
         except (Exception, SystemExit) as error:
             raise PythonCodeError(
                 f"el código de {shown} falla: {type(error).__name__}: {error}"
@@ -168,11 +214,13 @@ class PythonCode(Mapping[Key, float]):
             "número o un booleano"
         )
 
-    def call_derived(self, name: str, args: tuple[str | None, ...]) -> list[tuple[object, ...]]:
+    def call_derived(
+        self, name: str, args: tuple[str | None, ...], facts: Facts | None = None
+    ) -> list[tuple[object, ...]]:
         """Lo que da el derivado ``name`` con esos argumentos (``None``, los libres): una tupla
         por ligadura, con los argumentos ligados tal como llegan y los valores de las listas en
         el lugar de los libres, sin comprobar (ver el módulo). Con todo ligado, ``args`` si es
-        cierto.
+        cierto. ``facts``: los hechos del estado, para ``siadex.get_lunifiers``.
 
         Raises:
             PythonCodeError: si el código falla, o con todo ligado, no da un booleano o un
@@ -189,7 +237,10 @@ class PythonCode(Mapping[Key, float]):
                 values.append(self.spelling.get(arg, arg))
         shown = f"({' '.join([name, *('?' if v is None else str(v) for v in args)])})"
         try:
-            result = namespace[_identifier(name)](*values)
+            with _State(self, facts):
+                result = namespace[_identifier(name)](*values)
+        except UnsupportedFeatureError:
+            raise
         except (Exception, SystemExit) as error:
             raise PythonCodeError(
                 f"el código de {shown} falla: {type(error).__name__}: {error}"
@@ -215,9 +266,31 @@ class PythonCode(Mapping[Key, float]):
         """
         self._compiled()
 
+    def lunifiers(self, pattern: object, facts: Facts) -> list[list[object]]:
+        """``siadex.get_lunifiers(pattern)`` con los hechos ``facts`` (ver el módulo)."""
+        if not isinstance(pattern, tuple | list) or not pattern or not isinstance(pattern[0], str):
+            raise TypeError(
+                "get_lunifiers espera una tupla con el nombre del predicado y sus argumentos"
+            )
+        wanted: list[str | None] = []
+        for arg in pattern[1:]:
+            if arg is not None and not isinstance(arg, str | int | float):
+                raise TypeError(f"get_lunifiers: {arg!r} no es un objeto, un número ni None")
+            # Un número no encaja con nada: los argumentos de un predicado son objetos.
+            wanted.append(fold(arg) if isinstance(arg, str) else None if arg is None else "")
+        found: list[list[object]] = []
+        for args in facts(fold(pattern[0])):
+            if len(args) == len(wanted) and all(
+                w is None or w == a for w, a in zip(wanted, args, strict=True)
+            ):
+                free = (a for w, a in zip(wanted, args, strict=True) if w is None)
+                found.append([self.spelling.get(a, a) for a in free])
+        return found
+
     def _compiled(self) -> dict[str, Any]:
         if self._namespace is not None:
             return self._namespace
+        sys.modules["siadex"] = SIADEX  # para import siadex
         namespace: dict[str, Any] = {"__name__": "hpdl"}
         for i, code in enumerate(self.pyinit):
             _run(_body(code), namespace, f":PyInit{' del problema' if i else ''}")
@@ -233,6 +306,51 @@ class PythonCode(Mapping[Key, float]):
             _run(source, namespace, where)
         self._namespace = namespace
         return namespace
+
+
+class _State:
+    """Durante una llamada al código, los hechos del estado para ``siadex.get_lunifiers``."""
+
+    #: Los de las llamadas en curso (el código de una puede llamar a otra).
+    active: list[tuple["PythonCode", Facts | None]] = []
+
+    def __init__(self, code: PythonCode, facts: Facts | None) -> None:
+        self.entry = (code, facts)
+
+    def __enter__(self) -> None:
+        _State.active.append(self.entry)
+
+    def __exit__(self, *_: object) -> None:
+        _State.active.pop()
+
+
+def _get_lunifiers(pattern: object) -> list[list[object]]:
+    code, facts = _State.active[-1] if _State.active else (None, None)
+    if code is None or facts is None:
+        raise RuntimeError(
+            "siadex.get_lunifiers solo se puede usar en el código de una función o un derivado "
+            "que lo nombre (se evalúan en la búsqueda, con el estado)"
+        )
+    return code.lunifiers(pattern, facts)
+
+
+def _ver() -> str:
+    from pyplanner import __version__
+
+    return f"PyPlanner {__version__}"
+
+
+def _add_literal(*_: object) -> int:
+    raise UnsupportedFeatureError(
+        "todavía no se admite siadex.add_literal: cambia el estado desde una condición"
+    )
+
+
+#: El módulo ``siadex`` del código (ver el módulo).
+SIADEX = types.ModuleType("siadex", "La API de SIADEX para el código Python de HPDL.")
+SIADEX.get_lunifiers = _get_lunifiers  # type: ignore[attr-defined]
+SIADEX.ver = _ver  # type: ignore[attr-defined]
+SIADEX.add_literal = _add_literal  # type: ignore[attr-defined]
 
 
 def _combinations(lists: list[list[object]]) -> list[list[object]]:
@@ -253,6 +371,8 @@ def _combinations(lists: list[list[object]]) -> list[list[object]]:
 def _run(source: str, namespace: dict[str, Any], where: str) -> None:
     try:
         exec(compile(source, f"<{where}>", "exec"), namespace)  # noqa: S102 - ver el módulo
+    except UnsupportedFeatureError:
+        raise
     except (Exception, SystemExit) as error:
         message = f"el código de {where} falla: {type(error).__name__}: {error}"
         raise PythonCodeError(message) from error
@@ -328,6 +448,8 @@ def _continues(code: str, i: int) -> bool:
 
 
 __all__ = [
+    "SIADEX",
+    "Facts",
     "PythonCode",
     "PythonCodeError",
     "PythonNotAllowedError",

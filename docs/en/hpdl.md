@@ -7,7 +7,7 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
 [Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
-action are missing, and of Python code, the `siadex` module (see
+action are missing, and of Python code, `siadex.add_literal` (see
 [What is not accepted yet](#what-is-not-accepted-yet)).
 
 ```bash
@@ -362,6 +362,29 @@ if ?x == "c1":
   what it gives becomes facts of the initial state, in the order they come out: a cut keeps the
   first one, as in SIADEX.
 
+The `siadex` module (`import siadex`) gives access to the state:
+
+```lisp
+(:functions (cargadas) {
+import siadex
+return len(siadex.get_lunifiers(("cargado", None, "camion1")))
+})
+```
+
+- `get_lunifiers((predicate, arg1, …))`: the facts true in the current state that match the
+  pattern, one list per fact with the values of the `None`s (objects, with their declared name), in
+  the order of the facts. Without `None`, `[[]]` if the fact is true and `[]` if not. In SIADEX it
+  prints the bindings and returns an empty tuple.
+- A function or a derived predicate whose code names `get_lunifiers` reads the state: it is not
+  computed when grounding, but in the search, each time it is needed (keeping the results per
+  state). It can go in the preconditions of actions and methods and in the conditions of inlines;
+  when grounding, and for the heuristic, it counts as satisfiable. If the code of another function
+  calls `get_lunifiers` without naming it (from a function of `:PyInit`, for example), it gives an
+  error.
+- `ver()` gives the version of PyPlanner.
+- `add_literal`, which in SIADEX adds a fact to the state from a condition, is not accepted yet:
+  calling it gives an error.
+
 ## What is not accepted yet
 
 Phase 1 reads it, but phase 2 gives a "not yet" error for:
@@ -372,7 +395,9 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
-- the `siadex` module of Python code (`import siadex` gives an error);
+- `siadex.add_literal` (calling it gives an error), and code that reads the state
+  (`siadex.get_lunifiers`) outside the preconditions of actions and methods and the conditions of
+  inlines: in an effect, in the condition of a `when` or of a `:!inline`, or in a durative action;
 - a stored instant in a condition, in a duration, in the effect of a `when` or in a domain with
   continuous effects, and the difference between two (`(- (end P1) (start P1))`);
 - a numeric variable bound by `bind` can only be used in the condition that binds it, after

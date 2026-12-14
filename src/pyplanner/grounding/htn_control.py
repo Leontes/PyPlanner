@@ -35,6 +35,12 @@ fórmulas que los llevan:
 El orden solo decide algo dentro de un corte, así que el estado solo lleva el de los hechos de
 los predicados que aparecen dentro de alguno (:attr:`~pyplanner.grounding.htn_task.HTNState.order`).
 Fuera de un corte, el orden de las ligaduras solo ordena los sucesores.
+
+**El código que lee el estado** (``siadex.get_lunifiers``, ver :mod:`pyplanner.hpdl.python`):
+las fórmulas que usan una función o un derivado con ese código también se evalúan aquí, llamando
+al código con el estado (y guardando lo que da por estado); al instanciar, eso cuenta como que se
+puede cumplir. ``get_lunifiers`` da los hechos de cualquier predicado en su orden, así que, con
+ese código, todos los predicados llevan su orden en el estado.
 """
 
 from collections import ChainMap
@@ -43,8 +49,10 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Any, cast
 
+from pyplanner.grounding.htn_python import declared_object
 from pyplanner.grounding.numeric import Const, NumericAssignment, apply_operation
 from pyplanner.grounding.task import GroundAction, GroundTask, State, mask_of
+from pyplanner.hpdl.python import Facts, PythonCode
 from pyplanner.loader.ast import (
     And,
     Arithmetic,
@@ -81,6 +89,8 @@ from pyplanner.loader.ast import (
 
 #: La posición en el efecto de un hecho que no sale de ningún átomo escrito: detrás de todos.
 _LAST = 1 << 30
+#: Cuántos resultados del código que lee el estado se guardan, como mucho.
+_READ_MEMORY = 100_000
 
 #: El valor de una variable: un objeto (su nombre) o un número (de ``bind``).
 Value = str | float
@@ -149,9 +159,34 @@ class ControlledWhen:
 WhenEffects = tuple[list[tuple[int, int]], list[int], list[NumericAssignment]]
 
 
-def has_control(formula: Formula) -> bool:
-    """``True`` si la fórmula lleva un corte o un ``:sortby``."""
-    return any(isinstance(item, (Cut, SortBy)) for item in _walk(formula))
+def has_control(formula: Formula, reading: frozenset[str] = frozenset()) -> bool:
+    """``True`` si la fórmula lleva un corte o un ``:sortby``, o usa alguna de las funciones o
+    los derivados con código ``reading``, que leen el estado."""
+    for item in _walk(formula):
+        if isinstance(item, (Cut, SortBy)):
+            return True
+        if not reading:
+            continue
+        if isinstance(item, Atom) and item.predicate in reading:
+            return True
+        expressions = (
+            (item.left, item.right)
+            if isinstance(item, Comparison)
+            else (item.value,)
+            if isinstance(item, Bind)
+            else ()
+        )
+        if any(t.function in reading for e in expressions for t in _fluent_terms(e)):
+            return True
+    return False
+
+
+def _fluent_terms(expression: object) -> Iterator[FluentTerm]:
+    if isinstance(expression, FluentTerm):
+        yield expression
+    elif isinstance(expression, Arithmetic):
+        for arg in expression.args:
+            yield from _fluent_terms(arg)
 
 
 def cut_predicates(formula: Formula) -> set[str]:
@@ -199,7 +234,8 @@ class Control:
         effects: los parámetros y los átomos que añade, en el orden escrito, cada esquema que
             añade hechos de los predicados con orden.
         ordered: los predicados cuyos hechos llevan su orden en el estado: los que aparecen
-            dentro de algún corte, salvo los estáticos y los derivados.
+            dentro de algún corte (o todos, si hay código que lee el estado), salvo los
+            estáticos y los derivados.
         task: la tarea instanciada; ``domain`` y ``problem``, de los que sale.
         whens: los ``when`` que se aplican en la búsqueda, por el nombre del esquema de sus
             acciones instanciadas.
@@ -258,6 +294,19 @@ class Control:
             written if computed is None else ChainMap(written, cast(Any, computed))
         )
         declared = [(o.name, o.types) for o in (*domain.constants, *problem.objects)]
+        #: El código de la tarea, y las funciones y los derivados con código que leen el estado,
+        #: que se evalúan aquí (ver :mod:`pyplanner.hpdl.python`).
+        self.code = computed if isinstance(computed, PythonCode) else None
+        self.reading = frozenset() if self.code is None else self.code.impure
+        self._declared = frozenset(name for name, _ in declared)
+        self._allowed: dict[str, list[frozenset[str]]] = {}
+        if self.code is not None:
+            for name, parameters in self.code.derived_types.items():
+                self._allowed[name] = [
+                    frozenset(o for o, own in declared if domain.is_subtype(own, of))
+                    for of in parameters
+                ]
+        self._read: dict[tuple[Any, ...], Any] = {}
         self.objects: dict[tuple[str, ...], tuple[str, ...]] = {}
         evaluated = [c.formula for c in self.formulas.values()]
         for group in self.whens.values():
@@ -551,6 +600,12 @@ class Control:
             yield from self._conjunction(args, i + 1, solution, state)
 
     def _atom(self, atom: Atom, binding: Binding, state: State) -> Iterator[Binding]:
+        if atom.predicate in self.reading:
+            for row in self._read_derived(atom, binding, state):
+                extended = _unify(atom.args, row, binding)
+                if extended is not None:
+                    yield extended
+            return
         values: list[str] = []
         for term in atom.args:
             value = term.name if isinstance(term, Constant) else binding.get(term.name)
@@ -565,6 +620,49 @@ class Control:
             extended = _unify(atom.args, args, binding)
             if extended is not None:
                 yield extended
+
+    # --- El código que lee el estado ------------------------------------------------------------
+
+    def _read_derived(self, atom: Atom, binding: Binding, state: State) -> list[tuple[str, ...]]:
+        """Las ligaduras que da en ``state`` el código del derivado de ``atom``, que lee el
+        estado: los argumentos de cada una, en el orden en que salen."""
+        assert self.code is not None
+        name = atom.predicate
+        args = tuple(
+            value if isinstance(value := _term(term, binding), str) else None for term in atom.args
+        )
+        key = (name, args, state.facts, getattr(state, "order", ()))
+        found = self._read.get(key)
+        if found is None:
+            types = self.code.derived_types[name]
+            found = [
+                tuple(
+                    declared_object(value, self._declared, allowed, of, name)
+                    for value, allowed, of in zip(row, self._allowed[name], types, strict=True)
+                )
+                for row in self.code.call_derived(name, args, self._facts_in(state))
+            ]
+            self._remember(key, found)
+        return cast(list[tuple[str, ...]], found)
+
+    def _read_function(self, key: FactKey, state: State) -> float:
+        """El valor en ``state`` de una función con código que lee el estado."""
+        assert self.code is not None
+        memo = (*key, state.facts, getattr(state, "order", ()))
+        value = self._read.get(memo)
+        if value is None:
+            value = self.code.call(key[0], key[1], self._facts_in(state))
+            self._remember(memo, value)
+        return cast(float, value)
+
+    def _remember(self, key: tuple[Any, ...], value: Any) -> None:
+        if len(self._read) >= _READ_MEMORY:
+            self._read.clear()
+        self._read[key] = value
+
+    def _facts_in(self, state: State) -> Facts:
+        """Los hechos ciertos de cada predicado en ``state``, para ``siadex.get_lunifiers``."""
+        return lambda predicate: self._facts(predicate, state)
 
     def _holds(self, key: FactKey, state: State) -> bool:
         index = self.fact_index.get(key)
@@ -647,6 +745,8 @@ class Control:
                     return None
                 args.append(arg)
             key = (expression.function, tuple(args))
+            if expression.function in self.reading:
+                return self._read_function(key, state)
             index = self.variable_index.get(key)
             if index is not None:
                 return state.values[index]

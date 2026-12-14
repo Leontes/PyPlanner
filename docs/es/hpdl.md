@@ -7,7 +7,7 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
 Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
-Python, el módulo `siadex` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Python, `siadex.add_literal` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -359,6 +359,29 @@ if ?x == "c1":
   HPDL), y lo que da son hechos del estado inicial, en el orden en que salen: un corte se queda con
   el primero, como en SIADEX.
 
+El módulo `siadex` (`import siadex`) da acceso al estado:
+
+```lisp
+(:functions (cargadas) {
+import siadex
+return len(siadex.get_lunifiers(("cargado", None, "camion1")))
+})
+```
+
+- `get_lunifiers((predicado, arg1, …))`: los hechos ciertos en el estado actual que encajan con el
+  patrón, una lista por hecho con los valores de los `None` (los objetos, con su nombre declarado),
+  en el orden de los hechos. Sin `None`, `[[]]` si el hecho es cierto y `[]` si no. En SIADEX
+  imprime las ligaduras y devuelve una tupla vacía.
+- Una función o un derivado cuyo código nombra `get_lunifiers` lee el estado: no se calcula al
+  instanciar, sino en la búsqueda, cada vez que hace falta (guardando los resultados por estado).
+  Puede ir en las precondiciones de las acciones y los métodos y en las condiciones de las inlines;
+  al instanciar, y para la heurística, cuenta como que se puede cumplir. Si el código de otra
+  función llama a `get_lunifiers` sin nombrarlo (desde una función de `:PyInit`, por ejemplo), da un
+  error.
+- `ver()` da la versión de PyPlanner.
+- `add_literal`, que en SIADEX añade un hecho al estado desde una condición, todavía no se admite:
+  llamarlo da un error.
+
 ## Lo que todavía no se admite
 
 La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
@@ -369,7 +392,10 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
-- el módulo `siadex` del código Python (`import siadex` da un error);
+- `siadex.add_literal` (llamarlo da un error), y el código que lee el estado
+  (`siadex.get_lunifiers`) fuera de las precondiciones de las acciones y los métodos y de las
+  condiciones de las inlines: en un efecto, en la condición de un `when` o de una `:!inline`, o
+  en una acción durativa;
 - un instante guardado en una condición, en una duración, en el efecto de un `when` o en un dominio
   con efectos continuos, y la diferencia entre dos (`(- (fin P1) (inicio P1))`);
 - una variable numérica de `bind` solo se puede usar en la condición que la liga, después del

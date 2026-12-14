@@ -1070,6 +1070,11 @@ it only decides something inside a cut: the state also carries (`HTNState.order`
 the facts of the predicates that appear inside one, and two states with the same facts in a
 different order are different.
 
+`Control` also evaluates the Python code that reads the state (`siadex.get_lunifiers`, see
+[HPDL](hpdl.md#solving)): when grounding, what uses it counts as satisfiable, and in the search
+the code is called with the state, keeping the results per state. Since `get_lunifiers` gives the
+facts of any predicate in their order, with that code all of them carry their order in the state.
+
 A `when` whose condition binds variables of its own is grounded as a `forall` of them over the
 `when`. If the order of its bindings matters (it carries a cut or `:sortby`, assigns a variable
 or adds ordered facts), `Control` applies it during the search: it evaluates its condition and
