@@ -125,6 +125,7 @@ from pyplanner.grounding.temporal import (
     _snap_info,
 )
 from pyplanner.grounding.windows import Windows
+from pyplanner.loader.calendar import Calendar
 
 #: El margen de una comparación estricta de una restricción de tiempo.
 STRICT = EPSILON
@@ -191,6 +192,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         doubt: por qué agotar la búsqueda no demuestra que no haya plan, por cómo van los hechos
             que cambian con el tiempo (ver :mod:`pyplanner.grounding.htn_windows`).
         stored: las variables que guardan instantes (ver :mod:`pyplanner.grounding.htn_points`).
+        calendar: el calendario del problema (``:customization``).
     """
 
     ends: dict[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -200,6 +202,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     span_windows: dict[int, tuple[int, ...]] = field(default_factory=dict)
     doubt: str | None = None
     stored: frozenset[int] = frozenset()
+    calendar: Calendar = field(default_factory=Calendar)
 
     # --- Pasos ------------------------------------------------------------------------------
 
@@ -746,6 +749,13 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             state = successor
         return tuple(found)
 
+    def written_date(self, instant: float) -> str | None:
+        """La fecha de un instante, en el formato del calendario (``None`` si no lo tiene)."""
+        date = self.calendar.date(instant)
+        if date is None or self.calendar.format is None:
+            return None
+        return date.strftime(self.calendar.format)
+
     def timed_steps(self, plan: tuple[int, ...]) -> tuple[list[TimedStep], float]:
         """Las acciones del plan con su instante y su duración, ordenadas por tiempo, y la
         duración total: hasta que acaba la última. El plan tiene que ser válido."""
@@ -835,6 +845,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         timings=grounding.timings,
         doubt=grounding.doubt,
         stored=stored,
+        calendar=grounding.calendar,
     )
 
 

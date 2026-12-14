@@ -28,13 +28,16 @@ class PlanStep:
     """Una acción del plan: nombre del esquema y argumentos.
 
     En un plan temporal lleva también su tiempo de inicio y su duración (``None`` en las
-    acciones instantáneas).
+    acciones instantáneas) y, si la tarea tiene un calendario (HPDL), las fechas en que empieza
+    y acaba.
     """
 
     name: str
     args: tuple[str, ...]
     time: float | None = None
     duration: float | None = None
+    start_date: str | None = None
+    end_date: str | None = None
 
     def __str__(self) -> str:
         return f"({' '.join([self.name, *self.args])})"
@@ -181,18 +184,23 @@ class Plan:
         # del tiempo.
         order = sorted(range(len(timed)), key=lambda i: timed[i].position)
         idents = dict(zip(order, decomposition.actions, strict=True))
-        return cls(
-            domain=shown(task.domain_name),
-            problem=shown(task.problem_name),
-            steps=tuple(
+        steps = []
+        for item in timed:
+            start, duration = item.step.time, item.step.duration
+            steps.append(
                 PlanStep(
                     shown(item.step.name),
                     tuple(map(shown, item.step.args)),
-                    _clean(item.step.time),
-                    None if item.step.duration is None else _clean(item.step.duration),
+                    _clean(start),
+                    None if duration is None else _clean(duration),
+                    task.written_date(start),
+                    None if duration is None else task.written_date(start + duration),
                 )
-                for item in timed
-            ),
+            )
+        return cls(
+            domain=shown(task.domain_name),
+            problem=shown(task.problem_name),
+            steps=tuple(steps),
             cost=len(timed),
             metric=makespan if task.metric_is_makespan else None,
             makespan=makespan,
@@ -221,6 +229,12 @@ class Plan:
             lines.append(f"; metric = {_number(self.metric)}")
         if self.violated:
             lines.append(f"; violated preferences: {', '.join(self.violated)}")
+        idents = self.decomposition.actions if self.decomposition is not None else ()
+        for i, step in enumerate(self.steps):
+            if step.start_date is not None:
+                ident = f"{idents[i]} " if idents else ""
+                end = "" if step.end_date is None else f" - {step.end_date}"
+                lines.append(f"; {ident}{step} {step.start_date}{end}")
         return "\n".join(lines) + "\n"
 
     def to_dict(self) -> dict[str, Any]:
@@ -248,6 +262,10 @@ class Plan:
                 node["time"] = _number(step.time)
             if step.duration is not None:
                 node["duration"] = _number(step.duration)
+            if step.start_date is not None:
+                node["start_date"] = step.start_date
+            if step.end_date is not None:
+                node["end_date"] = step.end_date
             steps.append(node)
         document["steps"] = steps
         if self.decomposition is not None:

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Leontes/PyPlanner/schema/pddl.schema.json",
   "title": "PyPlanner PDDL-JSON",
-  "description": "Representación JSON de un dominio, un problema o un plan PDDL. Dominios y problemas son la entrada del planificador (fase 2 del parser); los planes, su salida. Versión 1: STRIPS. Versión 2: PDDL 1.2 (subconjunto ADL: tipos, precondiciones negativas, disyunciones, cuantificadores, igualdad y efectos condicionales). Versión 3: PDDL 2.1 numérico (funciones, expresiones, comparaciones, efectos numéricos, valores iniciales y métrica) y costes de acción. Versión 4: PDDL 2.1 temporal (acciones durativas, restricciones de duración, condiciones y efectos en at start, at end y over all, y efectos continuos). Versión 5: PDDL 2.2 (predicados derivados y literales iniciales temporizados). Versión 6: PDDL 3 (restricciones de trayectoria, preferencias, is-violated y funciones de objetos). Versión 7: PDDL+ (procesos, eventos y literales negados en el estado inicial). Versión 8: HPDL (HTN-PDDL, el lenguaje de SIADEX), en documentos con 'language': 'hpdl': tareas compuestas con sus métodos y sus redes de tareas, la red objetivo del problema, las construcciones de control de la búsqueda (corte, sortby, bind, print, maintain), el tiempo de HPDL (between, at <expresión>, fechas, customization), el código Python y los metadatos.",
+  "description": "Representación JSON de un dominio, un problema o un plan PDDL. Dominios y problemas son la entrada del planificador (fase 2 del parser); los planes, su salida. Versión 1: STRIPS. Versión 2: PDDL 1.2 (subconjunto ADL: tipos, precondiciones negativas, disyunciones, cuantificadores, igualdad y efectos condicionales). Versión 3: PDDL 2.1 numérico (funciones, expresiones, comparaciones, efectos numéricos, valores iniciales y métrica) y costes de acción. Versión 4: PDDL 2.1 temporal (acciones durativas, restricciones de duración, condiciones y efectos en at start, at end y over all, y efectos continuos). Versión 5: PDDL 2.2 (predicados derivados y literales iniciales temporizados). Versión 6: PDDL 3 (restricciones de trayectoria, preferencias, is-violated y funciones de objetos). Versión 7: PDDL+ (procesos, eventos y literales negados en el estado inicial). Versión 8: HPDL (HTN-PDDL, el lenguaje de SIADEX), en documentos con 'language': 'hpdl': tareas compuestas con sus métodos y sus redes de tareas, la red objetivo del problema, las construcciones de control de la búsqueda (corte, sortby, bind, print, maintain), el tiempo de HPDL (between, at <expresión>, fechas, customization), el código Python y los metadatos. Versión 9: planes jerárquicos con su descomposición. Versión 10: maintain y release en los efectos de una acción durativa, y las fechas de los pasos de un plan con calendario.",
   "type": "object",
   "required": [
     "kind"
@@ -56,10 +56,10 @@
   ],
   "$defs": {
     "version": {
-      "description": "Versión del formato (1 a 9). Las versiones nuevas solo añaden construcciones, así que un documento de una versión anterior sigue siendo válido.",
+      "description": "Versión del formato (1 a 10). Las versiones nuevas solo añaden construcciones, así que un documento de una versión anterior sigue siendo válido.",
       "type": "integer",
       "minimum": 1,
-      "maximum": 9
+      "maximum": 10
     },
     "loc": {
       "description": "Posición opcional en el fichero PDDL original (el fichero va en 'source' a nivel de documento).",
@@ -1284,6 +1284,14 @@
                 "description": "v9 (plan jerárquico): identificador de la acción en la descomposición.",
                 "type": "integer",
                 "minimum": 1
+              },
+              "start_date": {
+                "type": "string",
+                "description": "v10: con un calendario (:customization de HPDL con :time-format, :time-start y :time-unit), la fecha en que empieza la acción, en ese formato."
+              },
+              "end_date": {
+                "type": "string",
+                "description": "v10: la fecha en que acaba la acción durativa."
               }
             },
             "additionalProperties": false
@@ -1404,7 +1412,7 @@
       }
     },
     "literal_effect": {
-      "description": "Efecto simple: un átomo añadido, un átomo borrado ('not'), un efecto numérico o una conjunción de ellos. Es lo único que admite 'when'.",
+      "description": "Efecto simple: un átomo añadido, un átomo borrado ('not'), un efecto numérico o una conjunción de ellos. Es lo único que admite 'when'. v10 (HPDL): maintain y release, que así pueden ir en un momento de una acción durativa.",
       "type": "object",
       "required": [
         "op"
@@ -1419,7 +1427,9 @@
             "decrease",
             "assign",
             "scale-up",
-            "scale-down"
+            "scale-down",
+            "maintain",
+            "release"
           ]
         }
       },
@@ -1553,6 +1563,62 @@
           },
           "then": {
             "$ref": "#/$defs/numeric_effect"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "maintain"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "op",
+              "arg"
+            ],
+            "properties": {
+              "op": {
+                "const": "maintain"
+              },
+              "arg": {
+                "$ref": "#/$defs/atom"
+              },
+              "loc": {
+                "$ref": "#/$defs/loc"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "release"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "op",
+              "arg"
+            ],
+            "properties": {
+              "op": {
+                "const": "release"
+              },
+              "arg": {
+                "$ref": "#/$defs/atom"
+              },
+              "loc": {
+                "$ref": "#/$defs/loc"
+              }
+            },
+            "additionalProperties": false
           }
         }
       ]

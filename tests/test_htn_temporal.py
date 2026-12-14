@@ -600,6 +600,42 @@ def test_two_periodic_windows_that_never_meet() -> None:
     assert solved(tienda(init, "((recibir))")) is None
 
 
+def test_the_plan_gives_the_dates() -> None:
+    more = """(:customization (= :time-format "%d/%m/%Y %H:%M") (= :time-unit :minutes)
+               (= :time-start "01/03/2027 08:00"))"""
+    task = tienda(
+        '(between "01/03/2027 09:30" and "01/03/2027 12:00" (abierta))', "((vender))", more
+    )
+    plan = solved(task)
+    assert plan is not None
+    (step,) = plan.steps
+    assert (step.time, step.start_date, step.end_date) == (
+        90,
+        "01/03/2027 09:30",
+        "01/03/2027 09:35",
+    )
+    assert "; 1 (vender) 01/03/2027 09:30 - 01/03/2027 09:35" in plan.to_ipc()
+    document = plan.to_dict()
+    validate_document(document)
+    assert document["steps"][0]["end_date"] == "01/03/2027 09:35"
+    # Sin calendario, sin fechas.
+    plan = solved(tienda("(between 90 and 150 (abierta))", "((vender))"))
+    assert plan is not None and plan.steps[0].start_date is None
+
+
+def test_maintain_at_a_moment_of_a_durative_action() -> None:
+    # Mientras dura proteger, (p) no se puede borrar: quitar espera a que acabe.
+    domain = """(define (domain proteccion) (:requirements :htn-expansion :durative-actions)
+      (:predicates (p))
+      (:durative-action proteger :parameters () :duration (= ?duration 4) :condition ()
+        :effect (and (at start (:maintain (p))) (at end (not (:maintain (p))))))
+      (:durative-action quitar :parameters () :duration (= ?duration 1) :condition ()
+        :effect (at end (not (p)))))"""
+    problem = """(define (problem uno) (:domain proteccion) (:init (p))
+      (:tasks-goal :tasks [ (proteger) (quitar) ]))"""
+    assert timed(solved(temporal_task(domain, problem))) == {"proteger": (0, 4), "quitar": (3, 1)}
+
+
 def test_windows_with_dates() -> None:
     more = """(:customization (= :time-unit :minutes) (= :time-format "%d/%m/%Y %H:%M:%S")
                 (= :time-start "01/03/2027 08:00:00"))"""

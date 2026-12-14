@@ -5,6 +5,7 @@ import pytest
 
 from pyplanner import __version__, cli
 from pyplanner.cli import EXIT_INVALID_INPUT, EXIT_NO_PLAN, EXIT_UNSOLVABLE, main
+from pyplanner.schema import SCHEMA_VERSION
 from tests.samples import DOMAIN, PROBLEM
 
 
@@ -175,7 +176,7 @@ def hpdl_task(tmp_path: Path) -> tuple[Path, Path]:
 def test_parse_hpdl(hpdl_task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["parse", "--no-loc", str(hpdl_task[0])]) == 0
     document = json.loads(capsys.readouterr().out)
-    assert (document["language"], document["version"]) == ("hpdl", 9)
+    assert (document["language"], document["version"]) == ("hpdl", SCHEMA_VERSION)
     assert [t["name"] for t in document["tasks"]] == ["fabricar", "fabricartodo"]
 
 

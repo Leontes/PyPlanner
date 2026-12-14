@@ -1,4 +1,4 @@
-# JSON input format (version 9)
+# JSON input format (version 10)
 
 **English** · [Español](../es/formato-json.md)
 
@@ -34,8 +34,11 @@ PDDL file ──(phase 1: pyplanner.pddl)──► JSON ──(phase 2: pyplanne
   - v5: PDDL 2.2 (derived predicates and timed initial literals);
   - v6: PDDL 3 (trajectory constraints, preferences, `is-violated` and object fluents);
   - v7: PDDL+ (processes, events and negated literals in the initial state);
-  - v8 (current): HPDL, SIADEX's hierarchical language, in documents with
-    `"language": "hpdl"` (see [HPDL](#hpdl-v8)).
+  - v8: HPDL, SIADEX's hierarchical language, in documents with `"language": "hpdl"` (see
+    [HPDL](#hpdl-v8));
+  - v9: hierarchical plans, with their decomposition;
+  - v10 (current): `maintain` and `release` in the effects of a durative action, and the dates of
+    the steps of a plan with a calendar.
 
   Each version only **adds** constructs, so a v1 document is still valid.
 - Names start with a letter and go on with letters, digits, `-` or `_`. Up to v7, letters are
@@ -419,7 +422,8 @@ of the blocks inside it:
   - `{"op": "!=", "args": [t1, t2]}`, and `compare` with `"comparator": "!="`.
 - The arguments of atoms and tasks may be, besides terms, typed variables:
   `{"variable": "?y", "type": "piece"}`.
-- Effects: `{"op": "maintain", "arg": <atom>}` and `{"op": "release", "arg": <atom>}`.
+- Effects: `{"op": "maintain", "arg": <atom>}` and `{"op": "release", "arg": <atom>}`; from v10 on,
+  also at a moment of a durative action (`at-start`, `at-end`).
 - Expressions: `{"op": "variable", "name": "?d"}`; and `abs` and `sqrt` (one argument) and
   `pow` (two), with `args`.
 
@@ -502,7 +506,8 @@ The planner returns plans with `"kind": "plan"` (`pyplanner solve -f json`):
 
 A hierarchical plan (HPDL, v9) also carries the identifier of each action (`id`) and the
 decomposition of the goal network, like the IPC hierarchical format (see
-[HPDL](hpdl.md#solving)):
+[HPDL](hpdl.md#solving)). If the problem has a calendar, each action also carries the dates when
+it starts and ends, in its format (`start_date` and, if it is durative, `end_date`; v10):
 
 ```json
 {

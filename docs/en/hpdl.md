@@ -185,7 +185,8 @@ is launched (`pyplanner configs` shows it). The details are in
 - according to the manual, `(:maintain <atom>)` makes the atom true and protects it: while
   it is protected, no action or inline that deletes it can be applied (with a conditional
   delete, if its condition holds). `(not (:maintain <atom>))` removes the protection, and an
-  action that removes it can delete the atom in the same step;
+  action that removes it can delete the atom in the same step. In a durative action it goes at a
+  moment, like any effect: `(at start (:maintain (p)))`;
 - `bind` of a number replaces the variable with its expression, evaluated in the same state as
   the condition that binds it. If a method precondition binds it and one of its inlines uses
   it, it keeps the value it had when the method was applied. If the expression has no value,
@@ -300,6 +301,13 @@ root 1
 1 Fabricar P1 -> en-torno 3 4
 <==
 ; makespan = 7
+```
+
+If the problem has a calendar (`:time-format`, `:time-start` and `:time-unit`), the plan also
+gives, in one comment per action, the dates when it starts and ends:
+
+```text
+; 3 (cargar P1 T1) 01/03/2027 08:00:00 - 01/03/2027 10:00:00
 ```
 
 With `-f json`, the plan also carries the decomposition (see

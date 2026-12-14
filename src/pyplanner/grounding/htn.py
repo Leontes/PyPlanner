@@ -119,6 +119,7 @@ from pyplanner.loader.ast import (
     VariableValue,
     When,
 )
+from pyplanner.loader.calendar import Calendar
 
 #: Separador de los nombres de las pseudoacciones (``tarea@método``, ``tarea@método@k`` para
 #: la inline k): ``@`` no puede aparecer en un nombre de HPDL, y los nombres no pueden empezar
@@ -390,6 +391,7 @@ class HTNGrounding:
         doubt: por qué una búsqueda agotada no demuestra que no haya plan (``None``: sí).
         points: las funciones que guardan puntos de tiempo (ver
             :mod:`pyplanner.grounding.htn_points`).
+        calendar: el calendario del problema, para escribir las fechas del plan.
     """
 
     task: GroundTask
@@ -408,6 +410,7 @@ class HTNGrounding:
     windows: Mapping[Atom, Windows] = field(default_factory=dict)
     doubt: str | None = None
     points: frozenset[str] = frozenset()
+    calendar: Calendar = field(default_factory=Calendar)
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -1666,6 +1669,7 @@ class _Builder:
             windows=self.facts.windows,
             doubt=self.facts.doubt,
             points=self.points,
+            calendar=self.problem.calendar,
             timings=tuple(self.timings),
         )
 

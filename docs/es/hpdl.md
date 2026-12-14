@@ -183,7 +183,8 @@ propio de las tareas jerárquicas (`pyplanner configs` lo muestra). Los detalles
 - `(:maintain <átomo>)`, según el manual, hace cierto el átomo y lo protege: mientras está
   protegido, no se puede aplicar una acción ni una inline que lo borre (con un borrado
   condicional, si se cumple su condición). `(not (:maintain <átomo>))` quita la protección,
-  y una acción que la quita puede borrar el átomo en el mismo paso;
+  y una acción que la quita puede borrar el átomo en el mismo paso. En una acción durativa va en
+  un momento, como cualquier efecto: `(at start (:maintain (p)))`;
 - `bind` de un número sustituye la variable por su expresión, evaluada en el mismo estado
   que la condición que la liga. Si la liga la precondición de un método y la usa una de sus
   inlines, vale lo que valía al aplicar el método. Si la expresión no tiene valor, el `bind`
@@ -297,6 +298,13 @@ root 1
 1 Fabricar P1 -> en-torno 3 4
 <==
 ; makespan = 7
+```
+
+Si el problema tiene un calendario (`:time-format`, `:time-start` y `:time-unit`), el plan da
+también, en un comentario por acción, las fechas en que empieza y acaba:
+
+```text
+; 3 (cargar P1 T1) 01/03/2027 08:00:00 - 01/03/2027 10:00:00
 ```
 
 Con `-f json`, el plan lleva además la descomposición (ver

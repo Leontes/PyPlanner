@@ -1,4 +1,4 @@
-# Formato JSON de entrada (versión 9)
+# Formato JSON de entrada (versión 10)
 
 [English](../en/json-format.md) · **Español**
 
@@ -34,8 +34,11 @@ fichero PDDL ──(fase 1: pyplanner.pddl)──► JSON ──(fase 2: pyplann
   - v6: PDDL 3 (restricciones de trayectoria, preferencias, `is-violated` y funciones de
     objetos);
   - v7: PDDL+ (procesos, eventos y literales negados en el estado inicial);
-  - v8 (actual): HPDL, el lenguaje jerárquico de SIADEX, en documentos con
-    `"language": "hpdl"` (ver [HPDL](#hpdl-v8)).
+  - v8: HPDL, el lenguaje jerárquico de SIADEX, en documentos con `"language": "hpdl"` (ver
+    [HPDL](#hpdl-v8));
+  - v9: planes jerárquicos, con su descomposición;
+  - v10 (actual): `maintain` y `release` en los efectos de una acción durativa, y las fechas de
+    los pasos de un plan con calendario.
 
   Cada versión solo **añade** construcciones, así que un documento v1 sigue siendo
   válido.
@@ -416,7 +419,8 @@ tareas, también las de los bloques que tiene dentro: `{"variable": "start" | "e
   - `{"op": "!=", "args": [t1, t2]}`, y `compare` con `"comparator": "!="`.
 - Los argumentos de átomos y tareas pueden ser, además de términos, variables con tipo:
   `{"variable": "?y", "type": "pieza"}`.
-- Efectos: `{"op": "maintain", "arg": <átomo>}` y `{"op": "release", "arg": <átomo>}`.
+- Efectos: `{"op": "maintain", "arg": <átomo>}` y `{"op": "release", "arg": <átomo>}`; desde la
+  v10, también en un momento de una acción durativa (`at-start`, `at-end`).
 - Expresiones: `{"op": "variable", "name": "?d"}`; y `abs` y `sqrt` (un argumento) y `pow`
   (dos), con `args`.
 
@@ -499,7 +503,8 @@ El planificador devuelve los planes con `"kind": "plan"` (`pyplanner solve -f js
 
 Un plan jerárquico (HPDL, v9) lleva además el identificador de cada acción (`id`) y la
 descomposición de la red objetivo, como el formato jerárquico de las IPC (ver
-[HPDL](hpdl.md#resolver)):
+[HPDL](hpdl.md#resolver)). Si el problema tiene un calendario, cada acción lleva también las
+fechas en que empieza y acaba, en su formato (`start_date` y, si es durativa, `end_date`; v10):
 
 ```json
 {
