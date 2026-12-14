@@ -326,14 +326,15 @@ ejecuta antes:
   `python=True` en la API. Sin eso, una tarea con código da un error que lo dice. Leer el fichero
   (`parse`, `check`) nunca lo ejecuta.
 - Como en SIADEX, el cuerpo se envuelve en `def distancia(x1, y1, x2, y2):` y se quitan los `?`
-  fuera de las cadenas. Los objetos llegan como cadenas, con su nombre declarado, y los números,
-  como `float`; los argumentos son objetos, variables o números, no otras funciones. Tiene que
-  devolver un número o un booleano.
+  fuera de las cadenas (así que, en el código, `?x1` y `x1` son la misma variable). Los objetos
+  llegan como cadenas, con su nombre declarado, y los números, como `float`; los argumentos son
+  objetos, variables o números, no otras funciones. Tiene que devolver un número o un booleano.
 - Es Python 3 (SIADEX usa Python 2.7: lo escrito para él puede necesitar retoques). Si el código
   falla o no da un número, `solve` para con un error que dice qué función y con qué argumentos
   (SIADEX avisa y da 0).
-- Se supone que el resultado solo depende de los argumentos: se calcula una vez por argumentos, al
-  instanciar. Si una acción asigna la función, desde entonces vale lo asignado, como en SIADEX.
+- Se supone que el resultado solo depende de los argumentos (salvo si lee el estado: ver el módulo
+  `siadex` más abajo): se calcula una vez por argumentos, al instanciar. Si una acción asigna la
+  función, desde entonces vale lo asignado, como en SIADEX.
 
 Un derivado con código, como en SIADEX, recibe los argumentos ligados y, en lugar de cada variable
 libre, una lista vacía que rellena con sus valores:
@@ -370,8 +371,9 @@ return len(siadex.get_lunifiers(("cargado", None, "camion1")))
 
 - `get_lunifiers((predicado, arg1, …))`: los hechos ciertos en el estado actual que encajan con el
   patrón, una lista por hecho con los valores de los `None` (los objetos, con su nombre declarado),
-  en el orden de los hechos. Sin `None`, `[[]]` si el hecho es cierto y `[]` si no. En SIADEX
-  imprime las ligaduras y devuelve una tupla vacía.
+  en el orden de los hechos (el de `:init` y, después, el orden en que se han hecho ciertos). Sin
+  `None`, `[[]]` si el hecho es cierto y `[]` si no. En SIADEX imprime las ligaduras y devuelve una
+  tupla vacía.
 - Una función o un derivado cuyo código nombra `get_lunifiers` lee el estado: no se calcula al
   instanciar, sino en la búsqueda, cada vez que hace falta (guardando los resultados por estado).
   Puede ir en las precondiciones de las acciones y los métodos y en las condiciones de las inlines;

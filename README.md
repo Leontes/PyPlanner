@@ -27,8 +27,8 @@ planner: compound tasks, methods and task networks. It solves them with a hierar
 progression search that follows SIADEX's search control (method cut, cut and `:sortby` in
 formulas, `:random`), and the plan comes with its decomposition. It accepts almost all of
 HPDL time (durative actions, constraints in the networks, windows, dates and instants stored in
-functions) and, if asked, runs the Python code of functions and derived predicates
-([HPDL](docs/en/hpdl.md)).
+functions) and, if asked, runs its Python code (functions, derived predicates and the `siadex`
+module) ([HPDL](docs/en/hpdl.md)).
 
 ## Features
 
@@ -115,6 +115,7 @@ pyplanner solve -f json -o plan.json domain.pddl problem.pddl
 pyplanner solve -t 30 domain.pddl preferences.pddl         # with preferences: the best in 30 s
 pyplanner solve --delta 0.5 domain.pddl problem.pddl       # PDDL+: time step of 0.5
 pyplanner solve domain.hpdl problem.hpdl                   # HPDL: the plan and its decomposition
+pyplanner solve --python domain.hpdl problem.hpdl          # HPDL with Python code: if asked
 pyplanner configs                                            # configurations and portfolios
 
 # Phase 1: PDDL → JSON

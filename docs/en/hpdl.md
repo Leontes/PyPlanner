@@ -329,15 +329,15 @@ before:
   in the API. Without that, a task with code gives an error that says so. Reading the file
   (`parse`, `check`) never runs it.
 - As in SIADEX, the body is wrapped in `def distancia(x1, y1, x2, y2):` and the `?` outside strings
-  are removed. Objects arrive as strings, with their declared name, and numbers as `float`; the
-  arguments are objects, variables or numbers, not other functions. It has to return a number or a
-  boolean.
+  are removed (so, in the code, `?x1` and `x1` are the same variable). Objects arrive as strings,
+  with their declared name, and numbers as `float`; the arguments are objects, variables or numbers,
+  not other functions. It has to return a number or a boolean.
 - It is Python 3 (SIADEX uses Python 2.7: what was written for it may need changes). If the code
   fails or does not give a number, `solve` stops with an error that says which function and with
   which arguments (SIADEX warns and gives 0).
-- The result is assumed to depend only on the arguments: it is computed once per arguments, when
-  grounding. If an action assigns the function, from then on it is worth what was assigned, as in
-  SIADEX.
+- The result is assumed to depend only on the arguments (unless it reads the state: see the `siadex`
+  module below): it is computed once per arguments, when grounding. If an action assigns the
+  function, from then on it is worth what was assigned, as in SIADEX.
 
 A derived predicate with code, as in SIADEX, receives the bound arguments and, in place of each
 free variable, an empty list that it fills with its values:
@@ -371,10 +371,11 @@ return len(siadex.get_lunifiers(("cargado", None, "camion1")))
 })
 ```
 
-- `get_lunifiers((predicate, arg1, …))`: the facts true in the current state that match the
-  pattern, one list per fact with the values of the `None`s (objects, with their declared name), in
-  the order of the facts. Without `None`, `[[]]` if the fact is true and `[]` if not. In SIADEX it
-  prints the bindings and returns an empty tuple.
+- `get_lunifiers((predicate, arg1, …))`: the facts true in the current state that match the pattern,
+  one list per fact with the values of the `None`s (objects, with their declared name), in the order
+  of the facts (that of `:init` and then the order in which they became true). Without `None`,
+  `[[]]` if the fact is true and `[]` if not. In SIADEX it prints the bindings and returns an empty
+  tuple.
 - A function or a derived predicate whose code names `get_lunifiers` reads the state: it is not
   computed when grounding, but in the search, each time it is needed (keeping the results per
   state). It can go in the preconditions of actions and methods and in the conditions of inlines;

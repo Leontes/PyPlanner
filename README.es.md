@@ -28,8 +28,8 @@ SIADEX: tareas compuestas, métodos y redes de tareas. Las resuelve con una bús
 por progresión que sigue el control de la búsqueda de SIADEX (corte de métodos, corte y
 `:sortby` en las fórmulas, `:random`), y el plan sale con su descomposición. Admite casi
 todo el tiempo de HPDL (acciones durativas, restricciones en las redes, ventanas, fechas e
-instantes guardados en funciones) y, si se pide, ejecuta el código Python de las funciones y
-los derivados ([HPDL](docs/es/hpdl.md)).
+instantes guardados en funciones) y, si se pide, ejecuta su código Python (funciones, derivados
+y el módulo `siadex`) ([HPDL](docs/es/hpdl.md)).
 
 ## Características
 
@@ -120,6 +120,7 @@ pyplanner solve -f json -o plan.json dominio.pddl problema.pddl
 pyplanner solve -t 30 dominio.pddl preferencias.pddl       # con preferencias: el mejor en 30 s
 pyplanner solve --delta 0.5 dominio.pddl problema.pddl     # PDDL+: paso de tiempo de 0,5
 pyplanner solve dominio.hpdl problema.hpdl                 # HPDL: el plan y su descomposición
+pyplanner solve --python dominio.hpdl problema.hpdl        # HPDL con código Python: si se pide
 pyplanner configs                                            # configuraciones y portfolios
 
 # Fase 1: PDDL → JSON

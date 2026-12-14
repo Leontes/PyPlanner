@@ -10,7 +10,7 @@ from pyplanner.cli import main
 from pyplanner.errors import SchemaValidationError, SemanticError, UnsupportedFeatureError
 from pyplanner.grounding.grounder import ground
 from pyplanner.grounding.htn import ground_htn
-from pyplanner.grounding.htn_python import derived_facts
+from pyplanner.grounding.htn_python import _Patterns, derived_facts
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.hpdl.python import PythonCode, PythonCodeError, PythonNotAllowedError
@@ -556,3 +556,69 @@ def test_code_that_reads_the_state_with_time() -> None:
         "x",
     ]
     assert lee(accion("(= (cuenta) 2)") + esperar, "((x) (esperar))", "(p Alfa)") == []
+
+
+FORMAS = """
+(define (domain formas)
+  (:requirements :typing :htn-expansion :derived-predicates :negative-preconditions
+    :disjunctive-preconditions :universal-preconditions :conditional-effects :equality)
+  (:types obj)
+  (:constants a b c d - obj)
+  (:predicates (p ?x - obj) (rel ?x ?y - obj) (enlazado ?x - obj) (hecho))
+  (:derived (rel ?x ?y - obj) { pass })
+  (:derived (enlazado ?x - obj) (rel ?x d))
+  (:action o :parameters () :precondition (or (rel a ?y) (rel ?y a)) :effect (hecho))
+  (:action i :parameters (?x - obj) :precondition (imply (p ?x) (rel ?x ?z)) :effect (hecho))
+  (:action f :parameters () :precondition (forall (?z - obj) (rel ?z b)) :effect (hecho))
+  (:action w :parameters () :precondition ()
+    :effect (forall (?z - obj) (when (rel ?z ?z) (hecho))))
+  (:action marcar :parameters (?y - obj) :precondition () :effect (p ?y))
+  (:task Igual :parameters ()
+    (:method m :precondition (and (= ?w c) (rel ?w ?v)) :tasks ((marcar ?v))))
+  (:task Permutar :parameters ()
+    (:method m :precondition () :tasks < (marcar ?k) (:inline (rel b ?k) ()) >)))
+"""
+
+
+def test_how_derived_predicates_with_code_are_queried() -> None:
+    domain = load_domain(parse_hpdl(FORMAS))
+    problem = load_problem(
+        parse_hpdl("(define (problem uno) (:domain formas) (:tasks-goal :tasks ((Igual))))"),
+        domain,
+    )
+    patterns = _Patterns(frozenset({"rel"}))
+    patterns.collect(domain, problem)
+    # None: libre; "": ligado (a cada objeto de su tipo); un nombre: esa constante.
+    assert set(patterns.found) == {
+        ("rel", ("a", None)),  # or: cada rama por su lado
+        ("rel", (None, "a")),
+        ("rel", ("", None)),  # imply: ?x es de la acción, ?z libre; = liga ?w
+        ("rel", ("", "b")),  # forall
+        ("rel", ("", "")),  # when dentro de un forall
+        ("rel", ("", "d")),  # un derivado sin código: su cabeza está ligada
+        ("rel", ("b", "")),  # < >: en el orden escrito, marcar liga ?k
+        ("rel", ("b", None)),  # y también si la inline va primera
+    }
+
+
+def test_python_code_details() -> None:
+    code = PythonCode(
+        {
+            "barra": ((), r'return len("a\"?b")'),  # \" dentro de una cadena
+            "suelta": (("?x",), "?y = 2\nreturn ?y"),  # ?y no es un parámetro: se queda y
+            "meter": ((), "import siadex\nsiadex.add_literal(('p', 'b'))\nreturn 1"),
+        },
+        derived={"meter2": (("?x",), "import siadex\nsiadex.add_literal(('p', ?x))")},
+    )
+    assert code[("barra", ())] == 4
+    assert code[("suelta", ("a",))] == 2
+    assert len(code) == 2 and set(code) == {("barra", ()), ("suelta", ("a",))}
+    with pytest.raises(KeyError):
+        code[("otra", ())]
+    with pytest.raises(UnsupportedFeatureError, match="add_literal"):
+        code[("meter", ())]
+    with pytest.raises(UnsupportedFeatureError, match="add_literal"):
+        code.call_derived("meter2", ("b",))
+    clash = PythonCode({"x": ((), "return 1")}, derived={"x": ((), "return True")})
+    with pytest.raises(PythonCodeError, match="'x' es a la vez una función y un derivado"):
+        clash.compile()
