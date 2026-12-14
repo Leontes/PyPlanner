@@ -260,9 +260,11 @@ los años son los del calendario, y no hay zonas horarias. `:time-horizon-limit`
 `:time-horizon-relative` (cuánto después del principio) dicen hasta cuándo se repiten las ventanas;
 no limitan las acciones. Lo que diga el problema manda sobre el dominio. Sin horizonte, las ventanas
 no tienen fin, salvo si hay que desplegarlas: entonces se repiten hasta 1000 unidades después del
-último instante escrito, y `solve` lo avisa. Se despliegan las de un hecho que borra alguna acción,
-o que decide algo más que si se puede dar un paso (un efecto condicional, un corte, un derivado o
-el objetivo).
+último instante escrito, y `solve` lo avisa. Se despliegan todas si salen hasta 1000 literales
+temporizados: así la heurística ve cuándo se abre cada una, y los planes salen más cortos. Si salen
+más, solo las de un hecho que borra alguna acción, o que decide algo más que si se puede dar un paso
+(un efecto condicional, un corte, un derivado o el objetivo); las demás van por sus intervalos, que
+es exacto y no necesita horizonte.
 
 Si la búsqueda se agota, `solve` solo dice que no hay plan (`unsolvable`) si está demostrado. Con
 las ventanas desplegadas hay dos casos en que no lo está; entonces el resultado es `failed`, y el

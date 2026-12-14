@@ -263,9 +263,11 @@ years are those of the calendar, and there are no time zones. `:time-horizon-lim
 and `:time-horizon-relative` (how long after the beginning) say until when windows repeat; they do
 not bound the actions. What the problem says prevails over the domain. Without a horizon, windows
 have no end, unless they have to be unfolded: then they repeat until 1000 units after the last
-written instant, and `solve` says so. The ones unfolded are those of a fact that some action
-deletes, or that decides more than whether a step can be taken (a conditional effect, a cut, a
-derived predicate or the goal).
+written instant, and `solve` says so. All of them are unfolded if that gives up to 1000 timed
+literals: the heuristic then sees when each one opens, and plans come out shorter. With more, only
+those of a fact that some action deletes, or that decides more than whether a step can be taken (a
+conditional effect, a cut, a derived predicate or the goal); the others go by their intervals, which
+is exact and needs no horizon.
 
 If the search runs out, `solve` only says that there is no plan (`unsolvable`) when that is proved.
 With unfolded windows there are two cases where it is not; the result is then `failed`, and the

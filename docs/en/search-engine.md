@@ -1100,7 +1100,10 @@ composition.
   that point: they move together, without linear programming. An end that has not arrived yet is a
   point that is not a step; it goes after everything inside its task and is tied to the last thing
   when the task ends. Two states that store instants of different actions are told apart.
-- **Windows** (`grounding/htn_windows.py`, `grounding/windows.py`). The facts that only change with
+- **Windows** (`grounding/htn_windows.py`, `grounding/windows.py`). With few windows (up to
+  `UNFOLD_LIMIT` literals when unfolded) all of them are unfolded: the heuristic does not see the
+  intervals, and without them it chooses badly (a team outside its shift, for instance), with plans
+  up to twice as long. With more, the facts that only change with
   time, and that only have to be met, are not in the state: the timeline delays each step until the
   first window where it fits. It is a constraint that only delays, like the others, so the earliest
   schedule is still unique and there is no window to choose. The periodic ones are computed when

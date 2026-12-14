@@ -3,10 +3,13 @@
 Cambian con el tiempo los hechos de las ventanas (``(between a and b [and every n] p)``) y los de
 los literales temporizados (``(at t p)``). Cada predicado se trata de una de estas formas:
 
-* **Por sus intervalos,** si ninguna acción lo cambia y solo se consulta donde hay que cumplirlo
-  (precondiciones, condiciones de métodos e inlines, ``over all``). No está en el estado: cada paso
-  que lo consulta tiene que caer en uno de sus intervalos, y eso lo resuelve la línea temporal
+* **Por sus intervalos,** si ninguna acción lo cambia, solo se consulta donde hay que cumplirlo
+  (precondiciones, condiciones de métodos e inlines, ``over all``) y desplegarlo todo daría más de
+  :data:`UNFOLD_LIMIT` literales temporizados. No está en el estado: cada paso que lo consulta tiene
+  que caer en uno de sus intervalos, y eso lo resuelve la línea temporal
   (:mod:`pyplanner.grounding.windows`). Para el grounder, sus hechos son ciertos desde el principio.
+  Es exacto y no necesita horizonte, pero la heurística no ve las ventanas: con pocas, desplegarlas
+  da planes mejores (abrir una ventana es un paso del plan relajado).
 * **Como literales temporizados,** los de PDDL 2.2 (ver :mod:`pyplanner.grounding.temporal`), si su
   valor decide algo: la condición de un efecto, un corte, un derivado, el objetivo, o qué método
   se elige en una tarea con corte. También si hay efectos continuos o duraciones variables, que
@@ -67,6 +70,8 @@ from pyplanner.loader.ast import (
 DEFAULT_HORIZON = 1000.0
 #: Cuántos literales temporizados se admiten.
 MAX_TIMED_LITERALS = 20_000
+#: Hasta cuántos literales temporizados se despliegan todas las ventanas (ver el módulo).
+UNFOLD_LIMIT = 1_000
 #: El sufijo del hecho que dice que una ventana está abierta.
 OPEN = "@window"
 
@@ -128,6 +133,11 @@ def timed_facts(domain: Domain, problem: Problem, linear: bool) -> TimedFacts:
     )
     limit = problem.calendar.horizon
     limit = last + DEFAULT_HORIZON if limit is None else max(last, limit)
+
+    if not linear and _unfolded(parts, literals, limit) <= UNFOLD_LIMIT:
+        decisive = set(timed)  # pocas: se despliegan todas
+        by_windows = timed - changed - decisive
+        opened_by_windows = set()
 
     windows: dict[Atom, Windows] = {}
     init = set(problem.init)
@@ -241,6 +251,20 @@ def _in_turns(
                 "consultan ciertos y falsos, y solo se ha probado un orden"
             )
     return found, None
+
+
+def _unfolded(
+    parts: dict[Atom, list[Repeated]], literals: dict[Atom, list[TimedLiteral]], limit: float
+) -> int:
+    """Cuántos literales temporizados saldrían al desplegarlo todo hasta ``limit`` (contados hasta
+    pasar de :data:`UNFOLD_LIMIT`)."""
+    count = sum(len(found) for found in literals.values())
+    for items in parts.values():
+        for _ in Windows(tuple(items)).intervals(limit):
+            count += 2
+            if count > UNFOLD_LIMIT:
+                return count
+    return count
 
 
 def _intervals(initial: bool, literals: list[TimedLiteral]) -> Iterator[Interval]:
@@ -445,4 +469,4 @@ def _opened(node: object, predicates: set[str], effect: bool) -> object:
     return node
 
 
-__all__ = ["DEFAULT_HORIZON", "OPEN", "TimedFacts", "timed_facts"]
+__all__ = ["DEFAULT_HORIZON", "OPEN", "UNFOLD_LIMIT", "TimedFacts", "timed_facts"]

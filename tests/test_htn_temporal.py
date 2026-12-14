@@ -6,6 +6,7 @@ import random
 import pytest
 
 from pyplanner.errors import UnsupportedFeatureError
+from pyplanner.grounding import htn_windows
 from pyplanner.grounding.htn import (
     EMPTY,
     GroundRunningLeaf,
@@ -31,6 +32,13 @@ from tests.catalog import translated_htn, translated_htn_problems
 from tests.htn_time import Checker, Node, Step, best_makespan
 
 # --- La red -------------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def by_intervals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Las pruebas de este fichero miran las ventanas por intervalos, que con pocas ventanas no se
+    usarían: se despliegan (ver test_few_windows_are_unfolded)."""
+    monkeypatch.setattr(htn_windows, "UNFOLD_LIMIT", -1)
 
 
 def leaf(name: str) -> GroundTaskLeaf:
@@ -518,6 +526,9 @@ TIENDA = """
 """
 
 
+HORIZON_60 = "(:customization (= :time-horizon-limit 60))"
+
+
 def tienda(init: str, tasks: str, more: str = "", changed: bool = False) -> TemporalHTNTask:
     """Sin ``changed``, sin las acciones que abren y cierran: las ventanas van por intervalos."""
     text = TIENDA
@@ -794,6 +805,18 @@ def test_a_window_cut_short_leaves_a_doubt() -> None:
         result = search(task, SearchConfig("gbfs-hadd", "gbfs", "hadd"))
         assert result.status is status
         assert ("solo se han repetido hasta 1008" in result.message) == (not limit)
+
+
+def test_few_windows_are_unfolded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(htn_windows, "UNFOLD_LIMIT", 1_000)
+    # Pocas: se despliegan, y la heurística las ve.
+    task = tienda("(between 10 and 20 and every 10 (abierta))", "((vender))", HORIZON_60)
+    assert task.literals and not task.windows
+    assert timed(solved(task)) == {"vender": (10, 5)}
+    # Muchas: por intervalos.
+    task = tienda("(between 0 and 1 and every 1 (abierta))", "((vender))", "")
+    assert task.windows and not task.literals
+    assert timed(solved(task)) is None  # no cabe en ninguna
 
 
 def test_unfolded_windows_stop_at_the_horizon() -> None:

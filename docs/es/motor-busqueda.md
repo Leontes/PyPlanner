@@ -1107,7 +1107,10 @@ relajada.
   una arista con ese punto: se mueven juntos, sin programación lineal. Un fin que todavía no ha
   llegado es un punto que no es un paso; va detrás de todo lo que hay dentro de su tarea y se ata a
   lo último al acabarla. Que dos estados guarden instantes de acciones distintas los distingue.
-- **Ventanas** (`grounding/htn_windows.py`, `grounding/windows.py`). Los hechos que solo cambian con
+- **Ventanas** (`grounding/htn_windows.py`, `grounding/windows.py`). Con pocas ventanas (hasta
+  `UNFOLD_LIMIT` literales al desplegarlas) se despliegan todas: la heurística no ve los intervalos,
+  y sin ellos elige mal (por ejemplo, una brigada fuera de su turno), con planes hasta dos veces más
+  largos. Con más, los hechos que solo cambian con
   el tiempo, y que solo hay que cumplir, no están en el estado: la línea temporal retrasa cada paso
   hasta la primera ventana en que cabe. Es una restricción que solo retrasa, como las demás, así
   que la planificación más temprana sigue siendo única y no hay que elegir ventana. Las periódicas
