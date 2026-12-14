@@ -26,7 +26,8 @@ An input that uses something not supported yet is rejected with a clear error.
 planner: compound tasks, methods and task networks. It solves them with a hierarchical
 progression search that follows SIADEX's search control (method cut, cut and `:sortby` in
 formulas, `:random`), and the plan comes with its decomposition. It accepts almost all of
-HPDL time (durative actions, time constraints, windows and dates), but not Python code yet ([HPDL](docs/en/hpdl.md)).
+HPDL time (durative actions, constraints in the networks, windows, dates and instants stored in
+functions), but not Python code yet ([HPDL](docs/en/hpdl.md)).
 
 ## Features
 
