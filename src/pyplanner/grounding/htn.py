@@ -59,6 +59,7 @@ from pyplanner.grounding.discrete import (
 )
 from pyplanner.grounding.grounder import (
     GroundingContext,
+    _has_continuous,
     ground_with_context,
     relaxed_instances,
 )
@@ -462,8 +463,25 @@ def ground_htn(
         code.compile()  # :PyInit se ejecuta siempre, como en SIADEX
         domain, problem = derived_facts(domain, problem, code)
         problem = replace(problem, computed=code)
-    builder = _Builder(domain, problem, delta)
-    return builder.build()
+    try:
+        return _Builder(domain, problem, delta).build()
+    except UnsupportedFeatureError as temporal_error:
+        if domain.processes or domain.events:
+            raise
+        if not any(_has_continuous(a.effect) for a in domain.durative_actions):
+            raise
+        # Lo que el motor temporal no puede expresar (ritmos que dependen de variables que
+        # cambian de forma continua...), con el tiempo discretizado, como en lo clásico.
+        try:
+            grounding = _Builder(domain, problem, delta, world=True).build()
+        except UnsupportedFeatureError:
+            raise temporal_error from None
+        note = (
+            f"el motor temporal no admite esta tarea ({temporal_error}): se usa el motor con el "
+            "tiempo discretizado"
+        )
+        task = grounding.task
+        return replace(grounding, task=replace(task, notes=(*task.notes, note)))
 
 
 # --- Fórmulas de HPDL a fórmulas del grounder ------------------------------------------------
@@ -896,10 +914,14 @@ class _Builder:
        un paso: da sus efectos a la alcanzabilidad y a la composición relajada.
     """
 
-    def __init__(self, domain: Domain, problem: Problem, delta: float = DELTA) -> None:
+    def __init__(
+        self, domain: Domain, problem: Problem, delta: float = DELTA, world: bool = False
+    ) -> None:
         self.domain = domain
         self.problem = problem
         self.delta = delta
+        #: Si se usa el tiempo discretizado aunque no haya procesos ni eventos (ver ground_htn).
+        self.force_world = world
         #: Con procesos o eventos, el mundo del motor discretizado (ver compile_world) y sus
         #: acciones: los procesos (los de las acciones durativas también) y los eventos, que no
         #: son pasos, pero cuentan en las dos pasadas del grounder.
@@ -1052,7 +1074,7 @@ class _Builder:
 
     def build(self) -> HTNGrounding:
         self.domain, self.problem, self.points = stored_points(self.domain, self.problem)
-        if self.domain.processes or self.domain.events:
+        if self.domain.processes or self.domain.events or self.force_world:
             self.compile_world()
         elif self.timed():
             self.compile_time()
@@ -1339,6 +1361,13 @@ class _Builder:
             changing |= self.compiled.extra_targeted  # y los efectos continuos
         return frozenset(changing)
 
+    @property
+    def with_time(self) -> bool:
+        """``True`` si las acciones tienen duración: con el motor temporal (``compile_time``) o
+        con el tiempo discretizado (``compile_world``). ``[ ]`` es entonces un bloque que se
+        solapa."""
+        return self.compiled is not None or self.world is not None
+
     def in_search(self) -> InSearch:
         """Lo que se evalúa en la búsqueda de una precondición o una condición (ver
         :class:`InSearch`)."""
@@ -1401,7 +1430,7 @@ class _Builder:
         static = self.static_predicates() - self.facts.by_windows
         methods = [s for s in self.schemas.values() if s.kind == "method"]
         # Con acciones durativas, los elementos de [ ] también se intercalan.
-        timed = self.compiled is not None
+        timed = self.with_time
         ordered = not any(_interleaves(s.network, timed) for s in methods if s.network is not None)
         effects = self.task_effects() if ordered else {}
         for schema in methods:
@@ -1884,7 +1913,7 @@ class _Builder:
                 children.append(ground)
             if isinstance(network, Permutation):
                 return permutation(children)
-            if isinstance(network, Parallel) and self.compiled is not None:
+            if isinstance(network, Parallel) and self.with_time:
                 return overlap(children)
             return sequence(children)  # Sequence y Parallel ([ ] es una secuencia en lo clásico)
 

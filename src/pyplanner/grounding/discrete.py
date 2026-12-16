@@ -349,6 +349,17 @@ class DiscreteTask(GroundTask):
         del módulo). ``None`` si no es válido."""
         return self.step(state, action)[0]
 
+    def lift_helpful(self, state: State, helpful: frozenset[int]) -> frozenset[int]:
+        """Las acciones útiles de la proyección como pasos de la búsqueda: aquí, las mismas (en
+        la búsqueda jerárquica, también los métodos que llevan a ellas)."""
+        return helpful
+
+    def world_apply(self, state: State, action: GroundAction) -> State | None:
+        """Aplica un paso con la semántica de este motor, sin más: lo que usa la proyección de
+        la heurística para simular (ver :mod:`pyplanner.heuristics.projection`). Es
+        :meth:`apply`; en la búsqueda jerárquica, sin mirar la red pendiente."""
+        return DiscreteTask.step(self, State(state.facts, state.values), action)[0]
+
     def transition(self, state: State, action: GroundAction) -> tuple[State | None, float]:
         """El sucesor y el coste del paso: la espera hasta el siguiente cambio cuesta lo que
         avanza (A* sigue minimizando la duración); los demás pasos, su coste fijo. Con

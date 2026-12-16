@@ -8,7 +8,7 @@ lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
 Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
 Python, `siadex.add_literal` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
-Además, lee procesos y eventos de PDDL+, que SIADEX no tiene, pero todavía no los resuelve (ver
+Además, admite procesos y eventos de PDDL+, que SIADEX no tiene (ver
 [Procesos y eventos](#procesos-y-eventos)).
 
 ```bash
@@ -87,8 +87,34 @@ el manual ni en SIADEX:
   en PDDL.
 - Los efectos continuos (`#t`) van en los procesos y, como hasta ahora, en las acciones
   durativas.
-- Se leen y se comprueban (`parse`, `check`), pero **la búsqueda jerárquica todavía no los
-  resuelve**: `solve` da un error de «todavía no» en lugar de ignorarlos.
+
+**Al resolver**, el tiempo va discretizado, como en el motor de PDDL+ (ver
+[Motor de búsqueda](motor-busqueda.md#búsqueda-jerárquica-con-procesos-y-eventos)):
+
+- **El tiempo puede pasar entre dos pasos cualesquiera.** Una inline cuya condición todavía no
+  se cumple es «esperar hasta que se cumpla»: no hace falta nada más para esperar a algo.
+
+  ```lisp
+  (:method llenar :precondition ()
+    :tasks ((abrir) (:inline (>= (nivel) 5) ()) (cerrar)))   ; cierra al llegar a 5
+  ```
+
+- No se espera si no va a cambiar nada (sin acciones durativas en curso ni procesos con un ritmo
+  distinto de 0), ni con la red vacía: **el plan acaba con la red**. Si el objetivo de estado
+  necesita esperar, una inline al final.
+- **Separación:** las acciones y las inlines con efectos dejan pasar ε = 0,01 detrás, como en
+  PDDL+, porque VAL no admite dos acciones en el mismo instante. Los métodos y las inlines sin
+  efectos son un instante.
+- Tras cada cambio, los eventos se disparan en cascada, y un evento no puede romper una
+  protección de `:maintain`: si lo hace, ese camino no vale.
+- La precondición de un método solo se exige al aplicarlo, aunque los procesos la cambien
+  después. La búsqueda puede esperar antes de aplicarlo, y con corte de métodos vale el primero
+  que se cumple en ese instante.
+- `[ ]` se solapa, como con las acciones durativas: lo siguiente puede ir mientras dura una.
+- El plan da el instante y la duración de cada acción y la descomposición. Las esperas no salen.
+- Una tarea sin procesos ni eventos sigue en el motor temporal, salvo que este no admita sus
+  efectos continuos (un ritmo que crece con el tiempo, por ejemplo): entonces va al tiempo
+  discretizado, con una nota.
 
 ## Nombres
 
@@ -427,7 +453,9 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
-- los procesos y los eventos;
+- con procesos o eventos, el tiempo de HPDL: las restricciones de tiempo, las tareas inmediatas
+  (`!`), los instantes guardados en funciones y los literales temporizados y las ventanas del
+  estado inicial;
 - `siadex.add_literal` (llamarlo da un error), y el código que lee el estado
   (`siadex.get_lunifiers`) fuera de las precondiciones de las acciones y los métodos y de las
   condiciones de las inlines: en un efecto, en la condición de un `when` o de una `:!inline`, o

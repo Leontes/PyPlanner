@@ -2,13 +2,16 @@
 no los resuelve."""
 
 import re
+import subprocess
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
 from pyplanner.cli import main
 from pyplanner.errors import SemanticError, UndeclaredRequirementError, UnsupportedFeatureError
 from pyplanner.grounding.htn import ground_htn
+from pyplanner.grounding.htn_discrete import DiscreteHTNTask
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
@@ -17,6 +20,8 @@ from pyplanner.pddl import parse_pddl
 from pyplanner.plan import Plan
 from pyplanner.planner import solve
 from pyplanner.search.config import PRESETS
+from pyplanner.search.engine import search
+from tests.catalog import VALIDATE, collection_dir
 
 # La bañera (el ejemplo de OCLplus), con una cocina para las durativas.
 BANERA = """
@@ -376,3 +381,135 @@ def test_a_small_economy() -> None:
         assert state is not None
         total += cost
     assert task.is_goal(state) and round(total) == 32
+
+
+# --- La jerarquía plana: lo mismo que el motor de PDDL+ ----------------------------------------
+
+
+def _sexpr(text: str) -> list[Any]:
+    stack: list[list[Any]] = [[]]
+    for token in re.findall(r"\(|\)|[^\s()]+", re.sub(r";[^\n]*", "", text)):
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            done = stack.pop()
+            stack[-1].append(done)
+        else:
+            stack[-1].append(token)
+    return cast(list[Any], stack[0][0])
+
+
+def _show(node: object) -> str:
+    return "(" + " ".join(map(_show, node)) + ")" if isinstance(node, list) else str(node)
+
+
+def flat_hierarchy(domain_text: str, problem_text: str) -> tuple[str, str]:
+    """El dominio y el problema PDDL+ con la jerarquía que no restringe nada: una tarea con un
+    método por acción (las durativas, en [ ]) y el objetivo en una inline al final."""
+    renamed = {":numeric-fluents": ":fluents"}
+    dropped = {":duration-inequalities"}
+
+    def requirements(items: list[str]) -> list[str]:
+        return [renamed.get(r, r) for r in items if r not in dropped] + [":htn-expansion"]
+
+    sections, methods = [], ["(:method hecho :precondition () :tasks ())"]
+    for section in _sexpr(domain_text)[2:]:
+        if section[0] == ":requirements":
+            section = [":requirements", *requirements(section[1:])]
+        elif section[0] in (":action", ":durative-action"):
+            variables = [v for v in section[section.index(":parameters") + 1] if v[0] == "?"]
+            call = _show([section[1], *variables])
+            tasks = (
+                f"([ {call} (Resolver) ])"
+                if section[0] == ":durative-action"
+                else (f"({call} (Resolver))")
+            )
+            methods.append(f"(:method con-{section[1]} :precondition () :tasks {tasks})")
+        sections.append(_show(section))
+    name = _sexpr(domain_text)[1][1]
+    task = "(:task Resolver :parameters () " + " ".join(methods) + ")"
+    domain = f"(define (domain {name}) " + " ".join(sections) + f" {task})"
+    problem = _sexpr(problem_text)
+    goal = next(s[1] for s in problem[1:] if s[0] == ":goal")
+    kept = [_show(s) for s in problem[1:] if s[0] != ":metric"]
+    network = f"(:tasks-goal :tasks ((Resolver) (:inline {_show(goal)} ())))"
+    return domain, "(define " + " ".join(kept) + f" {network})"
+
+
+def _validate(domain: Path, problem: Path, plan: Plan, end: float, tmp_path: Path) -> str:
+    """VAL con una acción vacía al final del plan: VAL solo simula hasta el último suceso, y
+    el objetivo se puede cumplir esperando tras la última acción."""
+    text = re.sub(r";[^\n]*", "", domain.read_text(encoding="utf-8"))
+    head, _, _ = text.rpartition(")")
+    marker = "(:action fin-del-plan :parameters () :precondition (and) :effect (and))"
+    (tmp_path / "d.pddl").write_text(head + marker + ")\n", encoding="utf-8")
+    lines = [
+        f"{s.time:.6f}: ({' '.join((s.name, *s.args))})"
+        + ("" if s.duration is None else f" [{s.duration:.6f}]")
+        for s in plan.steps
+    ]
+    last = max((s.time + (s.duration or 0.0) for s in plan.steps), default=0.0)
+    lines.append(f"{max(end, last + 0.01):.6f}: (fin-del-plan)")
+    (tmp_path / "plan").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    command = [str(VALIDATE), "-t", "0.001", str(tmp_path / "d.pddl"), str(problem)]
+    run = subprocess.run([*command, str(tmp_path / "plan")], capture_output=True, text=True)
+    return run.stdout
+
+
+@pytest.mark.parametrize("collection", ["smtplan/car-nodrag", "smtplan/generator-events"])
+def test_flat_hierarchies(collection: str, tmp_path: Path) -> None:
+    directory = collection_dir(collection)
+    domain_text, problem_text = flat_hierarchy(
+        (directory / "domain.pddl").read_text(encoding="utf-8"),
+        (directory / "p01.pddl").read_text(encoding="utf-8"),
+    )
+    domain = load_domain(parse_hpdl(domain_text))
+    problem = load_problem(parse_hpdl(problem_text), domain)
+    result = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
+    assert result.plan is not None, result.search.message
+    if VALIDATE.exists():
+        task = cast(DiscreteHTNTask, result.task)
+        state, end = task.init, 0.0
+        for index in result.search.plan or ():
+            state, _, elapsed = task.timed_transition(state, task.action_at(index))
+            end += elapsed
+        output = _validate(directory / "domain.pddl", directory / "p01.pddl", result.plan, end,
+                           tmp_path)  # fmt: skip
+        assert "Plan valid" in output, output
+
+
+def test_nonlinear_rates_fall_back_to_discrete_time() -> None:
+    # El motor temporal no admite el repostaje (su caudal crece con el tiempo que lleva): como en
+    # lo clásico, la tarea pasa al tiempo discretizado, con una nota.
+    directory = collection_dir("smtplan/generator-nonlinear")
+    domain_text, problem_text = flat_hierarchy(
+        (directory / "domain.pddl").read_text(encoding="utf-8"),
+        (directory / "p01.pddl").read_text(encoding="utf-8"),
+    )
+    domain = load_domain(parse_hpdl(domain_text))
+    problem = load_problem(parse_hpdl(problem_text), domain)
+    task = HTNTask.from_grounding(ground_htn(domain, problem))
+    assert isinstance(task, DiscreteHTNTask)
+    assert any("tiempo discretizado" in note for note in task.notes)
+    assert solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60).plan is not None
+
+
+def test_blocks_overlap_with_processes() -> None:
+    # En [ ], lo siguiente puede ir mientras dura una acción durativa.
+    task = tarea_banera("([ (calentar) (servir) ])")
+    state = task.init
+    for name in ("@root@goal", "calentar@start"):
+        (step,) = (a for a in task.applicable(state) if a.name == name)
+        state = task.apply(state, step)
+    assert "servir" in [a.name for a in task.applicable(state)]
+
+
+def test_checking_with_a_finer_step() -> None:
+    # El plan se vuelve a simular con un paso menor, con los pasos de la red en su sitio.
+    task = tarea_banera("((abrir) (:inline (>= (nivel) 5) ()) (cerrar))")
+    result = search(task, PRESETS["gbfs-tff-pref-tb"])
+    assert result.plan is not None
+    assert task.check(result.plan, 0.1) is None
+    # Sin la espera, la inline no se cumple.
+    plan = [i for i in result.plan if task.action_at(i).name != "_wait-until"]
+    assert "no es aplicable" in (task.check(plan, 0.1) or "")

@@ -77,7 +77,7 @@ class ProjectionHeuristic(Heuristic):
         shortfall = task.shortfall(state)
         for index in preferred:
             if index in self.starts:
-                successor = task.apply(state, task.actions[index])
+                successor = task.world_apply(state, task.actions[index])
                 if successor is not None:
                     shortfall = max(shortfall, task.shortfall(successor))
         return shortfall
@@ -88,7 +88,8 @@ class ProjectionHeuristic(Heuristic):
         task = self.discrete
         shortfall = task.shortfall(state) if self.projects else 0.0
         if shortfall:
-            preferred = self._reducing(state, shortfall) or preferred
+            reducing = self._reducing(state, shortfall)
+            preferred = task.lift_helpful(state, reducing) if reducing else preferred
         if task.wait.index in preferred:
             preferred = preferred | {task.jump.index}
         return preferred
@@ -99,7 +100,7 @@ class ProjectionHeuristic(Heuristic):
         reducing = []
         for action in self.candidates:
             if action.applicable(state):
-                successor = task.apply(state, action)
+                successor = task.world_apply(state, action)
                 if successor is not None and task.shortfall(successor) < shortfall - task.epsilon:
                     reducing.append(action.index)
         return frozenset(reducing)

@@ -1164,6 +1164,51 @@ de las siete:
 Con 5 núcleos se resuelve todo lo que resuelve alguna de las siete, así que con más se usa el
 de 5.
 
+## Búsqueda jerárquica con procesos y eventos
+
+Con procesos o eventos (ver [HPDL](hpdl.md#procesos-y-eventos)), la búsqueda jerárquica va sobre
+el **tiempo discretizado** del motor de PDDL+ (ver [Procesos y eventos](#procesos-y-eventos)):
+`grounding/htn_discrete.py`, `DiscreteHTNTask`, que une `HTNTask` y `DiscreteTask`. El estado
+lleva la red pendiente y el estado del motor discretizado.
+
+- **Grounding.** `compile_world` (`grounding/discrete.py`) compila las acciones durativas como
+  en el motor de PDDL+. Su inicio y su fin pasan a ser esquemas de tareas, como en el motor
+  temporal. Sus relojes, los procesos y los eventos son acciones del mundo: van a las dos pasadas
+  del grounding jerárquico, como los literales temporizados, pero no son pasos. `ground_world`
+  las separa después.
+- **Pasos.** Los de la red y dos esperas: `_wait-until`, hasta el siguiente cambio, y `_wait`, de
+  δ, solo si el flujo no es exacto (con un flujo exacto, la primera ya lleva al siguiente
+  instante que importa). No se espera con la red vacía ni si no va a cambiar nada: ninguna
+  acción durativa en curso ni ningún proceso activo con un ritmo distinto de 0.
+- **A dónde espera.** `_wait-until` se fija en las condiciones de los pasos a los que puede
+  llevar la red desde sus tareas elegibles (sus descomposiciones, también las que todavía no
+  están elegibles) y en las de los eventos. En una jerarquía que no restringe nada, esperar
+  hasta poder parar el coche antes de elegir pararlo; en una que guía, solo lo que importa.
+  Las condiciones con valores capturados por un método no cuentan: no tienen valor en el
+  estado.
+- **Cada paso.**
+  - Una acción, el inicio o el fin de una durativa, o una inline con efectos: sus efectos, los
+    eventos en cascada, las invariantes y ε.
+  - Un método o una inline sin efectos: un instante.
+  - `settle` comprueba además que ningún evento rompa una protección de `:maintain`.
+  - Una durativa queda en curso en la red hasta su fin, y `[ ]` se solapa.
+- **Heurística.** La composición relajada (ver [Búsqueda jerárquica](#búsqueda-jerárquica-hpdl))
+  sobre la relajación del motor de PDDL+: la espera con los ritmos de los procesos y los eventos
+  como reglas. Va envuelta en la proyección de las invariantes (ver
+  [Heurística con procesos y eventos](#heurística-con-procesos-y-eventos)), que simula con la
+  semántica del motor discretizado, sin mirar la red (`world_apply`).
+- **Validación.** Como en PDDL+: el plan se vuelve a simular con δ/10 y, si falla, se busca con
+  δ/2.
+- **Sin procesos ni eventos**, una tarea con acciones durativas sigue en el motor temporal, salvo
+  que este no admita sus efectos continuos. Entonces, como en lo clásico, va al tiempo
+  discretizado, con una nota.
+
+Comprobado con las jerarquías planas (una tarea que hace cualquier acción y el objetivo en una
+inline final) de las colecciones de PDDL+ del catálogo. En las que tienen procesos o eventos
+(car-nodrag, generator-events) y en generator-nonlinear, que pasa al tiempo discretizado,
+resuelven lo mismo que el motor de PDDL+, con planes válidos para VAL y la misma duración. En
+generator-toricelli todavía se quedan cortas: la búsqueda reposta a trozos.
+
 ## Uso desde la terminal
 
 ```bash

@@ -60,8 +60,15 @@ from pyplanner.grounding.htn import (
     GroundTaskLeaf,
     HTNGrounding,
     TaskKey,
+    leaves,
 )
-from pyplanner.grounding.htn_task import Composition, HTNState, HTNTask, _composition, eligible
+from pyplanner.grounding.htn_task import (
+    Composition,
+    HTNState,
+    HTNTask,
+    _composition,
+    eligible,
+)
 from pyplanner.grounding.htn_temporal import TimedStep
 from pyplanner.grounding.numeric import evaluate
 from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State
@@ -119,16 +126,26 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
                 yield self.wait
 
     def _watched_conditions(self, state: State) -> set[int]:
-        """Las condiciones en las que se fija ``_wait-until``: las de los pasos elegibles de la
-        red y las de los eventos, cuyos hechos se cumplen y que tienen valor (los valores que
-        captura un método para sus inlines no lo tienen en el estado)."""
+        """Las condiciones en las que se fija ``_wait-until``: las de los pasos a los que puede
+        llevar la red desde sus tareas elegibles (las acciones, los métodos y las inlines de
+        sus descomposiciones) y las de los eventos, cuyos hechos se cumplen y que tienen valor
+        (los valores que captura un método para sus inlines no lo tienen en el estado).
+
+        Como en el motor discretizado, que mira las de todas las acciones: esperar sirve para
+        llegar a algo que la red todavía no tiene elegible (en una jerarquía que no restringe,
+        esperar hasta poder parar el coche antes de elegir pararlo)."""
         assert isinstance(state, HTNState)
         conditions, variables, _ = self._jump_watch
         by_action, events = self._watched_by_action
         facts, values = state.facts, state.values
         groups = list(events)
+        actions: set[int] = set()
         for _, leaf in eligible(state.network):
-            groups += (by_action[i] for i in self.options(leaf) if i in by_action)
+            if isinstance(leaf, GroundTaskLeaf) and not isinstance(leaf, GroundRunningLeaf):
+                actions |= self._reachable.get(leaf.key, frozenset())
+            else:
+                actions.update(self.options(leaf))
+        groups += (by_action[i] for i in actions if i in by_action)
         return {
             i
             for pos, neg, indices in groups
@@ -136,6 +153,63 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
             for i in indices
             if all(values[v] is not None for v in variables[i])
         }
+
+    @cached_property
+    def _reachable(self) -> dict[TaskKey, frozenset[int]]:
+        """Por tarea, las acciones a las que puede llevar: las de una primitiva, y los métodos
+        de una compuesta con todo lo de sus redes (inlines y lo de sus tareas)."""
+        direct: dict[TaskKey, set[int]] = {}
+        calls: dict[TaskKey, set[TaskKey]] = {}
+        for key, actions in self.primitive.items():
+            direct.setdefault(key, set()).update(actions)
+            direct[key].update(self.ends.get(key, ()))
+        for key, methods in self.methods.items():
+            found = direct.setdefault(key, set())
+            for index in methods:
+                found.add(index)
+                for leaf in leaves(self.instances[index].network):
+                    if isinstance(leaf, GroundInlineLeaf):
+                        found.update(leaf.actions)
+                    else:
+                        calls.setdefault(key, set()).add(leaf.key)
+        reached = {key: set(found) for key, found in direct.items()}
+        changed = True
+        while changed:
+            changed = False
+            for key, called in calls.items():
+                before = len(reached[key])
+                for other in called:
+                    reached[key] |= reached.get(other, set())
+                changed |= len(reached[key]) != before
+        return {key: frozenset(found) for key, found in reached.items()}
+
+    def lift_helpful(self, state: State, helpful: frozenset[int]) -> frozenset[int]:
+        """Las acciones útiles de la proyección (las que reducen lo que falta) solo son pasos si
+        la red las tiene elegibles: también lo son los métodos aplicables cuya descomposición
+        puede llevar a alguna."""
+        if not helpful:
+            return helpful
+        size = len(self.actions)
+        lifted = set(helpful)
+        for step in self.applicable(state):
+            reach = self._method_reach.get(step.index % size)
+            if reach is not None and reach & helpful:
+                lifted.add(step.index)
+        return frozenset(lifted)
+
+    @cached_property
+    def _method_reach(self) -> dict[int, frozenset[int]]:
+        """Por método, las acciones a las que puede llevar su red (ver :attr:`_reachable`)."""
+        reach: dict[int, frozenset[int]] = {}
+        for index, instance in self.instances.items():
+            found: set[int] = set()
+            for leaf in leaves(instance.network):
+                if isinstance(leaf, GroundInlineLeaf):
+                    found.update(leaf.actions)
+                else:
+                    found |= self._reachable.get(leaf.key, frozenset())
+            reach[index] = frozenset(found)
+        return reach
 
     @cached_property
     def _watched_by_action(

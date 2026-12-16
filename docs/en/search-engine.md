@@ -1156,6 +1156,49 @@ seven:
 With 5 cores, everything that any of the seven solves is solved, so with more cores the
 5-core one is used.
 
+## Hierarchical search with processes and events
+
+With processes or events (see [HPDL](hpdl.md#processes-and-events)), the hierarchical search runs
+on the **discretized time** of the PDDL+ engine (see [Processes and events](#processes-and-events)):
+`grounding/htn_discrete.py`, `DiscreteHTNTask`, which joins `HTNTask` and `DiscreteTask`. The state
+carries the pending network and the state of the discretized engine.
+
+- **Grounding.** `compile_world` (`grounding/discrete.py`) compiles durative actions as in the
+  PDDL+ engine. Their start and end become task schemas, as in the temporal engine. Their clocks,
+  the processes and the events are world actions: they go to both passes of the hierarchical
+  grounding, like timed literals, but they are not steps. `ground_world` separates them afterwards.
+- **Steps.** The network's and two waits: `_wait-until`, until the next change, and `_wait`, of δ,
+  only if the flow is not exact (with an exact flow, the first one already leads to the next
+  instant that matters). There is no waiting with an empty network nor if nothing is going to
+  change: no durative action running and no active process with a rate other than 0.
+- **What it waits for.** `_wait-until` looks at the conditions of the steps the network can lead
+  to from its eligible tasks (their decompositions, also those not eligible yet) and at those of
+  the events. In a hierarchy that restricts nothing, it waits until the car can be stopped before
+  choosing to stop it; in one that guides, only what matters. Conditions with values captured by
+  a method do not count: they have no value in the state.
+- **Each step.**
+  - An action, the start or end of a durative one, or an inline with effects: its effects, the
+    events in cascade, the invariants and ε.
+  - A method or an inline without effects: an instant.
+  - `settle` also checks that no event breaks a `:maintain` protection.
+  - A durative action stays running in the network until its end, and `[ ]` overlaps.
+- **Heuristic.** The relaxed composition (see [Hierarchical search](#hierarchical-search-hpdl))
+  over the PDDL+ engine's relaxation: the wait with the processes' rates and the events as rules.
+  It is wrapped in the invariant projection (see
+  [Heuristic with processes and events](#heuristic-with-processes-and-events)), which simulates
+  with the discretized engine's semantics, without looking at the network (`world_apply`).
+- **Validation.** As in PDDL+: the plan is simulated again with δ/10 and, if it fails, it is
+  searched again with δ/2.
+- **Without processes or events**, a task with durative actions stays on the temporal engine,
+  unless it does not accept its continuous effects. Then, as in classical planning, it goes to
+  discretized time, with a note.
+
+Checked with the flat hierarchies (a task that does any action and the goal in a final inline) of
+the catalog's PDDL+ collections. In those with processes or events (car-nodrag, generator-events)
+and in generator-nonlinear, which goes to discretized time, they solve the same as the PDDL+
+engine, with plans that VAL accepts and the same duration. In generator-toricelli they still fall
+short: the search refuels in pieces.
+
 ## Command-line usage
 
 ```bash

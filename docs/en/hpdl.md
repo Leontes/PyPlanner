@@ -8,9 +8,8 @@ JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves*
 hierarchical progression search, and the plan comes with its decomposition (see
 [Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
 action are missing, and of Python code, `siadex.add_literal` (see
-[What is not accepted yet](#what-is-not-accepted-yet)). It also reads PDDL+ processes and events,
-which SIADEX does not have, but it does not solve them yet (see
-[Processes and events](#processes-and-events)).
+[What is not accepted yet](#what-is-not-accepted-yet)). It also accepts PDDL+ processes and events,
+which SIADEX does not have (see [Processes and events](#processes-and-events)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -87,8 +86,35 @@ manual nor in SIADEX:
 - That is why they accept nothing of search control: no cut, `:sortby`, `bind`, `:print` or
   `:maintain`. Their variables have to be parameters or quantified, as in PDDL.
 - Continuous effects (`#t`) go in processes and, as before, in durative actions.
-- They are read and checked (`parse`, `check`), but **the hierarchical search does not solve them
-  yet**: `solve` gives a "not yet" error instead of ignoring them.
+
+**When solving**, time is discretized, as in the PDDL+ engine (see
+[Search engine](search-engine.md#hierarchical-search-with-processes-and-events)):
+
+- **Time can pass between any two steps.** An inline whose condition does not hold yet means
+  "wait until it holds": nothing else is needed to wait for something.
+
+  ```lisp
+  (:method llenar :precondition ()
+    :tasks ((abrir) (:inline (>= (nivel) 5) ()) (cerrar)))   ; closes when it reaches 5
+  ```
+
+- There is no waiting if nothing is going to change (no durative actions running and no
+  processes with a rate other than 0), nor with an empty network: **the plan ends with the
+  network**. If the state goal needs waiting, an inline at the end.
+- **Separation:** actions and inlines with effects let ε = 0.01 pass after them, as in PDDL+,
+  because VAL does not accept two actions at the same instant. Methods and inlines without
+  effects are an instant.
+- After each change, events fire in cascade, and an event cannot break a `:maintain` protection:
+  if it does, that path is not valid.
+- A method precondition is only required when the method is applied, even if processes change
+  it later. The search may wait before applying it, and with a method cut the first one that
+  holds at that instant is used.
+- `[ ]` overlaps, as with durative actions: what follows can go while one lasts.
+- The plan gives the instant and duration of each action and the decomposition. Waits do not
+  appear.
+- A task without processes or events stays on the temporal engine, unless it does not accept
+  its continuous effects (a rate that grows with time, for example): then it goes to discretized
+  time, with a note.
 
 ## Names
 
@@ -427,7 +453,8 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
-- processes and events;
+- with processes or events, HPDL time: time constraints, immediate tasks (`!`), instants stored
+  in functions, and timed literals and windows in the initial state;
 - `siadex.add_literal` (calling it gives an error), and code that reads the state
   (`siadex.get_lunifiers`) outside the preconditions of actions and methods and the conditions of
   inlines: in an effect, in the condition of a `when` or of a `:!inline`, or in a durative action;
