@@ -386,6 +386,9 @@ validation gives an error that says where.
 | `customization` | domain and problem | `{"time_unit": "minutes", "time_format": "%d/%m/%Y %H:%M:%S", "time_start": …, "time_horizon_limit": …, "time_horizon_relative": …}` |
 | `pyinit` | domain and problem | the code of `:PyInit` |
 
+An HPDL domain can also carry `processes` and `events`, with the same format as in PDDL+ (see
+[PDDL+](#pddl-v7)).
+
 **Tasks and methods.**
 
 ```json

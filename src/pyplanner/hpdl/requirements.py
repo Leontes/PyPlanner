@@ -2,6 +2,8 @@
 
 HPDL tiene sus propios requisitos (manual de HTN-PDDL 1.1, sección 17), con nombres distintos de
 los de PDDL en lo numérico (``:fluents``) y con dos nuevos: ``:metatags`` y ``:htn-expansion``.
+PyPlanner añade los de PDDL+ para los procesos y los eventos, que el manual no tiene: ``:time`` y
+``:continuous-effects``.
 Como en PDDL (:mod:`pyplanner.requirements`), toda construcción usada tiene que tener su
 requisito declarado:
 
@@ -15,6 +17,12 @@ requisito declarado:
 * funciones, comparaciones, efectos numéricos, valores iniciales y ``bind`` de un número →
   ``:fluents``;
 * acciones durativas → ``:durative-actions``;
+* procesos y eventos → ``:time``. Sus efectos continuos necesitan además ``:fluents``, como
+  cualquier efecto numérico.
+
+Los efectos continuos de una acción durativa (``increase``/``decrease`` con ``#t``) no necesitan
+nada más que ``:durative-actions``, como hasta ahora en HPDL; ``:continuous-effects`` se admite
+(lo traen los dominios que vienen de PDDL+), pero no se exige.
 * ``:derived`` → ``:derived-predicates``;
 * literales temporizados en ``:init`` (``at`` y ``between``) → ``:timed-initial-literals``;
 * ``:meta`` → ``:metatags``;
@@ -51,6 +59,9 @@ HPDL_REQUIREMENTS: frozenset[str] = frozenset(
         ":timed-initial-literals",
         ":metatags",
         ":htn-expansion",
+        # De PDDL+ (no están en el manual): procesos, eventos y efectos continuos.
+        ":time",
+        ":continuous-effects",
     }
 )
 
@@ -130,6 +141,15 @@ def hpdl_requirement_uses(document: Mapping[str, Any]) -> Iterator[RequirementUs
         yield RequirementUse(":durative-actions", "una acción durativa", path, _loc(action))
         yield from _meta(action, path)
         yield from _typed(action.get("parameters", []), f"{path}.parameters")
+    for key, kind in (("processes", "un proceso"), ("events", "un evento")):
+        for i, happening in enumerate(document.get(key, [])):
+            path = f"{key}[{i}]"
+            yield RequirementUse(":time", kind, path, _loc(happening))
+            yield from _typed(happening.get("parameters", []), f"{path}.parameters")
+            if "precondition" in happening:
+                yield from _formula(happening["precondition"], f"{path}.precondition")
+            if "effect" in happening:
+                yield from _effect(happening["effect"], f"{path}.effect")
     for i, task in enumerate(document.get("tasks", [])):
         path = f"tasks[{i}]"
         yield RequirementUse(":htn-expansion", "una tarea compuesta", path, _loc(task))

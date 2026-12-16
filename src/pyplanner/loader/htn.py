@@ -70,9 +70,31 @@ _TIME_VARIABLES = ("?start", "?end")
 
 
 def check_supported(ctx: "_Context", document: JSON) -> None:
-    """Da un error de «todavía no» con lo primero que el planificador aún no admite."""
+    """Da un error de «todavía no» con lo primero que el planificador aún no admite, y uno de
+    semántica si un proceso o un evento usa el control de la búsqueda."""
     for what, node, path in _unsupported(document):
         ctx.fail(f"todavía no se admite {what}", node, path, UnsupportedFeatureError)
+    for key, kind in (("processes", "un proceso"), ("events", "un evento")):
+        for i, happening in enumerate(document.get(key, [])):
+            for node, path in _walk(happening, f"{key}[{i}]"):
+                if node.get("op") in _SEARCH_CONTROL:
+                    ctx.fail(
+                        f"{_SEARCH_CONTROL[node['op']]} no tiene sentido en {kind}: los procesos y "
+                        "los eventos no los elige la búsqueda, ocurren solos",
+                        node,
+                        path,
+                    )
+
+
+#: Lo de HPDL que solo tiene sentido en lo que elige la búsqueda (acciones, métodos e inlines).
+_SEARCH_CONTROL = {
+    "cut": "el corte",
+    "sortby": ":sortby",
+    "bind": "bind",
+    "print": ":print",
+    "maintain": ":maintain",
+    "release": "(not (:maintain …))",
+}
 
 
 def _unsupported(document: JSON) -> Iterator[tuple[str, JSON, str]]:

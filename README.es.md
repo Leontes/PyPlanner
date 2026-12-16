@@ -29,7 +29,8 @@ por progresión que sigue el control de la búsqueda de SIADEX (corte de método
 `:sortby` en las fórmulas, `:random`), y el plan sale con su descomposición. Admite casi
 todo el tiempo de HPDL (acciones durativas, restricciones en las redes, ventanas, fechas e
 instantes guardados en funciones) y, si se pide, ejecuta su código Python (funciones, derivados
-y el módulo `siadex`) ([HPDL](docs/es/hpdl.md)).
+y el módulo `siadex`). Lee también procesos y eventos de PDDL+ en HPDL, que la búsqueda
+jerárquica todavía no resuelve ([HPDL](docs/es/hpdl.md)).
 
 ## Características
 

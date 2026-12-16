@@ -8,6 +8,8 @@ lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
 Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
 Python, `siadex.add_literal` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
+Además, lee procesos y eventos de PDDL+, que SIADEX no tiene, pero todavía no los resuelve (ver
+[Procesos y eventos](#procesos-y-eventos)).
 
 ```bash
 pyplanner parse dominio.hpdl -o dominio.json   # fase 1: HPDL → JSON
@@ -64,6 +66,30 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
   **código Python** (`{ … }` y `:PyInit`) y **metadatos** (`:meta`). La fase 1 los lee
   todos; la fase 2, casi todo el tiempo y todo el código.
 
+## Procesos y eventos
+
+PyPlanner añade a HPDL los procesos y los eventos de PDDL+, con su sintaxis tal cual. No están en
+el manual ni en SIADEX:
+
+```lisp
+(:process llenar :parameters () :precondition (abierto)
+  :effect (increase (nivel) (* #t 1)))
+(:event rebosa :parameters () :precondition (and (abierto) (>= (nivel) 8))
+  :effect (and (not (abierto)) (lleno)))
+```
+
+- Necesitan el requisito `:time`, como en PDDL+.
+- **Son del mundo, no del agente:** un proceso actúa mientras se cumple su precondición, y un
+  evento ocurre en cuanto se cumple la suya. No son tareas: no van en las redes ni en el plan.
+  La jerarquía solo decide las acciones.
+- Por eso no admiten nada del control de la búsqueda: ni el corte, ni `:sortby`, ni `bind`, ni
+  `:print`, ni `:maintain`. Sus variables tienen que ser parámetros o estar cuantificadas, como
+  en PDDL.
+- Los efectos continuos (`#t`) van en los procesos y, como hasta ahora, en las acciones
+  durativas.
+- Se leen y se comprueban (`parse`, `check`), pero **la búsqueda jerárquica todavía no los
+  resuelve**: `solve` da un error de «todavía no» en lugar de ignorarlos.
+
 ## Nombres
 
 - Los nombres admiten letras de cualquier alfabeto (`Peña`, `Almacén`).
@@ -92,6 +118,8 @@ requisito declarado:
 | `:timed-initial-literals` | `at` y `between` en el estado inicial |
 | `:metatags` | `:meta` |
 | `:htn-expansion` | las tareas compuestas y la red objetivo |
+| `:time` | procesos y eventos (de PDDL+; no está en el manual) |
+| `:continuous-effects` | se admite (lo traen los dominios de PDDL+), pero no se exige: los efectos continuos de una acción durativa solo necesitan `:durative-actions` |
 
 `:adl` implica `:strips`, `:typing`, `:negative-preconditions`,
 `:disjunctive-preconditions`, `:equality`, `:quantified-preconditions` y
@@ -399,6 +427,7 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
+- los procesos y los eventos;
 - `siadex.add_literal` (llamarlo da un error), y el código que lee el estado
   (`siadex.get_lunifiers`) fuera de las precondiciones de las acciones y los métodos y de las
   condiciones de las inlines: en un efecto, en la condición de un `when` o de una `:!inline`, o

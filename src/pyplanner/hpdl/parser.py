@@ -22,6 +22,9 @@ Lo que añade a PDDL:
   vale al empezar); en el estado inicial, ``(between a and b [and every n] <átomo>)`` y fechas
   entre comillas; la sección ``:customization``.
 * **Código Python** en las funciones y los derivados (``{ … }``) y la sección ``:PyInit``.
+* **Procesos y eventos**, con la sintaxis de PDDL+ (``:process``, ``:event`` y ``#t`` en los
+  efectos continuos de los procesos y de las acciones durativas). Son del mundo, no tareas: no
+  van en las redes.
 * **Metadatos:** ``:meta ((:tag <nombre> "<texto>") …)`` en acciones, tareas, métodos y la red
   objetivo.
 * **El problema** tiene una red objetivo (``:tasks-goal``) y, opcionalmente, un objetivo de
@@ -56,7 +59,7 @@ _HPDL_VARIABLE = re.compile(r"^\?[^\W\d_][\w-]*$")
 _NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
 
 #: Secciones del dominio que pueden repetirse.
-_REPEATED = (":action", ":durative-action", ":derived", ":task")
+_REPEATED = (":action", ":durative-action", ":derived", ":task", ":process", ":event")
 #: Comparadores de las restricciones de tiempo de una red, y sus variables.
 _TIME_COMPARATORS = frozenset({"=", "<", ">", "<=", ">="})
 _TIME_VARIABLES = {"?start": "start", "?end": "end", "?duration": "duration"}
@@ -197,6 +200,10 @@ class _HPDLParser(_Parser):
                 document["durative_actions"].append(self._hpdl_durative_action(section))
             elif key == ":derived":
                 document["derived"].append(self._hpdl_derived(section))
+            elif key == ":process":
+                document["processes"].append(self._process(section))
+            elif key == ":event":
+                document["events"].append(self._event(section))
             elif key == ":task":
                 document["tasks"].append(self._task(section))
             else:

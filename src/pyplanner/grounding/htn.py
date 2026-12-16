@@ -432,6 +432,7 @@ def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGro
     """
     if problem.tasks_goal is None:
         raise UnsupportedFeatureError("el problema no tiene red objetivo")
+    _check_no_processes(domain)
     require_permission(domain, problem, python)
     code = PythonCode.of(domain, problem)
     if code is not None:
@@ -440,6 +441,23 @@ def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGro
         problem = replace(problem, computed=code)
     builder = _Builder(domain, problem)
     return builder.build()
+
+
+def _check_no_processes(domain: Domain) -> None:
+    """Todavía no se admiten los procesos ni los eventos: la búsqueda jerárquica los ignoraría y
+    daría planes o respuestas falsas. Los efectos continuos de las acciones durativas sí (los
+    lineales; ver :mod:`pyplanner.grounding.htn_temporal`)."""
+    found = (
+        f"el proceso '{domain.processes[0].name}'"
+        if domain.processes
+        else f"el evento '{domain.events[0].name}'"
+        if domain.events
+        else None
+    )
+    if found is not None:
+        raise UnsupportedFeatureError(
+            f"todavía no se admiten procesos ni eventos en la búsqueda jerárquica ({found})"
+        )
 
 
 # --- Fórmulas de HPDL a fórmulas del grounder ------------------------------------------------

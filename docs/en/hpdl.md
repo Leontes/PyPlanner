@@ -8,7 +8,9 @@ JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves*
 hierarchical progression search, and the plan comes with its decomposition (see
 [Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
 action are missing, and of Python code, `siadex.add_literal` (see
-[What is not accepted yet](#what-is-not-accepted-yet)).
+[What is not accepted yet](#what-is-not-accepted-yet)). It also reads PDDL+ processes and events,
+which SIADEX does not have, but it does not solve them yet (see
+[Processes and events](#processes-and-events)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -66,6 +68,28 @@ what SIADEX does, except where SIADEX has bugs, where it follows the manual or P
   **Python code** (`{ … }` and `:PyInit`) and **metadata** (`:meta`). Phase 1 reads all of them;
   phase 2, almost all of time and all the code.
 
+## Processes and events
+
+PyPlanner adds PDDL+ processes and events to HPDL, with their syntax as is. They are not in the
+manual nor in SIADEX:
+
+```lisp
+(:process llenar :parameters () :precondition (abierto)
+  :effect (increase (nivel) (* #t 1)))
+(:event rebosa :parameters () :precondition (and (abierto) (>= (nivel) 8))
+  :effect (and (not (abierto)) (lleno)))
+```
+
+- They need the `:time` requirement, as in PDDL+.
+- **They belong to the world, not to the agent:** a process acts while its precondition holds,
+  and an event happens as soon as its precondition holds. They are not tasks: they do not go in
+  networks nor in the plan. The hierarchy only decides the actions.
+- That is why they accept nothing of search control: no cut, `:sortby`, `bind`, `:print` or
+  `:maintain`. Their variables have to be parameters or quantified, as in PDDL.
+- Continuous effects (`#t`) go in processes and, as before, in durative actions.
+- They are read and checked (`parse`, `check`), but **the hierarchical search does not solve them
+  yet**: `solve` gives a "not yet" error instead of ignoring them.
+
 ## Names
 
 - Names may use letters of any alphabet (`Peña`, `Almacén`).
@@ -94,6 +118,8 @@ requirement declared:
 | `:timed-initial-literals` | `at` and `between` in the initial state |
 | `:metatags` | `:meta` |
 | `:htn-expansion` | compound tasks and the goal network |
+| `:time` | processes and events (from PDDL+; not in the manual) |
+| `:continuous-effects` | accepted (domains that come from PDDL+ bring it), but not required: continuous effects of a durative action only need `:durative-actions` |
 
 `:adl` implies `:strips`, `:typing`, `:negative-preconditions`,
 `:disjunctive-preconditions`, `:equality`, `:quantified-preconditions` and
@@ -401,6 +427,7 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
+- processes and events;
 - `siadex.add_literal` (calling it gives an error), and code that reads the state
   (`siadex.get_lunifiers`) outside the preconditions of actions and methods and the conditions of
   inlines: in an effect, in the condition of a `when` or of a `:!inline`, or in a durative action;
