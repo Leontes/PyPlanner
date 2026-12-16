@@ -40,9 +40,12 @@ Fuera de un corte, el orden de las ligaduras solo ordena los sucesores.
 las fórmulas que usan una función o un derivado con ese código también se evalúan aquí, llamando
 al código con el estado (y guardando lo que da por estado); al instanciar, eso cuenta como que se
 puede cumplir. ``get_lunifiers`` da los hechos de cualquier predicado en su orden, así que, con
-ese código, todos los predicados llevan su orden en el estado.
+ese código, todos los predicados llevan su orden en el estado. Lo mismo pasa con una función con
+código cuyo argumento es una variable numérica de ``bind`` con un valor que cambia: se llama con
+el valor de cada estado.
 """
 
+import math
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -58,6 +61,7 @@ from pyplanner.loader.ast import (
     Arithmetic,
     Atom,
     Bind,
+    CodeCall,
     Comparison,
     Constant,
     Cut,
@@ -86,6 +90,7 @@ from pyplanner.loader.ast import (
     VariableValue,
     When,
 )
+from pyplanner.names import number_name
 
 #: La posición en el efecto de un hecho que no sale de ningún átomo escrito: detrás de todos.
 _LAST = 1 << 30
@@ -181,9 +186,13 @@ def has_control(formula: Formula, reading: frozenset[str] = frozenset()) -> bool
     return False
 
 
-def _fluent_terms(expression: object) -> Iterator[FluentTerm]:
+def _fluent_terms(expression: object) -> Iterator[FluentTerm | CodeCall]:
     if isinstance(expression, FluentTerm):
         yield expression
+    elif isinstance(expression, CodeCall):
+        yield expression
+        for item in expression.args:
+            yield from _fluent_terms(item)
     elif isinstance(expression, Arithmetic):
         for arg in expression.args:
             yield from _fluent_terms(arg)
@@ -751,6 +760,8 @@ class Control:
             if index is not None:
                 return state.values[index]
             return self.static_values.get(key)
+        if isinstance(expression, CodeCall):
+            return self._code_call(expression, binding, state)
         if isinstance(expression, Arithmetic):
             values: list[float] = []
             for operand in expression.args:
@@ -760,6 +771,27 @@ class Control:
                 values.append(number)
             return apply_operation(expression.op, values)
         return None
+
+    def _code_call(self, call: CodeCall, binding: Binding, state: State) -> float | None:
+        """El valor en ``state`` de una función con código con argumentos que son expresiones
+        (lo que liga ``bind`` a sus variables numéricas): ``None`` si alguno no está definido o
+        es infinito."""
+        names: list[str] = []
+        for arg in call.args:
+            if isinstance(arg, (Variable, Constant)):
+                value = _term(arg, binding)
+                if not isinstance(value, str):
+                    return None
+                names.append(value)
+                continue
+            number = self._evaluate(arg, binding, state)
+            if number is None or not math.isfinite(number):
+                return None
+            names.append(number_name(number))
+        key = (call.function, tuple(names))
+        if call.function in self.reading:
+            return self._read_function(key, state)
+        return self.static_values.get(key)
 
 
 def _effects(effect: Effect) -> Iterator[Atom | Not | NumericEffect]:

@@ -28,8 +28,10 @@ argumentos ligados es cierto si lo que devuelve lo es (en SIADEX es siempre fals
 
 **Funciones puras.** Se supone que el resultado solo depende de los argumentos: se calcula una
 vez por argumentos, al instanciar, como el valor de una función fija. Si una acción la asigna, su
-código da el valor inicial, y desde entonces vale lo asignado (como en SIADEX). Los derivados
-con código pasan a ser hechos fijos (ver :mod:`pyplanner.grounding.htn_python`).
+código da el valor inicial, y desde entonces vale lo asignado (como en SIADEX). Un argumento que
+es una variable numérica de ``bind`` (:class:`~pyplanner.loader.ast.CodeCall`) con un valor que
+cambia hace que se calcule en la búsqueda, como el código que lee el estado. Los derivados con
+código pasan a ser hechos fijos (ver :mod:`pyplanner.grounding.htn_python`).
 
 **El módulo** ``siadex`` (``import siadex``):
 
@@ -66,7 +68,7 @@ Key = tuple[str, tuple[str, ...]]
 #: Los hechos ciertos de un predicado en un estado: sus argumentos, en su orden.
 Facts = Callable[[str], Iterable[tuple[str, ...]]]
 
-_NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
+_NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _READS_STATE = re.compile(r"\bget_lunifiers\b")
 

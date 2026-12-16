@@ -558,6 +558,164 @@ def test_code_that_reads_the_state_with_time() -> None:
     assert lee(accion("(= (cuenta) 2)") + esperar, "((x) (esperar))", "(p Alfa)") == []
 
 
+NUMEROS = """
+(define (domain numeros)
+  (:requirements :typing :htn-expansion :fluents :durative-actions :conditional-effects
+    :negative-preconditions)
+  (:types sitio)
+  (:constants casa campo - sitio)
+  (:predicates (hecho))
+  (:functions
+    (doble ?n) { return 2 * ?n }
+    (largo ?s ?n) { return len(?s) + ?n }
+    (esfloat ?n) { return isinstance(?n, float) }
+    (fijada ?n) { return ?n }
+    (nivel)
+    (lejos ?s - sitio)
+    (total))
+  ACCION
+  (:action paso :parameters () :precondition () :effect (increase (nivel) 1))
+  (:action fijar :parameters () :precondition () :effect (assign (fijada 1) 5))
+  (:action comprobar :parameters () :precondition (= (total) 8) :effect (hecho))
+  (:task Subir :parameters ()
+    (:method sigue :precondition (and (bind ?n (nivel)) (< (doble ?n) 5))
+      :tasks ((paso) (Subir)))
+    (:method fin :precondition (and (bind ?n (nivel)) (>= (doble ?n) 5)) :tasks ()))
+  (:task Probar :parameters () (:method m :precondition PRE :tasks RED)))
+"""
+
+
+def numeros_tarea(
+    accion_: str = "", red: str = "((x))", pre: str = "()", lejos: float = 4
+) -> HTNTask:
+    text = NUMEROS.replace("ACCION", accion_).replace("RED", red).replace("PRE", pre)
+    domain = load_domain(parse_hpdl(text))
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain numeros)"
+            f" (:init (= (nivel) 0) (= (total) 0) (= (lejos campo) {lejos}))"
+            " (:tasks-goal :tasks ((Probar))))"
+        ),
+        domain,
+    )
+    return HTNTask.from_grounding(ground_htn(domain, problem, True))
+
+
+def numeros(accion_: str = "", red: str = "((x))", pre: str = "()", lejos: float = 4) -> list[str]:
+    return resuelve(numeros_tarea(accion_, red, pre, lejos))
+
+
+@pytest.mark.parametrize(
+    ("accion_", "red", "pre", "plan"),
+    [
+        # Lo que liga bind a una variable numérica, como argumento de una función con código.
+        # Con un valor que cambia, se calcula en la búsqueda: en un método…
+        ("", "((Subir))", "()", ["paso", "paso", "paso"]),
+        # … en una acción (con un objeto y un número como argumentos) …
+        (accion("(and (bind ?n (nivel)) (= (largo casa ?n) 4))"), "((x))", "()", ["x"]),
+        (accion("(and (bind ?n (nivel)) (= (largo casa ?n) 4))"), "((paso) (x))", "()", []),
+        (
+            accion("(and (bind ?n (nivel)) (= (largo casa ?n) 5))"),
+            "((paso) (x))",
+            "()",
+            ["paso", "x"],
+        ),
+        # … y en una inline, con lo que liga ella o con lo que ligó su método al aplicarse.
+        (
+            accion(),
+            "((paso) (:inline (and (bind ?m (nivel)) (< (doble ?m) 1)) ()) (x))",
+            "()",
+            [],
+        ),
+        (
+            accion(),
+            "((paso) (:inline (< (doble ?n) 1) ()) (x))",
+            "(bind ?n (nivel))",
+            ["paso", "x"],
+        ),
+        # Lo que liga un bind a partir de otro.
+        (accion("(and (bind ?n (nivel)) (bind ?m (doble ?n)) (< ?m 1))"), "((x))", "()", ["x"]),
+        (accion("(and (bind ?n (nivel)) (bind ?m (doble ?n)) (< ?m 1))"), "((paso) (x))", "()", []),
+        # Con un valor fijo, se calcula al instanciar; también en un efecto.
+        (accion("(and (bind ?d (lejos campo)) (< (doble ?d) 9))"), "((x))", "()", ["x"]),
+        (accion("(and (bind ?n 0.00001) (= (esfloat ?n) 1))"), "((x))", "()", ["x"]),
+        (
+            accion("(bind ?d (lejos campo))", "(assign (total) (doble ?d))"),
+            "((x) (comprobar))",
+            "()",
+            ["x", "comprobar"],
+        ),
+        # Sin código, en una expresión del efecto.
+        (
+            accion("(bind ?d (lejos campo))", "(assign (total) (+ ?d 4))"),
+            "((x) (comprobar))",
+            "()",
+            ["x", "comprobar"],
+        ),
+    ],
+)
+def test_bind_variables_as_arguments(accion_: str, red: str, pre: str, plan: list[str]) -> None:
+    assert numeros(accion_, red, pre) == plan
+
+
+def test_bind_variables_as_arguments_where_they_are_computed() -> None:
+    fijo = accion("(and (bind ?d (lejos campo)) (< (doble ?d) 9))")
+    task = numeros_tarea(fijo)
+    assert task.control is None or "x" not in task.control.formulas  # al instanciar
+    assert numeros(fijo, lejos=5) == []
+    cambia = accion("(and (bind ?n (nivel)) (< (doble ?n) 9))")
+    task = numeros_tarea(cambia, "((paso) (x))")
+    assert task.control is not None and "x" in task.control.formulas  # en la búsqueda
+    assert [term.function for term in task.variables] == ["nivel"]
+
+
+def test_code_that_reads_the_state_compared_with_what_changes() -> None:
+    sube = "(:action sube :parameters () :precondition () :effect (increase (total) 5))"
+    assert lee(accion("(< (cuenta) (total))") + sube, "((sube) (x))") == ["sube", "x"]
+    assert lee(accion("(< (cuenta) (total))") + sube, "((x) (sube))") == []
+
+
+@pytest.mark.parametrize(
+    ("accion_", "red", "pre", "error"),
+    [
+        (
+            accion("(bind ?n (nivel))", "(assign (total) (doble ?n))"),
+            "((paso) (x))",
+            "()",
+            r"\(doble \(nivel\)\), una función con código con un argumento que cambia",
+        ),
+        (
+            accion("(bind ?n (nivel))", "(when (< (doble ?n) 1) (hecho))"),
+            "((paso) (x))",
+            "()",
+            r"\(doble \(nivel\)\)",
+        ),
+        (
+            "(:durative-action x :parameters () :duration (= ?duration 1)"
+            " :condition (at start (and (bind ?n (nivel)) (< (doble ?n) 5)))"
+            " :effect (at end (hecho)))",
+            "((paso) (x))",
+            "()",
+            r"\(doble \(nivel\)\)",
+        ),
+        (accion(), "((:!inline (< (doble ?n) 1) (hecho)))", "(bind ?n (nivel))", ":!inline"),
+        (accion("(and (bind ?n (nivel)) (< (fijada ?n) 1))"), "((x))", "()", "asigna 'fijada'"),
+        (
+            accion("(and (bind ?n 1) (< (fijada ?n) 1))"),
+            "((fijar) (x))",
+            "()",
+            "alguna acción asigna",
+        ),
+        (accion("(bind ?n 1)", "(assign (doble ?n) 3)"), "((x))", "()", "asignar 'doble'"),
+    ],
+)
+def test_bind_variables_as_arguments_elsewhere(
+    accion_: str, red: str, pre: str, error: str
+) -> None:
+    with pytest.raises(UnsupportedFeatureError, match=f"todavía no se admite.*{error}"):
+        numeros(accion_, red, pre)
+
+
 FORMAS = """
 (define (domain formas)
   (:requirements :typing :htn-expansion :derived-predicates :negative-preconditions

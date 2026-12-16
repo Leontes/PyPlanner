@@ -85,6 +85,7 @@ from pyplanner.loader.ast import (
     Arithmetic,
     Atom,
     Bind,
+    CodeCall,
     Comparison,
     Constant,
     Cut,
@@ -103,6 +104,7 @@ from pyplanner.loader.ast import (
     Maintain,
     Network,
     Not,
+    Number,
     NumericEffect,
     Or,
     Parallel,
@@ -443,21 +445,44 @@ def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGro
 # --- Fórmulas de HPDL a fórmulas del grounder ------------------------------------------------
 
 
+@dataclass
+class InSearch:
+    """Lo que de una fórmula se evalúa en la búsqueda, con el control (ver
+    :mod:`pyplanner.grounding.htn_control`), en lugar de al instanciar.
+
+    Attributes:
+        reading: las funciones y los derivados con código que leen el estado.
+        changing: las funciones que cambia alguna acción o inline. Una función con código con
+            un argumento que usa alguna de estas o de ``reading`` (lo que liga ``bind`` a una
+            variable numérica) se calcula en la búsqueda; con argumentos fijos, al instanciar.
+        found: si la fórmula tiene algo de eso (lo apunta :func:`lower_formula`).
+        reads: los términos de las funciones que lee eso (salvo las de código que lee el
+            estado): la búsqueda necesita sus valores, aunque ya no los lea ninguna condición.
+    """
+
+    reading: frozenset[str] = frozenset()
+    changing: frozenset[str] = frozenset()
+    found: bool = False
+    reads: list[FluentTerm] = field(default_factory=list)
+
+
 def lower_formula(
     formula: Formula,
     substitution: dict[str, Expression],
     tests: list[TypeTest],
     top: bool = True,
-    reading: frozenset[str] = frozenset(),
+    search: InSearch | None = None,
 ) -> Formula:
     """La fórmula sin las construcciones de HPDL que el grounder no conoce.
 
     ``substitution`` acumula las variables numéricas que define ``bind`` (en el orden de una
     conjunción, como las evalúa SIADEX); ``tests``, las variables con tipo de la conjunción
     exterior, que estrechan el tipo de su parámetro. El corte y ``:sortby``, que controlan la
-    búsqueda de SIADEX, cuentan aquí como su fórmula. Lo que usa las funciones o los derivados
-    con código ``reading``, que leen el estado, se puede cumplir (lo comprueba el control).
+    búsqueda de SIADEX, cuentan aquí como su fórmula. Lo que se evalúa en la búsqueda
+    (``search``: lo que usa código que lee el estado o argumentos que cambian) se puede cumplir
+    (lo comprueba el control). Sin ``search``, eso lo rechaza el grounder.
     """
+    reading = search.reading if search is not None else frozenset()
 
     def lower(
         formula: Formula,
@@ -466,7 +491,7 @@ def lower_formula(
         top: bool,
         positive: bool = True,
     ) -> Formula:
-        if reading and isinstance(formula, (Atom, Comparison)):
+        if isinstance(formula, (Atom, Comparison)):
             lowered = formula
             if isinstance(formula, Comparison):
                 lowered = Comparison(
@@ -474,7 +499,17 @@ def lower_formula(
                     _substitute(formula.left, substitution),
                     _substitute(formula.right, substitution),
                 )
-            if _reads(lowered, reading):
+            if search is not None and (
+                _reads(lowered, reading) or _varies(lowered, search.changing | reading)
+            ):
+                for call in _all_nodes(lowered):
+                    if isinstance(call, CodeCall) and call.function in search.changing:
+                        raise UnsupportedFeatureError(
+                            f"todavía no se admite {call}, con un argumento que cambia en la "
+                            f"búsqueda: alguna acción asigna '{call.function}'"
+                        )
+                search.found = True
+                search.reads += _read_terms(lowered, reading)
                 return And() if positive else Or()
             return lowered
         if isinstance(formula, (Cut, SortBy)):
@@ -523,12 +558,6 @@ def lower_formula(
         if isinstance(formula, Forall):
             body = lower(formula.arg, dict(substitution), tests, False, positive)
             return Forall(formula.parameters, body)
-        if isinstance(formula, Comparison):
-            return Comparison(
-                formula.comparator,
-                _substitute(formula.left, substitution),
-                _substitute(formula.right, substitution),
-            )
         return formula
 
     return lower(formula, substitution, tests, top)
@@ -538,12 +567,57 @@ def _reads(node: object, reading: frozenset[str]) -> bool:
     """Si ``node`` usa alguna de las funciones o los derivados ``reading``."""
     if isinstance(node, Atom):
         return node.predicate in reading
-    if isinstance(node, FluentTerm):
+    if isinstance(node, (FluentTerm, CodeCall)):
         return node.function in reading or any(_reads(arg, reading) for arg in node.args)
     if isinstance(node, Comparison):
         return _reads(node.left, reading) or _reads(node.right, reading)
     if isinstance(node, Arithmetic):
         return any(_reads(arg, reading) for arg in node.args)
+    return False
+
+
+def _read_terms(node: object, reading: frozenset[str]) -> Iterator[FluentTerm]:
+    """Los términos de las funciones que lee ``node``, salvo las de ``reading``."""
+    if isinstance(node, FluentTerm):
+        if node.function not in reading:
+            yield node
+    elif isinstance(node, Comparison):
+        yield from _read_terms(node.left, reading)
+        yield from _read_terms(node.right, reading)
+    elif isinstance(node, (Arithmetic, CodeCall)):
+        for arg in node.args:
+            yield from _read_terms(arg, reading)
+
+
+def _varies(node: object, changing: frozenset[str]) -> bool:
+    """Si ``node`` lleva una función con código con un argumento cuyo valor puede cambiar en la
+    búsqueda: usa alguna de las funciones ``changing`` o una variable auxiliar de las que
+    capturan los métodos, o no es un número ni una función."""
+    if isinstance(node, Comparison):
+        return _varies(node.left, changing) or _varies(node.right, changing)
+    if isinstance(node, Arithmetic):
+        return any(_varies(arg, changing) for arg in node.args)
+    if isinstance(node, CodeCall):
+        return any(
+            _varies(arg, changing) or not _fixed(arg, changing)
+            for arg in node.args
+            if not isinstance(arg, (Variable, Constant))
+        )
+    return False
+
+
+def _fixed(node: object, changing: frozenset[str]) -> bool:
+    """Si la expresión ``node`` tiene un valor fijo en la búsqueda (ver :func:`_varies`)."""
+    if isinstance(node, Number):
+        return True
+    if isinstance(node, (FluentTerm, CodeCall)):
+        if node.function in changing or node.function.startswith(CAPTURED):
+            return False
+        return all(
+            isinstance(arg, (Variable, Constant)) or _fixed(arg, changing) for arg in node.args
+        )
+    if isinstance(node, Arithmetic):
+        return all(_fixed(arg, changing) for arg in node.args)
     return False
 
 
@@ -560,6 +634,14 @@ def _substitute(expression: Expression, substitution: Mapping[str, Expression]) 
     if isinstance(expression, Arithmetic):
         return Arithmetic(
             expression.op, tuple(_substitute(a, substitution) for a in expression.args)
+        )
+    if isinstance(expression, CodeCall):
+        return CodeCall(
+            expression.function,
+            tuple(
+                a if isinstance(a, (Variable, Constant)) else _substitute(a, substitution)
+                for a in expression.args
+            ),
         )
     return expression
 
@@ -740,6 +822,8 @@ class _Schema:
     inlines: tuple[tuple[str, bool], ...] = ()
     #: De una inline: su método.
     owner: str = ""
+    #: Lo que lee además lo que se evalúa en la búsqueda (ver :class:`InSearch`).
+    reads: tuple[FluentTerm, ...] = ()
 
     @property
     def variables(self) -> tuple[Variable, ...]:
@@ -895,18 +979,24 @@ class _Builder:
             tests: list[TypeTest] = []
             substitution: dict[str, Expression] = {}
             reading = frozenset() if action.name in self.snaps else self.reading
-            precondition = lower_formula(action.precondition, substitution, tests, True, reading)
+            search = None if action.name in self.snaps else self.in_search()
+            precondition = lower_formula(action.precondition, substitution, tests, True, search)
             own: list[_Own] = []
             effect = lower_effect(action.effect, substitution, own)
             if own:
                 self.own[action.name] = own
             parameters = _narrowed(action.parameters, tests)
             names = tuple(p.name for p in action.parameters)
-            if has_control(action.precondition, reading):
+            if has_control(action.precondition, reading) or (search is not None and search.found):
                 self.controlled[action.name] = Controlled(action.precondition, names, names)
             self.added[action.name] = (names, added_atoms(action.effect))
             self.schemas[action.name] = _Schema(
-                action.name, "action", parameters, precondition, effect
+                action.name,
+                "action",
+                parameters,
+                precondition,
+                effect,
+                reads=tuple(search.reads) if search is not None else (),
             )
         for task in self.domain.tasks:
             self.task_parameters[task.name] = task.parameters
@@ -917,12 +1007,11 @@ class _Builder:
             for position, method in enumerate(task.methods):
                 tests = []
                 numbers: dict[str, Expression] = {}
-                precondition = lower_formula(
-                    method.precondition, numbers, tests, True, self.reading
-                )
+                search = self.in_search()
+                precondition = lower_formula(method.precondition, numbers, tests, True, search)
                 parameters = _narrowed((*task.parameters, *method.variables), tests)
                 self.order[(task.name, method.name)] = position
-                if has_control(method.precondition, self.reading):
+                if has_control(method.precondition, self.reading) or search.found:
                     self.controlled[f"{task.name}{SEPARATOR}{method.name}"] = Controlled(
                         method.precondition,
                         tuple(p.name for p in parameters),
@@ -938,6 +1027,7 @@ class _Builder:
                     method.network,
                     method.precondition,
                     numbers,
+                    tuple(search.reads),
                 )
         assert self.problem.tasks_goal is not None
         self.order[(ROOT, "goal")] = 0
@@ -1005,10 +1095,12 @@ class _Builder:
         network: Network,
         written: Formula | None = None,
         numbers: Mapping[str, Expression] | None = None,
+        reads: tuple[FluentTerm, ...] = (),
     ) -> None:
         """Añade el esquema de un método y los de sus inlines. ``written`` es la precondición
-        tal como está escrita (``precondition``, ya traducida para el grounder), y ``numbers``,
-        lo que liga en ella ``bind`` a un número.
+        tal como está escrita (``precondition``, ya traducida para el grounder); ``numbers``,
+        lo que liga en ella ``bind`` a un número, y ``reads``, lo que lee además lo que de ella
+        se evalúa en la búsqueda.
 
         El valor de un ``bind`` de la precondición que usa una inline es el de cuando se
         aplica el método: el método lo asigna a una variable auxiliar (``@captured@…``), que
@@ -1049,7 +1141,13 @@ class _Builder:
                     "todavía no se admite el código que lee el estado (siadex.get_lunifiers) en "
                     "la condición de una :!inline"
                 )
-            condition = lower_formula(inline.condition, substitution, tests, top, self.reading)
+            search = self.in_search()
+            condition = lower_formula(inline.condition, substitution, tests, top, search)
+            if inline.cut and search.found:
+                raise UnsupportedFeatureError(
+                    "todavía no se admite en la condición de una :!inline una función con código "
+                    "con un argumento que cambia en la búsqueda (lo que liga bind)"
+                )
             own: list[_Own] = []
             effect = lower_effect(inline.effect, substitution, own)
             if own:
@@ -1058,7 +1156,7 @@ class _Builder:
                     self.guards[inline_name] = cast(
                         Formula, _map_values(inline.condition, captured)
                     )
-            if has_control(inline.condition, self.reading):
+            if has_control(inline.condition, self.reading) or search.found:
                 bound = tuple(n for n in names if n in before[k])
                 self.controlled[inline_name] = Controlled(
                     inline.condition,
@@ -1068,13 +1166,22 @@ class _Builder:
                     captured=tuple((v, term.function) for v, term in captured.items()),
                 )
             self.added[inline_name] = (names, added_atoms(inline.effect))
+            reads_in = tuple(search.reads)
             if inline.cut:  # :!inline nunca falla: sin precondición, con el efecto condicionado
                 schema = _Schema(
-                    inline_name, "inline", parameters, And(), When(condition, effect), owner=name
+                    inline_name,
+                    "inline",
+                    parameters,
+                    And(),
+                    When(condition, effect),
+                    owner=name,
+                    reads=reads_in,
                 )
             else:
                 narrowed = _narrowed(parameters, tests)
-                schema = _Schema(inline_name, "inline", narrowed, condition, effect, owner=name)
+                schema = _Schema(
+                    inline_name, "inline", narrowed, condition, effect, owner=name, reads=reads_in
+                )
             self.schemas[inline_name] = schema
             inlines.append((inline_name, inline.cut))
         assigned = tuple(
@@ -1092,6 +1199,7 @@ class _Builder:
             network,
             task_arity,
             tuple(inlines),
+            reads=reads,
         )
 
     def timed_by_numbers(self, network: Network, numbers: Mapping[str, Expression]) -> Network:
@@ -1132,8 +1240,14 @@ class _Builder:
             *(i.effect for n in (*networks, self.problem.tasks_goal) for i in _inlines(n)),
         )
         changing = {n.fluent.function for n in _all_nodes(effects) if isinstance(n, NumericEffect)}
-        assert self.compiled is not None
-        return frozenset(changing) | self.compiled.extra_targeted  # y los efectos continuos
+        if self.compiled is not None:
+            changing |= self.compiled.extra_targeted  # y los efectos continuos
+        return frozenset(changing)
+
+    def in_search(self) -> InSearch:
+        """Lo que se evalúa en la búsqueda de una precondición o una condición (ver
+        :class:`InSearch`)."""
+        return InSearch(self.reading, self.changing)
 
     def protect(self) -> None:
         """Traduce ``:maintain`` (según el manual: hace cierto el literal y lo protege) con un
@@ -1389,13 +1503,22 @@ class _Builder:
     def ground(self, domain: Domain, problem: Problem) -> tuple[GroundTask, GroundingContext]:
         # En HTN, una acción sin efectos (un nop) también hace falta para realizar su tarea.
         keep = frozenset(a.name for a in domain.actions)
+        reads: dict[str, tuple[Expression, ...]] = {}
+        for schema in self.schemas.values():
+            if schema.reads:  # lo que lee lo que se evalúa en la búsqueda (con sus variables)
+                names = {p.name for p in schema.parameters}
+                reads[schema.name] = tuple(
+                    term
+                    for term in dict.fromkeys(schema.reads)
+                    if all(v.name in names for v in _all_variables(term))
+                )
         if self.compiled is None:
-            return ground_with_context(domain, problem, keep=keep)
-        reads = dict(self.compiled.extra_reads)
+            return ground_with_context(domain, problem, reads, keep=keep)
+        reads.update(self.compiled.extra_reads)
         for schema in self.schemas.values():
             if schema.network is not None:  # lo que leen las restricciones de tiempo de su red
                 values = (c.value for call in _calls(schema.network) for c in call.constraints)
-                reads[schema.name] = tuple(values)
+                reads[schema.name] = (*reads.get(schema.name, ()), *values)
         return ground_with_context(
             domain,
             replace(problem, metric=None),  # como en las tareas temporales de PDDL

@@ -100,6 +100,7 @@ from pyplanner.loader.ast import (
     And,
     Arithmetic,
     Atom,
+    CodeCall,
     Comparison,
     Constant,
     Constraint,
@@ -1592,6 +1593,10 @@ def _functions_in(node: object) -> Iterator[str]:
     """Funciones que aparecen en una fórmula, una expresión o un efecto."""
     if isinstance(node, FluentTerm):
         yield node.function
+    elif isinstance(node, CodeCall):
+        yield node.function
+        for item in node.args:
+            yield from _functions_in(item)
     elif isinstance(node, Comparison):
         yield from _functions_in(node.left)
         yield from _functions_in(node.right)

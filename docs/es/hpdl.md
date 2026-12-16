@@ -110,8 +110,8 @@ Su tipo se decide así:
 Dos tipos sin relación entre sí son un error. Las variables que liga `bind` a un número son
 numéricas, y no pueden usarse además como objetos.
 
-En una acción, las variables libres de la precondición pasan a un `exists`. Todavía no pueden
-salir en su efecto.
+En una acción, las variables libres de la precondición pasan a un `exists`. Las de objetos
+todavía no pueden salir en su efecto; las numéricas de `bind`, sí.
 
 ## Comprobaciones
 
@@ -329,6 +329,11 @@ ejecuta antes:
   fuera de las cadenas (así que, en el código, `?x1` y `x1` son la misma variable). Los objetos
   llegan como cadenas, con su nombre declarado, y los números, como `float`; los argumentos son
   objetos, variables o números, no otras funciones. Tiene que devolver un número o un booleano.
+- Un argumento puede ser también una variable que liga `bind` a un número:
+  `(and (bind ?n (nivel)) (< (doble ?n) 5))`. Si su valor es fijo (un número, o funciones que
+  ninguna acción cambia), la función se calcula al instanciar, como con un número escrito. Si
+  puede cambiar, se calcula en la búsqueda, como el código que lee el estado (ver el módulo
+  `siadex` más abajo): en las mismas partes del dominio, y la heurística la da por cumplible.
 - Es Python 3 (SIADEX usa Python 2.7: lo escrito para él puede necesitar retoques). Si el código
   falla o no da un número, `solve` para con un error que dice qué función y con qué argumentos
   (SIADEX avisa y da 0).
@@ -407,6 +412,10 @@ Y al resolver:
 - una variable con tipo dentro de `or`, `not`, `imply` o un cuantificador, también;
 - una variable numérica de `bind` en una restricción de tiempo, si la liga la precondición del
   método a un valor que cambia alguna acción, también;
+- una variable numérica de `bind` con un valor que cambia, como argumento de una función con
+  código, fuera de las precondiciones de las acciones y los métodos y de las condiciones de las
+  inlines (como el código que lee el estado), y como argumento de una función con código que
+  alguna acción asigna o de la función que asigna un efecto;
 - una variable que liga la condición de una acción durativa sin ser un parámetro solo se puede
   usar en ese momento (`at start`, `over all` o `at end`), no en los demás ni en los efectos;
 - el corte y `:sortby` en la condición de un `when` con variables propias dentro de un

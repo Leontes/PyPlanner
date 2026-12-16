@@ -60,6 +60,7 @@ from pyplanner.loader.ast import (
     Arithmetic,
     Atom,
     Bind,
+    CodeCall,
     Comparison,
     CompoundTask,
     Constant,
@@ -142,7 +143,7 @@ from pyplanner.loader.object_fluents import (
     compile_problem,
     object_functions,
 )
-from pyplanner.names import fold
+from pyplanner.names import fold, number_name
 from pyplanner.requirements import (
     KNOWN_REQUIREMENTS,
     NUMERIC_EFFECTS,
@@ -874,7 +875,8 @@ class _Context:
         if op == "num":
             return Number(float(node["value"]))
         if op == "fluent":
-            return self.fluent(node, path, scope)
+            call = self.code_call(node, path, scope)
+            return call if call is not None else self.fluent(node, path, scope)
         if op == "total-time":
             if not metric:
                 self.fail("'total-time' solo puede aparecer en la métrica", node, path)
@@ -925,12 +927,45 @@ class _Context:
         )
         return Arithmetic(op, args)
 
+    def code_call(self, node: JSON, path: str, scope: _Scope) -> CodeCall | None:
+        """HPDL: ``(f … ?v …)``, con código y alguna variable numérica de ``bind`` como
+        argumento (``None`` si no es así)."""
+        function = scope.functions.get(fold(node["function"]))
+        args = node["args"]
+        if (
+            function is None
+            or function.code is None
+            or len(args) != function.arity
+            or any(isinstance(arg, Mapping) for arg in args)
+            or not any(_numeric(arg, scope) for arg in args)
+        ):
+            return None
+        return CodeCall(
+            function.name,
+            tuple(
+                VariableValue(Variable(fold(arg)))
+                if _numeric(arg, scope)
+                else self.term(fold(arg), node, path, scope)
+                if isinstance(arg, str)
+                else Constant(number_name(arg))
+                for arg in args
+            ),
+        )
+
     def fluent(self, node: JSON, path: str, scope: _Scope) -> FluentTerm:
         name = fold(node["function"])
         function = scope.functions.get(name)
         if function is None:
             self.fail(f"función '{name}' no declarada", node, path)
         args = node["args"]
+        if function.code is not None and any(_numeric(arg, scope) for arg in args):
+            self.fail(
+                f"todavía no se admite asignar '{name}' con una variable numérica de bind como "
+                "argumento",
+                node,
+                path,
+                UnsupportedFeatureError,
+            )
         if len(args) != function.arity:
             self.fail(
                 f"la función '{name}' espera {function.arity} argumentos y recibe {len(args)}",
@@ -957,7 +992,7 @@ class _Context:
             terms = tuple(
                 self.term(fold(arg), node, path, scope)
                 if isinstance(arg, str)
-                else Constant(_number_name(arg))
+                else Constant(number_name(arg))
                 for arg in args
             )
             return FluentTerm(name, terms)
@@ -1344,9 +1379,9 @@ class _Context:
         return Constant(name)
 
 
-def _number_name(value: float) -> str:
-    """El nombre de la constante de un argumento numérico: el número, sin ``.0`` si es entero."""
-    return str(int(value)) if value == int(value) else repr(value)
+def _numeric(arg: object, scope: _Scope) -> bool:
+    """``True`` si ``arg`` es una variable numérica de ``bind`` (HPDL)."""
+    return isinstance(arg, str) and scope.variables.get(fold(arg)) == (NUMBER,)
 
 
 #: Momento de cada operador temporal del JSON.

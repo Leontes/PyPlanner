@@ -30,6 +30,7 @@ Mientras se normaliza, las variables numéricas se identifican por su término
 (``("fuel", ("plane1",))``).
 """
 
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
@@ -49,6 +50,7 @@ from pyplanner.loader.ast import (
     And,
     Arithmetic,
     Atom,
+    CodeCall,
     Comparison,
     Constant,
     Effect,
@@ -67,8 +69,10 @@ from pyplanner.loader.ast import (
     Parameter,
     Term,
     TotalTime,
+    Variable,
     When,
 )
+from pyplanner.names import number_name
 
 #: Un hecho instanciado: (predicado, argumentos). También identifica un término de función.
 Fact = tuple[str, tuple[str, ...]]
@@ -277,9 +281,33 @@ class Normalizer:
             if any(arg is None for arg in args):
                 return None
             return make(expression.op, args)  # type: ignore[arg-type]
+        if isinstance(expression, CodeCall):
+            return self.code_call(expression, binding)
         if isinstance(expression, TotalTime):
             raise UnsupportedFeatureError("'total-time' solo puede aparecer en la métrica")
         raise TypeError(f"expresión desconocida: {expression!r}")
+
+    def code_call(self, call: CodeCall, binding: Binding) -> NumExpr | None:
+        """HPDL: el valor de una función con código con argumentos que son expresiones, que
+        tienen que tener un valor fijo (un número indefinido o infinito la deja indefinida)."""
+        args: list[str] = []
+        for arg in call.args:
+            if isinstance(arg, (Constant, Variable)):
+                args += self._args((arg,), binding)
+                continue
+            value = self.expression(arg, binding)
+            if value is None or isinstance(value, Const) and not math.isfinite(value.value):
+                return None
+            if not isinstance(value, Const) or call.function not in self.static_functions:
+                raise UnsupportedFeatureError(
+                    f"todavía no se admite {call}, una función con código con un argumento que "
+                    "cambia en la búsqueda o que alguna acción asigna, fuera de las "
+                    "precondiciones de las acciones y los métodos y de las condiciones de las "
+                    "inlines"
+                )
+            args.append(number_name(value.value))
+        result = self.static_values.get((call.function, tuple(args)))
+        return None if result is None else Const(result)
 
     # --- Efectos ----------------------------------------------------------------------
 

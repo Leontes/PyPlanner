@@ -250,6 +250,19 @@ class VariableValue:
 
 
 @dataclass(frozen=True)
+class CodeCall:
+    """HPDL: una función con código con algún argumento que es una variable numérica (la que
+    liga ``(bind ?v <expresión>)``), que va como :class:`VariableValue`. Al instanciar, cada
+    una pasa a ser su expresión. Los demás argumentos, como en :class:`FluentTerm`."""
+
+    function: str
+    args: tuple["Term | Expression", ...]
+
+    def __str__(self) -> str:
+        return f"({' '.join([self.function, *map(str, self.args)])})"
+
+
+@dataclass(frozen=True)
 class TimePoint:
     """HPDL: ``?start`` o ``?end`` en el valor de un efecto numérico: el instante en que empieza o
     acaba la acción o, en una inline, la tarea de su red. ``point`` es ``"start"`` o ``"end"``."""
@@ -270,6 +283,7 @@ Expression = (
     | DurationVar
     | IsViolated
     | VariableValue
+    | CodeCall
     | TimePoint
 )
 

@@ -1074,6 +1074,9 @@ different order are different.
 [HPDL](hpdl.md#solving)): when grounding, what uses it counts as satisfiable, and in the search
 the code is called with the state, keeping the results per state. Since `get_lunifiers` gives the
 facts of any predicate in their order, with that code all of them carry their order in the state.
+It does the same with a function with code whose argument is a numeric variable of `bind` with a
+value that changes: it calls it with the value in each state. What that reads stays part of the
+state, even if no condition reads it any more when grounding.
 
 A `when` whose condition binds variables of its own is grounded as a `forall` of them over the
 `when`. If the order of its bindings matters (it carries a cut or `:sortby`, assigns a variable

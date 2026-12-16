@@ -1080,7 +1080,9 @@ en otro orden son distintos.
 [HPDL](hpdl.md#resolver)): al instanciar, lo que lo usa cuenta como que se puede cumplir, y en
 la búsqueda se llama al código con el estado, guardando los resultados por estado. Como
 `get_lunifiers` da los hechos de cualquier predicado en su orden, con ese código todos llevan su
-orden en el estado.
+orden en el estado. Lo mismo hace con una función con código cuyo argumento es una variable
+numérica de `bind` con un valor que cambia: la llama con el valor de cada estado. Lo que lee eso
+sigue siendo parte del estado, aunque ya no lo lea ninguna condición al instanciar.
 
 Un `when` cuya condición liga variables propias se instancia como un `forall` de ellas sobre
 el `when`. Si el orden de sus ligaduras importa (lleva un corte o `:sortby`, asigna una

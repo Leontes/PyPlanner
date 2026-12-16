@@ -11,3 +11,10 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 def fold(text: str) -> str:
     """El texto con las letras ASCII en minúsculas (las demás no cambian)."""
     return text.translate(_ASCII_LOWER)
+
+
+def number_name(value: float) -> str:
+    """El nombre con que va un número como argumento de una función con código (HPDL): el
+    número, sin ``.0`` si es entero. Ningún objeto se llama así: un nombre empieza por una
+    letra."""
+    return str(int(value)) if value == int(value) else repr(value)

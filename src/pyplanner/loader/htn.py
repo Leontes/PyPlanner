@@ -11,8 +11,9 @@ añade lo jerárquico y lo que HPDL tiene distinto:
   - si no la hay, el tipo más específico de los argumentos de predicados, funciones y tareas
     donde aparece;
   - si no aparece en ninguno, ``object``.
-  Las que liga ``bind`` a un número son numéricas. En una acción, las variables libres de la
-  precondición pasan a un ``exists`` (todavía no pueden aparecer en el efecto). Las que liga
+  Las que liga ``bind`` a un número son numéricas, y pueden ser argumentos de una función con
+  código. En una acción, las variables libres de la precondición pasan a un ``exists`` (las de
+  objetos todavía no pueden aparecer en el efecto). Las que liga
   por primera vez la condición de un ``when`` son propias del ``when``
   (:attr:`~pyplanner.loader.ast.When.variables`): su efecto se aplica una vez por cada
   ligadura.
@@ -263,6 +264,13 @@ class _Collector:
         elif op == "fluent":
             function = self.signatures.functions.get(fold(node["function"]))
             parameters = function.parameters if function is not None else None
+            if function is not None and function.code is not None:
+                # Con código, un argumento puede ser también una variable numérica de bind.
+                for i, arg in enumerate(node["args"]):
+                    if isinstance(arg, str):
+                        types = parameters[i].types if parameters and i < len(parameters) else None
+                        self.see(arg, node, path, local, types=types)
+                return
             self.arguments(node["args"], parameters, node, path, local)
         elif "args" in node:
             for i, arg in enumerate(node["args"]):
@@ -425,7 +433,8 @@ def action_variables(
     path: str,
     domain: Domain,
 ) -> tuple[tuple[Parameter, ...], tuple[str, ...]]:
-    """Las variables libres de la precondición de una acción, que no pueden salir en su efecto."""
+    """Las variables libres de la precondición de una acción: las de objetos todavía no pueden
+    salir en su efecto (las numéricas, sí)."""
     collector = _Collector(signatures, {p.name for p in parameters})
     if "precondition" in action:
         collector.formula(action["precondition"], f"{path}.precondition")
@@ -436,8 +445,10 @@ def action_variables(
         if "effect" in action:
             effect.effect(action["effect"], f"{path}.effect")
         for name in effect.free.order:
-            if name in {p.name for p in objects} or name in numeric:
-                node, where = effect.free.first[name]
+            node, where = effect.free.first[name]
+            if name in numeric and name in effect.free.as_object:
+                ctx.fail(f"la variable '{name}' se usa como número y como objeto", node, where)
+            if name in {p.name for p in objects}:
                 ctx.fail(
                     f"todavía no se admite que el efecto use '{name}', que liga la "
                     "precondición sin ser un parámetro de la acción",

@@ -113,8 +113,8 @@ Their type is chosen like this:
 Two unrelated types are an error. The variables that `bind` binds to a number are numeric, and
 they cannot also be used as objects.
 
-In an action, the free variables of the precondition go into an `exists`. They cannot appear
-in its effect yet.
+In an action, the free variables of the precondition go into an `exists`. The object ones
+cannot appear in its effect yet; the numeric ones of `bind` can.
 
 ## Checks
 
@@ -332,6 +332,11 @@ before:
   are removed (so, in the code, `?x1` and `x1` are the same variable). Objects arrive as strings,
   with their declared name, and numbers as `float`; the arguments are objects, variables or numbers,
   not other functions. It has to return a number or a boolean.
+- An argument can also be a variable that `bind` binds to a number:
+  `(and (bind ?n (nivel)) (< (doble ?n) 5))`. If its value is fixed (a number, or functions that
+  no action changes), the function is computed when grounding, as with a written number. If it can
+  change, it is computed in the search, like code that reads the state (see the `siadex` module
+  below): in the same parts of the domain, and the heuristic takes it as satisfiable.
 - It is Python 3 (SIADEX uses Python 2.7: what was written for it may need changes). If the code
   fails or does not give a number, `solve` stops with an error that says which function and with
   which arguments (SIADEX warns and gives 0).
@@ -408,6 +413,10 @@ And when solving:
 - so does a typed variable inside `or`, `not`, `imply` or a quantifier;
 - so does a numeric variable of `bind` in a time constraint, if the method precondition binds it to
   a value that some action changes;
+- a numeric variable of `bind` with a value that changes, as an argument of a function with code,
+  outside the preconditions of actions and methods and the conditions of inlines (like code that
+  reads the state), and as an argument of a function with code that some action assigns or of the
+  function that an effect assigns;
 - a variable bound by the condition of a durative action without being a parameter can only be
   used at that moment (`at start`, `over all` or `at end`), not at the others nor in the effects;
 - so do the cut and `:sortby` in the condition of a `when` with variables of its own inside a
