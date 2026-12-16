@@ -88,7 +88,12 @@ def create_heuristic(name: str, task: GroundTask, device: str = "auto") -> Heuri
 
         # Sobre la composición relajada; tff es h_FF, sin tiempo.
         name = "ff" if name == "tff" else name
-        return HTNHeuristic(task, _create(name, task.composition.for_heuristic(name), device))
+        found = HTNHeuristic(task, _create(name, task.composition.for_heuristic(name), device))
+        if isinstance(task, DiscreteTask) and name != "blind":  # con procesos y eventos
+            from pyplanner.heuristics.projection import ProjectionHeuristic
+
+            return ProjectionHeuristic(task, found)
+        return found
     if name == "tff":
         # Sin plazos, elegir los soportadores por instante da peores planes relajados que
         # por coste (ver temporal_ff): solo se usa con TIL.

@@ -107,12 +107,50 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         return EMPTY
 
     def applicable(self, state: State) -> Iterator[GroundAction]:
-        """Los pasos de la red, como en :class:`HTNTask`, y las dos esperas si algo puede
-        cambiar."""
+        """Los pasos de la red, como en :class:`HTNTask`, y las esperas si algo puede cambiar:
+        hasta el siguiente cambio y, si el flujo no es exacto (y ese no se puede calcular), la
+        de δ. Con un flujo exacto, esperar δ solo daría estados intermedios en los que no ha
+        pasado nada que importe."""
         yield from HTNTask.applicable(self, state)
         if self.may_wait(state):
             yield self.jump
-            yield self.wait
+            active = self._active(state)
+            if active and not self._flow(active).exact:
+                yield self.wait
+
+    def _watched_conditions(self, state: State) -> set[int]:
+        """Las condiciones en las que se fija ``_wait-until``: las de los pasos elegibles de la
+        red y las de los eventos, cuyos hechos se cumplen y que tienen valor (los valores que
+        captura un método para sus inlines no lo tienen en el estado)."""
+        assert isinstance(state, HTNState)
+        conditions, variables, _ = self._jump_watch
+        by_action, events = self._watched_by_action
+        facts, values = state.facts, state.values
+        groups = list(events)
+        for _, leaf in eligible(state.network):
+            groups += (by_action[i] for i in self.options(leaf) if i in by_action)
+        return {
+            i
+            for pos, neg, indices in groups
+            if facts & pos == pos and not facts & neg
+            for i in indices
+            if all(values[v] is not None for v in variables[i])
+        }
+
+    @cached_property
+    def _watched_by_action(
+        self,
+    ) -> tuple[dict[int, tuple[int, int, tuple[int, ...]]], list[tuple[int, int, tuple[int, ...]]]]:
+        """Por acción con condiciones numéricas, y por evento: sus hechos (positivos y
+        negativos) y los índices en :attr:`_jump_watch` de sus condiciones numéricas."""
+        conditions, _, _ = self._jump_watch
+        index = {condition: i for i, condition in enumerate(conditions)}
+
+        def group(action: GroundAction) -> tuple[int, int, tuple[int, ...]]:
+            return (action.pre, action.neg, tuple(index[n] for n in action.numeric_pre))
+
+        by_action = {a.index: group(a) for a in self.actions if a.numeric_pre}
+        return by_action, [group(e) for e in self.events if e.numeric_pre]
 
     def may_wait(self, state: State) -> bool:
         """``True`` si esperar puede cambiar algo: hay acciones durativas en curso o procesos
@@ -144,7 +182,7 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         base = self.actions[action.index % len(self.actions)]
         kind = self.kinds[base.index]
         if kind == WAIT_SNAP:
-            reached, elapsed = DiscreteTask.step(self, State(state.facts, state.values), base)
+            reached, elapsed = DiscreteTask.step(self, state, base)  # con la red: ver jump
             if reached is None:
                 return None, base.cost, 0.0
             cost = elapsed if base.index == self.jump.index else base.cost

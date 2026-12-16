@@ -479,15 +479,10 @@ class DiscreteTask(GroundTask):
         """El primer instante de (0, ``horizon``) en que se cumple una condición numérica
         que ahora no se cumple, de una acción o un evento aplicables por sus hechos o del
         objetivo (``None`` si ninguna, o si el flujo no es exacto)."""
-        conditions, variables, groups = self._jump_watch
-        facts, values = state.facts, state.values
+        conditions, variables, _ = self._jump_watch
+        values = state.values
         changing = flow.rates.keys()
-        relevant = {
-            i
-            for pos, neg, indices in groups
-            if facts & pos == pos and not facts & neg
-            for i in indices
-        }
+        relevant = self._watched_conditions(state)
         times: list[tuple[float, int]] = []
         for i in relevant:
             condition = conditions[i]
@@ -506,6 +501,18 @@ class DiscreteTask(GroundTask):
                 if conditions[i].holds(point):
                     return instant
         return None
+
+    def _watched_conditions(self, state: State) -> set[int]:
+        """Las condiciones de :attr:`_jump_watch` en las que se fija ``_wait-until``: las de las
+        acciones, los eventos y las cláusulas del objetivo cuyos hechos se cumplen."""
+        _, _, groups = self._jump_watch
+        facts = state.facts
+        return {
+            i
+            for pos, neg, indices in groups
+            if facts & pos == pos and not facts & neg
+            for i in indices
+        }
 
     @cached_property
     def _jump_watch(self) -> tuple[list[NumericCondition], list[frozenset[int]], list[_Group]]:

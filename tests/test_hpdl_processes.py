@@ -9,6 +9,7 @@ import pytest
 from pyplanner.cli import main
 from pyplanner.errors import SemanticError, UndeclaredRequirementError, UnsupportedFeatureError
 from pyplanner.grounding.htn import ground_htn
+from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from pyplanner.loader.ast import ContinuousEffect, Domain
@@ -284,3 +285,94 @@ def test_hpdl_time_with_processes_is_not_supported_yet(
     )
     with pytest.raises(UnsupportedFeatureError, match=f"todavía no se admiten.*{what}"):
         ground_htn(domain, problem)
+
+
+# --- La búsqueda: esperas y heurística --------------------------------------------------------
+
+
+def tarea_banera(red: str) -> HTNTask:
+    domain = banera(tareas="")
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain banera)"
+            " (:init (= (nivel) 0) (= (temp) 20) (= (inicio) 0))"
+            f" (:tasks-goal :tasks {red}))"
+        ),
+        domain,
+    )
+    return HTNTask.from_grounding(ground_htn(domain, problem))
+
+
+def test_waits_go_to_what_the_network_needs() -> None:
+    task = tarea_banera("((abrir) (:inline (>= (nivel) 5) ()) (cerrar))")
+    state = task.init
+    for name in ("@root@goal", "abrir"):
+        (step,) = (a for a in task.applicable(state) if a.name == name)
+        state = task.apply(state, step)
+    names = [a.name for a in task.applicable(state)]
+    # Con un flujo exacto, solo la espera hasta el siguiente cambio: la de δ no.
+    assert "_wait-until" in names and "_wait" not in names
+    # Que llega justo a lo que espera la inline (servir, fuera de la red, no la detiene).
+    (jump,) = (a for a in task.applicable(state) if a.name == "_wait-until")
+    after = task.apply(state, jump)
+    nivel = next(i for i, t in enumerate(task.variables) if t.function == "nivel")
+    assert after.values[nivel] == 5
+    # Sin nada en marcha, no se espera.
+    quieta = tarea_banera("((servir))")
+    assert not [a for a in quieta.applicable(quieta.init) if "wait" in a.name]
+
+
+TALLER = """
+(define (domain taller)
+  (:requirements :typing :fluents :htn-expansion :durative-actions :time
+    :negative-preconditions)
+  (:types oficio)
+  (:predicates (hecho) (sabe ?o - oficio))
+  (:functions (madera) (ritmo) (libres))
+  (:process producir :parameters () :precondition ()
+    :effect (increase (madera) (* #t (ritmo))))
+  (:durative-action contratar :parameters (?o - oficio) :duration (= ?duration 1)
+    :condition (at start (and (sabe ?o) (>= (libres) 1)))
+    :effect (and (at end (decrease (libres) 1)) (at end (increase (ritmo) 0.5))))
+  (:action construir :parameters () :precondition (>= (madera) 30)
+    :effect (and (decrease (madera) 30) (hecho)))
+  (:task Obra :parameters ()
+    (! (:method con-madera :precondition (>= (madera) 30) :tasks ((construir)))
+       (:method con-gente :precondition (and (sabe ?o) (>= (libres) 1))
+         :tasks ((contratar ?o) (Obra)))
+       (:method esperar :precondition (> (ritmo) 0)
+         :tasks ((:inline (>= (madera) 30) ()) (construir))))))
+"""
+
+
+def test_a_small_economy() -> None:
+    domain = load_domain(parse_hpdl(TALLER))
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain taller) (:objects leñador - oficio)"
+            " (:init (sabe leñador) (= (madera) 0) (= (ritmo) 0) (= (libres) 2))"
+            " (:tasks-goal :tasks ((Obra))))"
+        ),
+        domain,
+    )
+    found = pasos(solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60).plan)
+    assert found is not None
+    assert found[0] == (0, "contratar leñador", 1) and found[-1][1] == "construir"
+    # Contratar a los dos (el ritmo sube a 1) y construir en el 31 es un plan de la jerarquía;
+    # esperar tras el primero, y construir en el 61, también. La relajación de los ritmos no ve
+    # que contratar al segundo acorta la espera, así que la búsqueda puede dar el segundo.
+    task = HTNTask.from_grounding(ground_htn(domain, problem))
+    state, total = task.init, 0.0
+    for name in (
+        "@root@goal",
+        *("obra@con-gente", "contratar@start", "_wait-until", "contratar@end") * 2,
+        "obra@esperar",
+        "_wait-until",
+        "obra@esperar@0",
+        "construir",
+    ):
+        step = next(a for a in task.applicable(state) if a.name == name)
+        state, cost = task.transition(state, step)
+        assert state is not None
+        total += cost
+    assert task.is_goal(state) and round(total) == 32
