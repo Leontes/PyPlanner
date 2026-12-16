@@ -1,5 +1,5 @@
-"""Procesos y eventos de PDDL+ en HPDL: se leen y se comprueban; la búsqueda jerárquica todavía
-no los resuelve."""
+"""Procesos y eventos de PDDL+ en HPDL: se leen, se comprueban y la búsqueda jerárquica los
+resuelve con el tiempo discretizado, también con el tiempo de HPDL (en el reloj)."""
 
 import re
 import subprocess
@@ -13,6 +13,7 @@ from pyplanner.errors import SemanticError, UndeclaredRequirementError, Unsuppor
 from pyplanner.grounding.htn import ground_htn
 from pyplanner.grounding.htn_discrete import DiscreteHTNTask
 from pyplanner.grounding.htn_task import HTNTask
+from pyplanner.grounding.task import State
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from pyplanner.loader.ast import ContinuousEffect, Domain
@@ -22,6 +23,7 @@ from pyplanner.planner import solve
 from pyplanner.search.config import PRESETS
 from pyplanner.search.engine import search
 from tests.catalog import VALIDATE, collection_dir
+from tests.htn_clock import check_times, grid_plan, random_clock_problem
 
 # La bañera (el ejemplo de OCLplus), con una cocina para las durativas.
 BANERA = """
@@ -146,8 +148,12 @@ def test_processes_are_not_tasks() -> None:
 VIGILAR = "(:task Vigilar :parameters () (:method bajo :precondition (< (nivel) 3) :tasks ()))"
 
 
-def resuelve(red: str, tareas: str = "", init: str = "", goal: str = "") -> Plan | None:
-    domain = banera(tareas=tareas)
+def resuelve(
+    red: str, tareas: str = "", init: str = "", goal: str = "", texto: str = BANERA
+) -> Plan | None:
+    if "(at " in init or "between" in init:
+        texto = texto.replace(":time", ":time :timed-initial-literals")
+    domain = banera(texto, tareas)
     nivel = "" if "(nivel)" in init else "(= (nivel) 0)"  # 0, salvo que el ejemplo diga otro
     problem = load_problem(
         parse_hpdl(
@@ -163,7 +169,7 @@ def resuelve(red: str, tareas: str = "", init: str = "", goal: str = "") -> Plan
 def pasos(plan: Plan | None) -> list[tuple[float, str, float | None]] | None:
     if plan is None:
         return None
-    return [(s.time, " ".join((s.name, *s.args)), s.duration) for s in plan.steps]
+    return [(cast(float, s.time), " ".join((s.name, *s.args)), s.duration) for s in plan.steps]
 
 
 @pytest.mark.parametrize(
@@ -260,42 +266,133 @@ def test_the_decomposition(capsys: pytest.CaptureFixture[str], tmp_path: Path) -
     assert "Rellenar -> m" in out
 
 
+# --- El tiempo de HPDL en el reloj ------------------------------------------------------------
+
+PREPARAR = """(:task Preparar :parameters ()
+    (:method m :precondition () :tasks ((calentar) (:inline (<= (temp) 30) ()) (servir))))"""
+RAPIDA = "(:task Rapida :parameters () (:method m :precondition () :tasks ((abrir))))"
+# Un instante guardado en una inline: el del método de su tarea compuesta.
+PREPARAR2 = """(:task Preparar2 :parameters () (:method m :precondition ()
+    :tasks ((:inline () (assign (inicio) ?start)) (calentar)
+            ((>= ?start (+ (inicio) 15)) (servir)))))"""
+MARCA = """(:task Marca :parameters ()
+    (:method m :precondition () :tasks ((abrir) (:inline () (assign (inicio) ?start)))))"""
+
+
 @pytest.mark.parametrize(
-    ("red", "tareas", "init", "what"),
+    ("red", "tareas", "init", "plan"),
     [
-        ("((calentar) (! (servir)))", "", "", "tareas inmediatas"),
-        ("((calentar) ((>= ?start 25) (servir)))", "", "", "restricciones de tiempo"),
+        # Una tarea inmediata va justo tras la anterior.
+        ("((calentar) (! (servir)))", "", "", [(0, "calentar", 10), (10.01, "servir", None)]),
+        # Una cota inferior es una espera; una superior, un plazo.
         (
-            "((Preparar))",
-            "(:task Preparar :parameters () (:method m :precondition ()"
-            " :tasks ((:inline () (assign (inicio) ?start)) (servir))))",
+            "((calentar) ((>= ?start 25) (servir)))",
             "",
-            "instantes guardados",
+            "",
+            [(0, "calentar", 10), (25, "servir", None)],
         ),
-        ("((servir))", "", "(at 5 (lleno))", "literales temporizados"),
+        ("(((<= ?end 8) (calentar)))", "", "", None),
+        # Una instantánea acaba cuando empieza; una durativa, su duración después.
+        ("(((>= ?end 13) (abrir)))", "", "", [(13, "abrir", None)]),
+        ("(((>= ?end 13) (calentar)))", "", "", [(3, "calentar", 10)]),
+        ("(((>= ?duration 12) (calentar)))", "", "", None),
+        ("(((= ?start 7.5) (servir)))", "", "", [(7.5, "servir", None)]),
+        # Una tarea compuesta es un intervalo: empieza con su método y acaba con lo último.
+        (
+            "(((<= ?end 25) (Preparar)))",
+            PREPARAR,
+            "",
+            [(0.0, "calentar", 10), (20, "servir", None)],
+        ),
+        ("(((<= ?end 18) (Preparar)))", PREPARAR, "", None),
+        (
+            "(((>= ?start 5) (Preparar)))",
+            PREPARAR,
+            "",
+            [(5, "calentar", 10), (25, "servir", None)],
+        ),
+        # Y no acaba antes de su cota, aunque no le quede nada dentro.
+        (
+            "(((>= ?end 12) (Rapida)) (cerrar))",
+            RAPIDA,
+            "",
+            [(12, "abrir", None), (12.01, "cerrar", None)],
+        ),
+        (
+            "(((>= ?duration 4) (Rapida)) (cerrar))",
+            RAPIDA,
+            "",
+            [(0, "abrir", None), (4, "cerrar", None)],
+        ),
+        # Los literales temporizados y las ventanas, en su instante; lo que los lee, ε después.
+        ("((:inline (lleno) ()) (servir))", "", "(at 7 (lleno))", [(7.01, "servir", None)]),
+        (
+            "((:inline (abierto) ()) (cerrar))",
+            "",
+            "(between 3 and 5 (abierto))",
+            [(3.01, "cerrar", None)],
+        ),
+        # Un instante guardado es el valor del reloj.
+        (
+            "((Preparar2))",
+            PREPARAR2,
+            "",
+            [(0.01, "calentar", 10), (15, "servir", None)],
+        ),
+        (
+            "(((>= ?start 4) (Preparar2)))",
+            PREPARAR2,
+            "",
+            [(4.01, "calentar", 10), (19, "servir", None)],
+        ),
+        (
+            "((Marca) (calentar) ((>= ?start (+ (inicio) 15)) (servir)))",
+            MARCA,
+            "",
+            [(0, "abrir", None), (0.02, "calentar", 10), (15, "servir", None)],
+        ),
     ],
 )
-def test_hpdl_time_with_processes_is_not_supported_yet(
-    red: str, tareas: str, init: str, what: str
+def test_hpdl_time_with_processes(
+    red: str, tareas: str, init: str, plan: list[tuple[float, str, float | None]] | None
 ) -> None:
-    text = BANERA.replace(":time", ":time :timed-initial-literals") if init else BANERA
-    domain = banera(text, tareas)
-    problem = load_problem(
-        parse_hpdl(
-            "(define (problem uno) (:domain banera)"
-            f" (:init (= (nivel) 0) (= (temp) 20) (= (inicio) 0) {init})"
-            f" (:tasks-goal :tasks {red}))"
+    assert pasos(resuelve(red, tareas, init)) == plan
+
+
+def test_stored_instants_in_actions() -> None:
+    acciones = """
+  (:action marcar :parameters () :precondition () :effect (assign (inicio) ?start))
+  (:durative-action cocer :parameters () :duration (= ?duration 6) :condition ()
+    :effect (at start (assign (inicio) ?end)))
+  (:durative-action hornear :parameters () :duration (= ?duration 6) :condition ()
+    :effect (at end (assign (inicio) ?start)))
+  TAREAS"""
+    texto = BANERA.replace("TAREAS", acciones)
+    for red, plan in (
+        ("((marcar) ((>= ?start (+ (inicio) 5)) (servir)))", [(0, "marcar"), (5, "servir")]),
+        # Al empezar, ?end es el inicio más la duración; al acabar, ?start es el fin menos ella.
+        ("((cocer) ((>= ?start (+ (inicio) 3)) (servir)))", [(0, "cocer"), (9, "servir")]),
+        (
+            "((abrir) (hornear) ((>= ?start (+ (inicio) 10)) (servir)))",
+            [(0, "abrir"), (0.01, "hornear"), (10.01, "servir")],
         ),
-        domain,
-    )
-    with pytest.raises(UnsupportedFeatureError, match=f"todavía no se admiten.*{what}"):
-        ground_htn(domain, problem)
+    ):
+        found = pasos(resuelve(red, texto=texto))
+        assert found is not None
+        assert [(time, name) for time, name, _ in found] == plan
+
+
+def test_end_of_a_compound_task_in_an_inline_is_not_supported_yet() -> None:
+    tareas = """(:task Preparar3 :parameters () (:method m :precondition ()
+        :tasks ((calentar) (:inline () (assign (inicio) ?end)))))"""
+    with pytest.raises(UnsupportedFeatureError, match=r"todavía no se admite \?end en una inline"):
+        resuelve("((Preparar3))", tareas)
 
 
 # --- La búsqueda: esperas y heurística --------------------------------------------------------
 
 
-def tarea_banera(red: str) -> HTNTask:
+def tarea_banera(red: str) -> DiscreteHTNTask:
     domain = banera(tareas="")
     problem = load_problem(
         parse_hpdl(
@@ -305,21 +402,29 @@ def tarea_banera(red: str) -> HTNTask:
         ),
         domain,
     )
-    return HTNTask.from_grounding(ground_htn(domain, problem))
+    task = HTNTask.from_grounding(ground_htn(domain, problem))
+    assert isinstance(task, DiscreteHTNTask)
+    return task
+
+
+def aplica(task: DiscreteHTNTask, state: State, name: str) -> State:
+    """El estado tras el paso ``name``, que tiene que ser aplicable (y el único con ese nombre)."""
+    (step,) = (a for a in task.applicable(state) if a.name == name)
+    found = task.apply(state, step)
+    assert found is not None
+    return found
 
 
 def test_waits_go_to_what_the_network_needs() -> None:
     task = tarea_banera("((abrir) (:inline (>= (nivel) 5) ()) (cerrar))")
     state = task.init
     for name in ("@root@goal", "abrir"):
-        (step,) = (a for a in task.applicable(state) if a.name == name)
-        state = task.apply(state, step)
+        state = aplica(task, state, name)
     names = [a.name for a in task.applicable(state)]
     # Con un flujo exacto, solo la espera hasta el siguiente cambio: la de δ no.
     assert "_wait-until" in names and "_wait" not in names
     # Que llega justo a lo que espera la inline (servir, fuera de la red, no la detiene).
-    (jump,) = (a for a in task.applicable(state) if a.name == "_wait-until")
-    after = task.apply(state, jump)
+    after = aplica(task, state, "_wait-until")
     nivel = next(i for i, t in enumerate(task.variables) if t.function == "nivel")
     assert after.values[nivel] == 5
     # Sin nada en marcha, no se espera.
@@ -377,9 +482,9 @@ def test_a_small_economy() -> None:
         "construir",
     ):
         step = next(a for a in task.applicable(state) if a.name == name)
-        state, cost = task.transition(state, step)
-        assert state is not None
-        total += cost
+        following, cost = task.transition(state, step)
+        assert following is not None
+        state, total = following, total + cost
     assert task.is_goal(state) and round(total) == 32
 
 
@@ -448,7 +553,7 @@ def _validate(domain: Path, problem: Path, plan: Plan, end: float, tmp_path: Pat
         + ("" if s.duration is None else f" [{s.duration:.6f}]")
         for s in plan.steps
     ]
-    last = max((s.time + (s.duration or 0.0) for s in plan.steps), default=0.0)
+    last = max(((s.time or 0.0) + (s.duration or 0.0) for s in plan.steps), default=0.0)
     lines.append(f"{max(end, last + 0.01):.6f}: (fin-del-plan)")
     (tmp_path / "plan").write_text("\n".join(lines) + "\n", encoding="utf-8")
     command = [str(VALIDATE), "-t", "0.001", str(tmp_path / "d.pddl"), str(problem)]
@@ -469,8 +574,10 @@ def test_flat_hierarchies(collection: str, tmp_path: Path) -> None:
     assert result.plan is not None, result.search.message
     if VALIDATE.exists():
         task = cast(DiscreteHTNTask, result.task)
-        state, end = task.init, 0.0
+        state: State | None = task.init
+        end = 0.0
         for index in result.search.plan or ():
+            assert state is not None
             state, _, elapsed = task.timed_transition(state, task.action_at(index))
             end += elapsed
         output = _validate(directory / "domain.pddl", directory / "p01.pddl", result.plan, end,
@@ -494,13 +601,40 @@ def test_nonlinear_rates_fall_back_to_discrete_time() -> None:
     assert solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60).plan is not None
 
 
+def test_stored_instants_with_continuous_effects_fall_back_to_discrete_time() -> None:
+    # El motor temporal no guarda instantes con efectos continuos; en el reloj, son números.
+    texto = """
+(define (domain horno)
+  (:requirements :typing :fluents :htn-expansion :durative-actions :time)
+  (:functions (temp) (inicio))
+  (:durative-action calentar :parameters () :duration (= ?duration 10)
+    :condition () :effect (increase (temp) (* #t 3)))
+  (:action servir :parameters () :precondition () :effect ())
+  (:task P :parameters () (:method m :precondition ()
+    :tasks ((:inline () (assign (inicio) ?start)) (calentar) (:inline (>= (temp) 40) ())
+            ((>= ?start (+ (inicio) 15)) (servir))))))
+"""
+    domain = load_domain(parse_hpdl(texto))
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain horno) (:init (= (temp) 20) (= (inicio) 0))"
+            " (:tasks-goal :tasks ((P))))"
+        ),
+        domain,
+    )
+    task = HTNTask.from_grounding(ground_htn(domain, problem))
+    assert isinstance(task, DiscreteHTNTask)
+    assert any("tiempo discretizado" in note for note in task.notes)
+    plan = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60).plan
+    assert pasos(plan) == [(0.01, "calentar", 10), (15, "servir", None)]
+
+
 def test_blocks_overlap_with_processes() -> None:
     # En [ ], lo siguiente puede ir mientras dura una acción durativa.
     task = tarea_banera("([ (calentar) (servir) ])")
     state = task.init
     for name in ("@root@goal", "calentar@start"):
-        (step,) = (a for a in task.applicable(state) if a.name == name)
-        state = task.apply(state, step)
+        state = aplica(task, state, name)
     assert "servir" in [a.name for a in task.applicable(state)]
 
 
@@ -513,3 +647,33 @@ def test_checking_with_a_finer_step() -> None:
     # Sin la espera, la inline no se cumple.
     plan = [i for i in result.plan if task.action_at(i).name != "_wait-until"]
     assert "no es aplicable" in (task.check(plan, 0.1) or "")
+
+
+# --- Al azar: un oráculo y un comprobador independiente --------------------------------------
+
+SEEDS = 60
+
+
+def test_random_plans_on_the_clock_are_valid_and_none_is_missed() -> None:
+    # Si el oráculo (las esperas en una rejilla de 1, hasta el 30) encuentra un plan, la búsqueda
+    # también. Los planes de los dos cumplen la red según el comprobador, y el de la búsqueda, el
+    # mundo con un paso menor.
+    found = 0
+    for seed in range(SEEDS):
+        domain_text, problem_text = random_clock_problem(seed)
+        domain = load_domain(parse_hpdl(domain_text))
+        problem = load_problem(parse_hpdl(problem_text), domain)
+        task = HTNTask.from_grounding(ground_htn(domain, problem))
+        assert isinstance(task, DiscreteHTNTask)
+        oracle = grid_plan(task, 1.0, 30.0)
+        result = search(task, PRESETS["gbfs-tff-pref-tb"])
+        if oracle is not None:
+            grid, indices = oracle
+            assert check_times(domain, problem, Plan.from_indices(grid, indices)) is None, seed
+            assert result.plan is not None, seed
+            found += 1
+        if result.plan is not None:
+            plan = Plan.from_indices(task, result.plan)
+            assert check_times(domain, problem, plan) is None, seed
+            assert task.check(result.plan, task.delta / 10) is None, seed
+    assert found >= SEEDS // 8

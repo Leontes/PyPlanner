@@ -27,15 +27,21 @@ from typing import cast
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding.numeric import Const, NumExpr, Var, apply_operation
 from pyplanner.loader.ast import (
+    START,
+    Action,
     Arithmetic,
     Domain,
+    DurationVar,
+    DurativeEffect,
     DurativeWhen,
+    Effect,
     Expression,
     FluentTerm,
     Function,
     NumericEffect,
     Problem,
     TimeConstraint,
+    TimedEffect,
     TimePoint,
     When,
 )
@@ -171,6 +177,77 @@ def _lowered(node: object) -> object:
         for item in fields(node):
             value = getattr(node, item.name)
             new = _lowered(value) if item.init else value
+            if new is not value:
+                changes[item.name] = new
+        return replace(node, **changes) if changes else node
+    return node
+
+
+def points_on_clock(domain: Domain, clock: str) -> Domain:
+    """Con el tiempo discretizado (procesos y eventos), un instante guardado es el valor del reloj
+    ``clock`` en ese paso, un número:
+
+    * en una acción, ``?start`` y ``?end`` son el instante del paso;
+    * en una acción durativa, al empezar, ``?end`` es el inicio más su duración (fija); al acabar,
+      ``?start`` es el fin menos lo que ha durado;
+    * en una inline, ``?start`` es el instante del método de su tarea compuesta, que la búsqueda le
+      da (ver :mod:`pyplanner.grounding.htn_discrete`); su ``?end`` todavía no se admite: no se
+      sabe hasta que acaba.
+    """
+    now = FluentTerm(clock)
+    plus = Arithmetic("+", (now, DurationVar()))
+    minus = Arithmetic("-", (now, DurationVar()))
+    for node in _nodes(domain.tasks):
+        if isinstance(node, FluentTerm) and node.function == END_POINT:
+            raise UnsupportedFeatureError(
+                "todavía no se admite ?end en una inline con procesos o eventos: el fin de la "
+                "tarea compuesta no se sabe hasta que acaba"
+            )
+    actions = tuple(
+        cast(Action, _mapped(action, {START_POINT: now, END_POINT: now}))
+        for action in domain.actions
+    )
+
+    def timed(node: object) -> object:
+        if isinstance(node, TimedEffect):
+            mapping: dict[str, Expression] = (
+                {START_POINT: now, END_POINT: plus}
+                if node.time == START
+                else {START_POINT: minus, END_POINT: now}
+            )
+            return replace(node, arg=cast(Effect, _mapped(node.arg, mapping)))
+        if isinstance(node, tuple):
+            mapped = tuple(timed(item) for item in node)
+            return node if all(a is b for a, b in zip(mapped, node, strict=True)) else mapped
+        if is_dataclass(node) and not isinstance(node, type):
+            changes = {}
+            for item in fields(node):
+                value = getattr(node, item.name)
+                new = timed(value) if item.init else value
+                if new is not value:
+                    changes[item.name] = new
+            return replace(node, **changes) if changes else node
+        return node
+
+    durative = tuple(
+        replace(action, effect=cast(DurativeEffect, timed(action.effect)))
+        for action in domain.durative_actions
+    )
+    return replace(domain, actions=actions, durative_actions=durative)
+
+
+def _mapped(node: object, mapping: dict[str, Expression]) -> object:
+    """``node`` con las funciones de ``mapping`` cambiadas por su expresión."""
+    if isinstance(node, FluentTerm) and node.function in mapping:
+        return mapping[node.function]
+    if isinstance(node, tuple):
+        mapped = tuple(_mapped(item, mapping) for item in node)
+        return node if all(a is b for a, b in zip(mapped, node, strict=True)) else mapped
+    if is_dataclass(node) and not isinstance(node, type):
+        changes = {}
+        for item in fields(node):
+            value = getattr(node, item.name)
+            new = _mapped(value, mapping) if item.init else value
             if new is not value:
                 changes[item.name] = new
         return replace(node, **changes) if changes else node

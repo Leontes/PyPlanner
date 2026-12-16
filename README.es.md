@@ -30,7 +30,8 @@ por progresión que sigue el control de la búsqueda de SIADEX (corte de método
 todo el tiempo de HPDL (acciones durativas, restricciones en las redes, ventanas, fechas e
 instantes guardados en funciones) y, si se pide, ejecuta su código Python (funciones, derivados
 y el módulo `siadex`). Admite también procesos y eventos de PDDL+ en HPDL, que la búsqueda
-jerárquica resuelve con el tiempo discretizado ([HPDL](docs/es/hpdl.md)).
+jerárquica resuelve con el tiempo discretizado, también con el tiempo de HPDL
+([HPDL](docs/es/hpdl.md)).
 
 ## Características
 

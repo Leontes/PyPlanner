@@ -113,8 +113,32 @@ el manual ni en SIADEX:
 - `[ ]` se solapa, como con las acciones durativas: lo siguiente puede ir mientras dura una.
 - El plan da el instante y la duración de cada acción y la descomposición. Las esperas no salen.
 - Una tarea sin procesos ni eventos sigue en el motor temporal, salvo que este no admita sus
-  efectos continuos (un ritmo que crece con el tiempo, por ejemplo): entonces va al tiempo
-  discretizado, con una nota.
+  efectos continuos (un ritmo que crece con el tiempo, o un instante guardado, por ejemplo):
+  entonces va al tiempo discretizado, con una nota.
+
+**El tiempo de HPDL** va entonces en el reloj, que solo avanza: lo que ya se ha hecho no se mueve.
+
+- Una cota inferior de `?start` es una espera, y una superior, un plazo: si se pasa, ese camino
+  no vale. Las de `?end` y `?duration` de una acción durativa, igual, al acabar (una acción
+  instantánea acaba cuando empieza).
+- Una tarea compuesta con restricciones es un intervalo, como en el motor temporal: empieza con su
+  método, lo que tiene dentro tiene que acabar en su plazo y no acaba antes de su cota inferior,
+  aunque ya no le quede nada dentro.
+- Una tarea inmediata (`! t`) empieza justo tras lo anterior (ε después), pero no lo retrasa: si
+  `t` no puede empezar entonces, ese camino no vale.
+- Los literales temporizados y las ventanas del estado inicial ocurren en su instante, como
+  eventos. Lo que lee lo que cambian va ε después.
+- Un instante guardado es un número, el valor del reloj: en una acción, cuándo se hace; en una
+  durativa, al empezar, `?end` es su inicio más su duración, y al acabar, `?start` es su fin menos
+  ella. En una inline, `?start` es el instante del método de su tarea compuesta, y `?end` todavía
+  no se admite: no se sabe hasta que acaba.
+
+```lisp
+(:method m :precondition ()
+  :tasks ((:inline () (assign (inicio) ?start))           ; el instante del método
+          (calentar)
+          ((>= ?start (+ (inicio) 15)) (servir))))          ; 15 después de empezar
+```
 
 ## Nombres
 
@@ -453,15 +477,15 @@ La fase 1 lo lee, pero la fase 2 da un error de «todavía no» con:
 - la herencia múltiple de tipos (`a - (either b c)`).
 
 Y al resolver:
-- con procesos o eventos, el tiempo de HPDL: las restricciones de tiempo, las tareas inmediatas
-  (`!`), los instantes guardados en funciones y los literales temporizados y las ventanas del
-  estado inicial;
+- con procesos o eventos, `?end` en una inline y las ventanas que se repiten tanto que no se
+  despliegan (más de 1000 literales temporizados);
 - `siadex.add_literal` (llamarlo da un error), y el código que lee el estado
   (`siadex.get_lunifiers`) fuera de las precondiciones de las acciones y los métodos y de las
   condiciones de las inlines: en un efecto, en la condición de un `when` o de una `:!inline`, o
   en una acción durativa;
-- un instante guardado en una condición, en una duración, en el efecto de un `when` o en un dominio
-  con efectos continuos, y la diferencia entre dos (`(- (fin P1) (inicio P1))`);
+- un instante guardado en una condición, en una duración o en el efecto de un `when`, la
+  diferencia entre dos (`(- (fin P1) (inicio P1))`) y, sin procesos ni eventos, un instante
+  guardado en una tarea con duraciones variables usadas en los efectos;
 - una variable numérica de `bind` solo se puede usar en la condición que la liga, después del
   `bind`, en el efecto de esa acción o inline y, si la liga la precondición de un método, en
   sus inlines: usarla en otra parte (en otra inline, si la liga una inline) da un error de

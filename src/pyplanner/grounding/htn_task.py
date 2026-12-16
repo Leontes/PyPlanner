@@ -57,6 +57,7 @@ from pyplanner.grounding.htn import (
     rebuilt,
 )
 from pyplanner.grounding.htn_control import Control
+from pyplanner.grounding.htn_points import START_POINT
 from pyplanner.grounding.numeric import NumericCondition, variables_of
 from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State, mask_of
 from pyplanner.loader.ast import Atom, Constant
@@ -212,18 +213,29 @@ class HTNTask(GroundTask):
         """``True`` si el paso es un literal temporizado."""
         return False
 
+    def leaf_ready(self, leaf: GroundTaskLeaf | GroundInlineLeaf, state: State) -> bool:
+        """``True`` si las acciones de una tarea elegible se pueden aplicar ya: siempre (con
+        procesos y eventos, sus restricciones de tiempo pueden obligar a esperar, ver
+        :mod:`pyplanner.grounding.htn_discrete`)."""
+        return True
+
     def outside_network(self, action: int) -> bool:
         """``True`` si el paso no es de ninguna tarea de la red: un literal temporizado o, con
         procesos y eventos, una espera."""
         return self.is_timed_literal(action)
 
-    def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int) -> GroundNetwork:
-        """La red ``sub`` del método ``method`` tal como queda en el lugar de su tarea: si es
-        inmediata, lo son sus primeras tareas."""
+    def placed(
+        self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int, state: State | None = None
+    ) -> GroundNetwork:
+        """La red ``sub`` del método ``method`` tal como queda en el lugar de su tarea al
+        aplicarlo en ``state``: si es inmediata, lo son sus primeras tareas."""
         return immediate_start(sub) if leaf.immediate else sub
 
-    def remainder(self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int) -> GroundNetwork:
-        """Lo que queda en la red de una primitiva o una inline al aplicar su acción: nada."""
+    def remainder(
+        self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int, state: State | None = None
+    ) -> GroundNetwork:
+        """Lo que queda en la red de una primitiva o una inline al aplicar su acción en ``state``:
+        nada."""
         return EMPTY
 
     def realizing(self, key: TaskKey) -> tuple[int, ...]:
@@ -245,6 +257,8 @@ class HTNTask(GroundTask):
         steps: list[GroundAction] = []
         control = self.control
         for _, leaf in eligible(state.network):
+            if not self.leaf_ready(leaf, state):
+                continue
             options = self.options(leaf)
             if (
                 control is not None
@@ -324,7 +338,7 @@ class HTNTask(GroundTask):
                 )
                 sub = _with_captured(sub, captured)
             assert isinstance(leaf, GroundTaskLeaf)
-            network = replace_at(state.network, path, self.placed(leaf, sub, base.index))
+            network = replace_at(state.network, path, self.placed(leaf, sub, base.index, state))
             return HTNState(state.facts, state.values, network, state.order), 0.0
         view = _filled(state, leaf) if isinstance(leaf, GroundInlineLeaf) else state
         found = self._with_whens(base, view)
@@ -334,7 +348,7 @@ class HTNTask(GroundTask):
         successor = GroundTask.apply(self, State(view.facts, view.values), applied)
         if successor is None:
             return None, base.cost
-        network = replace_at(state.network, path, self.remainder(leaf, base.index))
+        network = replace_at(state.network, path, self.remainder(leaf, base.index, view))
         order = self._next_order(state, view, base, successor.facts, extra)
         return HTNState(
             successor.facts, _emptied(successor.values, leaf), network, order
@@ -482,11 +496,13 @@ def _composition(task: HTNTask) -> Composition:
                 keys.setdefault(leaf.key, len(keys))
             else:
                 inlines.setdefault(leaf.actions, len(inlines))
-    # Las variables auxiliares de los bind que capturan los métodos para sus inlines: en los
-    # estados no tienen valor (lo lleva la red), así que la relajación no exige lo que se
-    # dice de ellas.
+    # Las variables auxiliares de los bind que capturan los métodos para sus inlines (y el
+    # ?start de las inlines con el tiempo discretizado): en los estados no tienen valor (lo
+    # lleva la red), así que la relajación no exige lo que se dice de ellas.
     captured = frozenset(
-        i for i, term in enumerate(task.variables) if term.function.startswith(CAPTURED_PREFIX)
+        i
+        for i, term in enumerate(task.variables)
+        if term.function.startswith(CAPTURED_PREFIX) or term.function == START_POINT
     )
     first = len(task.facts)
     count = len(keys) + len(inlines)

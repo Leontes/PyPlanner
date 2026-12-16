@@ -34,14 +34,17 @@ las inlines no cuestan.
 salen: el tiempo de cada acción ya dice cuánto se ha esperado.
 """
 
+import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
-from typing import Any, cast
+from typing import Any
 
 from pyplanner.grounding.discrete import (
+    _TIL_CLOCK,
     ACTION_COST,
     END_SNAP,
+    EPSILON,
     INSTANT,
     START_SNAP,
     WAIT,
@@ -50,6 +53,7 @@ from pyplanner.grounding.discrete import (
     DiscreteTask,
     _round,
 )
+from pyplanner.grounding.flows import DECIMALS
 from pyplanner.grounding.htn import (
     EMPTY,
     PROTECTED,
@@ -57,11 +61,15 @@ from pyplanner.grounding.htn import (
     GroundInlineLeaf,
     GroundNetwork,
     GroundRunningLeaf,
+    GroundSpan,
     GroundTaskLeaf,
+    GroundTimeConstraint,
     HTNGrounding,
     TaskKey,
     leaves,
+    rebuilt,
 )
+from pyplanner.grounding.htn_points import START_POINT
 from pyplanner.grounding.htn_task import (
     Composition,
     HTNState,
@@ -75,6 +83,9 @@ from pyplanner.grounding.task import Condition, GroundAction, GroundTask, State
 from pyplanner.grounding.temporal import TemporalStep
 from pyplanner.loader.ast import Atom
 
+#: El margen de una comparación estricta de una restricción de tiempo (como en el motor temporal).
+STRICT = EPSILON
+
 
 @dataclass(frozen=True)
 class DiscreteHTNTask(HTNTask, DiscreteTask):
@@ -85,10 +96,18 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
             ``primitive``.
         protected: los literales que puede proteger ``:maintain``: el hecho que dice que está
             protegido y el del literal.
+        timings: las restricciones de tiempo de las tareas de las redes (ver
+            :attr:`~pyplanner.grounding.htn.GroundTaskLeaf.timing`).
+        instance_of: la acción durativa instanciada de cada tarea primitiva durativa.
+        start_point: la variable del ``?start`` de las inlines (-1 si no se guarda): el instante
+            del método de su tarea compuesta, que la red lleva como un valor capturado.
     """
 
     ends: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     protected: tuple[tuple[int, int], ...] = ()
+    timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
+    instance_of: Mapping[TaskKey, int] = field(default_factory=dict)
+    start_point: int = -1
 
     # --- Pasos ------------------------------------------------------------------------------
 
@@ -106,23 +125,211 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
     def realizing(self, key: TaskKey) -> tuple[int, ...]:
         return self.ends.get(key) or self.primitive[key]
 
-    def remainder(self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int) -> GroundNetwork:
-        """Al empezar una acción durativa, su tarea queda en curso."""
+    def remainder(
+        self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int, state: State | None = None
+    ) -> GroundNetwork:
+        """Al empezar una acción durativa, su tarea queda en curso, con los límites de su fin que
+        dan sus restricciones de tiempo (con los valores de ``state``, el de su inicio)."""
         if self.kinds[action] == START_SNAP:
             assert isinstance(leaf, GroundTaskLeaf)
-            return GroundRunningLeaf(leaf.key, ident=leaf.ident, timing=leaf.timing)
+            limits = (0.0, math.inf, 0.0, math.inf)
+            if leaf.timing >= 0 and state is not None:
+                found = self._limits(leaf.timing, state)
+                if found is not None:
+                    _, _, end, duration = found
+                    limits = (*end, *duration)
+            return GroundRunningLeaf(leaf.key, ident=leaf.ident, timing=leaf.timing, limits=limits)
         return EMPTY
+
+    def placed(
+        self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int, state: State | None = None
+    ) -> GroundNetwork:
+        """Una tarea compuesta con restricciones de tiempo es un intervalo que empieza con su
+        método (``state``) y contiene a sus subtareas: tiene que acabar antes de ``deadline`` y
+        no acaba antes de ``release``, aunque ya no le quede nada dentro."""
+        sub = HTNTask.placed(self, leaf, sub, method, state)
+        clock = self._clock(state) if state is not None else None
+        if clock is not None and self.start_point >= 0:
+            sub = _with_start(sub, (self.start_point, clock))
+        if leaf.timing < 0 or state is None or clock is None:
+            return sub
+        found = self._limits(leaf.timing, state)
+        if found is None:
+            return sub
+        _, _, (low_end, high_end), (low_duration, high_duration) = found
+        deadline = min(high_end, clock + high_duration)
+        release = max(low_end, clock + low_duration)
+        if deadline == math.inf and release <= clock:
+            return sub
+        return GroundSpan((sub,), deadline=deadline, release=release)
+
+    # --- Restricciones de tiempo (en el reloj) --------------------------------------------------
+
+    def _clock(self, state: State) -> float | None:
+        return state.values[self.til_clock] if self.til_clock >= 0 else None
+
+    def _limits(
+        self, timing: int, state: State
+    ) -> tuple[tuple[float, float], bool, tuple[float, float], tuple[float, float]] | None:
+        """Lo que dicen las restricciones ``timing`` evaluadas en ``state``: entre qué instantes
+        puede empezar la tarea, si dejan durar 0, y entre qué instantes acaba y entre qué
+        duraciones dura. ``None`` si algún valor no está definido (no puede empezar todavía)."""
+        start = [-math.inf, math.inf]
+        end = [-math.inf, math.inf]
+        duration = [0.0, math.inf]
+        for constraint in self.timings[timing]:
+            value = evaluate(constraint.value, state.values)
+            if value is None:
+                return None
+            target = {"start": start, "end": end, "duration": duration}[
+                constraint.variable.lstrip("?")
+            ]
+            op = constraint.comparator
+            if op in (">=", ">", "="):
+                target[0] = max(target[0], value + (STRICT if op == ">" else 0.0))
+            if op in ("<=", "<", "="):
+                target[1] = min(target[1], value - (STRICT if op == "<" else 0.0))
+        instant = duration[0] <= 1e-9 <= duration[1] + 1e-9
+        return (start[0], start[1]), instant, (end[0], end[1]), (duration[0], duration[1])
+
+    def leaf_ready(self, leaf: GroundTaskLeaf | GroundInlineLeaf, state: State) -> bool:
+        """``True`` si sus restricciones de tiempo dejan empezar ya la tarea (o acabar, si está
+        en curso). Una acción instantánea empieza y acaba en el mismo instante."""
+        clock = self._clock(state)
+        if clock is None or not isinstance(leaf, GroundTaskLeaf):
+            return True
+        if isinstance(leaf, GroundRunningLeaf):
+            low_end, high_end, low_duration, high_duration = leaf.limits
+            elapsed = self._running_for(leaf, state)
+            return low_end - 1e-9 <= clock <= high_end + 1e-9 and (
+                elapsed is None or low_duration - 1e-9 <= elapsed <= high_duration + 1e-9
+            )
+        if leaf.timing < 0:
+            return True
+        window = self._start_window(leaf.key, leaf.timing, state)
+        return window is not None and window[0] - 1e-9 <= clock <= window[1] + 1e-9
+
+    def _start_window(self, key: TaskKey, timing: int, state: State) -> tuple[float, float] | None:
+        """Entre qué instantes puede empezar la tarea ``key`` según sus restricciones de tiempo
+        (``timing``), evaluadas en ``state``: una acción instantánea acaba cuando empieza, y una
+        durativa con duración fija, esa duración después. ``None`` si no puede empezar (un valor
+        sin definir, o una instantánea que tiene que durar algo)."""
+        found = self._limits(timing, state)
+        if found is None:
+            return None
+        (low, high), instant, (low_end, high_end), (low_duration, high_duration) = found
+        if key not in self.primitive:  # una compuesta: su intervalo dura lo que dejan
+            return max(low, low_end - high_duration), min(high, high_end - low_duration)
+        index = self.instance_of.get(key)
+        if index is None:  # instantánea
+            return (max(low, low_end), min(high, high_end)) if instant else None
+        running = self.durative[index]
+        if running.maximums and not running.maximum_bounds:
+            high_duration = min(high_duration, *running.maximums)
+        if running.minimums and not running.minimum_bounds:
+            low_duration = max(low_duration, *running.minimums)
+        return max(low, low_end - high_duration), min(high, high_end - low_duration)
+
+    def _running_for(self, leaf: GroundTaskLeaf, state: State) -> float | None:
+        """Cuánto lleva en curso la acción durativa de ``leaf`` (su reloj)."""
+        index = self.instance_of.get(leaf.key)
+        return None if index is None else state.values[self.durative[index].clock]
+
+    def _deadlines_met(self, state: HTNState) -> bool:
+        """``False`` si ya ha pasado el instante en que tenía que empezar una tarea de la red que
+        no ha empezado, o en que tenía que acabar una acción durativa en curso."""
+        clock = self._clock(state)
+        if clock is None or not self.timings:
+            return True
+        for leaf in leaves(state.network):
+            if not isinstance(leaf, GroundTaskLeaf) or leaf.timing < 0:
+                continue
+            if isinstance(leaf, GroundRunningLeaf):
+                elapsed = self._running_for(leaf, state)
+                if clock > leaf.limits[1] + 1e-9 or (
+                    elapsed is not None and elapsed > leaf.limits[3] + 1e-9
+                ):
+                    return False
+                continue
+            window = self._start_window(leaf.key, leaf.timing, state)
+            if window is not None and clock > window[1] + 1e-9:
+                return False
+        for span in _spans(state.network):
+            if span.release > span.deadline + 1e-9:
+                return False  # no puede acabar a tiempo
+            if clock > span.deadline + 1e-9:
+                return False  # sigue abierto: si se acaba de vaciar, ha acabado tarde
+        return True
+
+    def _time_targets(self, state: HTNState) -> list[float]:
+        """Cuánto falta para los instantes que importan a las restricciones de tiempo: cuando
+        puede empezar una tarea elegible o una a la que puede llevar la descomposición de una
+        compuesta de la red (con un plazo, puede que haya que esperar antes de descomponerla),
+        cuando tiene que haber empezado una de la red y cuando puede o tiene que acabar una
+        acción durativa en curso."""
+        clock = self._clock(state)
+        if clock is None or not self.timings:
+            return []
+        found: list[float] = []
+        ready = {id(leaf) for _, leaf in eligible(state.network)}
+        for leaf in leaves(state.network):
+            if not isinstance(leaf, GroundTaskLeaf) or leaf.timing < 0:
+                continue
+            if isinstance(leaf, GroundRunningLeaf):
+                elapsed = self._running_for(leaf, state)
+                found += [leaf.limits[0] - clock, leaf.limits[1] - clock]
+                if elapsed is not None:
+                    found += [leaf.limits[2] - elapsed, leaf.limits[3] - elapsed]
+                continue
+            window = self._start_window(leaf.key, leaf.timing, state)
+            if window is None:
+                continue
+            low, high = window
+            found.append(high - clock)
+            if id(leaf) in ready:
+                found.append(low - clock)
+        for leaf in leaves(state.network):
+            if isinstance(leaf, GroundTaskLeaf) and leaf.key in self.methods:
+                for key, timing in self._reachable_timings.get(leaf.key, ()):
+                    window = self._start_window(key, timing, state)
+                    if window is not None:
+                        found.append(window[0] - clock)
+        for span in _spans(state.network):
+            found += [span.deadline - clock, span.release - clock]
+        return [t for t in found if 1e-9 < t < math.inf]
+
+    def _released(self, state: HTNState) -> HTNState:
+        """El estado sin los intervalos que ya no tienen nada dentro y cuyo ``release`` ha
+        llegado: lo que va detrás ya puede empezar."""
+        clock = self._clock(state)
+        if clock is None:
+            return state
+        network = _release(state.network, clock)
+        if network is state.network:
+            return state
+        return HTNState(state.facts, state.values, network, state.order)
+
+    def jump_length(self, state: State) -> float | None:
+        """Como en :meth:`DiscreteTask.jump_length`, y hasta el siguiente instante que importa a
+        las restricciones de tiempo (ver :meth:`_time_targets`)."""
+        found = DiscreteTask.jump_length(self, state)
+        targets = self._time_targets(state) if isinstance(state, HTNState) else []
+        if found is not None:
+            targets.append(found)
+        return round(min(targets), DECIMALS) if targets else None
 
     def applicable(self, state: State) -> Iterator[GroundAction]:
         """Los pasos de la red, como en :class:`HTNTask`, y las esperas si algo puede cambiar:
         hasta el siguiente cambio y, si el flujo no es exacto (y ese no se puede calcular), la
         de δ. Con un flujo exacto, esperar δ solo daría estados intermedios en los que no ha
-        pasado nada que importe."""
+        pasado nada que importe, salvo con restricciones de tiempo: puede hacer falta retrasar
+        algo un poco (que un evento llegue después de lo que lo necesita antes), sin un instante
+        que lo marque, y no tanto como para pasarse de un plazo."""
         yield from HTNTask.applicable(self, state)
         if self.may_wait(state):
             yield self.jump
             active = self._active(state)
-            if active and not self._flow(active).exact:
+            if (active and not self._flow(active).exact) or self.timings:
                 yield self.wait
 
     def _watched_conditions(self, state: State) -> set[int]:
@@ -133,14 +340,21 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
 
         Como en el motor discretizado, que mira las de todas las acciones: esperar sirve para
         llegar a algo que la red todavía no tiene elegible (en una jerarquía que no restringe,
-        esperar hasta poder parar el coche antes de elegir pararlo)."""
+        esperar hasta poder parar el coche antes de elegir pararlo). Con restricciones de tiempo,
+        desde todas sus tareas: hay que actuar en cuanto lo de detrás se pueda hacer, porque
+        esperar de más puede pasarse de un plazo. Sin ellas, mirar toda la red multiplica los
+        estados; a cambio, si un evento cierra antes algo que necesita lo de detrás, se pierde
+        ese plan."""
         assert isinstance(state, HTNState)
         conditions, variables, _ = self._jump_watch
         by_action, events = self._watched_by_action
         facts, values = state.facts, state.values
         groups = list(events)
         actions: set[int] = set()
-        for _, leaf in eligible(state.network):
+        watched = (
+            leaves(state.network) if self.timings else (leaf for _, leaf in eligible(state.network))
+        )
+        for leaf in watched:
             if isinstance(leaf, GroundTaskLeaf) and not isinstance(leaf, GroundRunningLeaf):
                 actions |= self._reachable.get(leaf.key, frozenset())
             else:
@@ -182,6 +396,31 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
                     reached[key] |= reached.get(other, set())
                 changed |= len(reached[key]) != before
         return {key: frozenset(found) for key, found in reached.items()}
+
+    @cached_property
+    def _reachable_timings(self) -> dict[TaskKey, frozenset[tuple[TaskKey, int]]]:
+        """Por tarea compuesta, las tareas con restricciones de tiempo de las redes a las que
+        puede llevar su descomposición, con sus restricciones."""
+        direct: dict[TaskKey, set[tuple[TaskKey, int]]] = {}
+        calls: dict[TaskKey, set[TaskKey]] = {}
+        for key, methods in self.methods.items():
+            found = direct.setdefault(key, set())
+            for index in methods:
+                for leaf in leaves(self.instances[index].network):
+                    if isinstance(leaf, GroundTaskLeaf):
+                        calls.setdefault(key, set()).add(leaf.key)
+                        if leaf.timing >= 0:
+                            found.add((leaf.key, leaf.timing))
+        reached = {key: set(found) for key, found in direct.items()}
+        changed = True
+        while changed:
+            changed = False
+            for key, called in calls.items():
+                before = len(reached[key])
+                for other in called:
+                    reached[key] |= reached.get(other, set())
+                changed |= len(reached[key]) != before
+        return {key: frozenset(found) for key, found in reached.items() if found}
 
     def lift_helpful(self, state: State, helpful: frozenset[int]) -> frozenset[int]:
         """Las acciones útiles de la proyección (las que reducen lo que falta) solo son pasos si
@@ -227,9 +466,10 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         return by_action, [group(e) for e in self.events if e.numeric_pre]
 
     def may_wait(self, state: State) -> bool:
-        """``True`` si esperar puede cambiar algo: hay acciones durativas en curso o procesos
-        activos con algún ritmo distinto de 0. Con la red vacía no se espera (el plan acaba
-        con ella), y una tarea inmediata entre las primeras tampoco deja esperar."""
+        """``True`` si esperar puede cambiar algo: hay acciones durativas en curso, literales
+        temporizados por llegar o procesos activos con algún ritmo distinto de 0 (salvo el
+        reloj). Con la red vacía no se espera (el plan acaba con ella), y una tarea inmediata
+        entre las primeras tampoco deja esperar."""
         if isinstance(state, HTNState) and (
             state.network == EMPTY or any(leaf.immediate for _, leaf in eligible(state.network))
         ):
@@ -237,8 +477,15 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         if any(state.facts >> running.running & 1 for running in self.durative):
             return True
         values = state.values
+        clock = values[self.til_clock] if self.til_clock >= 0 else None
+        if clock is not None and any(t > clock + 1e-9 for t in self.til_times):
+            return True  # un literal temporizado que todavía no ha llegado
+        if isinstance(state, HTNState) and self._time_targets(state):
+            return True  # un instante que importa a una restricción de tiempo
         for i in self._active(state):
-            for _, rate in self.processes[i].rates:
+            for variable, rate in self.processes[i].rates:
+                if variable == self.til_clock:
+                    continue  # el reloj siempre avanza: solo cuenta lo que espera a un instante
                 value = evaluate(rate, values)
                 if value is None or value != 0:
                     return True
@@ -261,13 +508,20 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
                 return None, base.cost, 0.0
             cost = elapsed if base.index == self.jump.index else base.cost
             order = self._reordered(state, reached.facts)
-            return HTNState(reached.facts, reached.values, state.network, order), cost, elapsed
+            waited = self._released(HTNState(reached.facts, reached.values, state.network, order))
+            if not self._deadlines_met(waited):
+                return None, cost, 0.0
+            return waited, cost, elapsed
         after, cost = HTNTask.transition(self, state, action)
-        if after is None or base.index in self.instances:
-            return cast("HTNState | None", after), cost, 0.0
+        if after is None:
+            return None, cost, 0.0
         assert isinstance(after, HTNState)
+        if base.index in self.instances:
+            return self._released(after), cost, 0.0  # un método: un instante
+        if not self._deadlines_met(after):  # en su instante, antes de ε: lo que acaba con él
+            return None, cost, 0.0
         if base.index in self.inlines and not self._changes_state(base):
-            return after, cost, 0.0  # una inline sin efectos: un instante
+            return self._released(after), cost, 0.0  # una inline sin efectos: un instante
         settled = self.settle(State(after.facts, _round(after.values, state)))
         if settled is None:
             return None, cost, 0.0
@@ -277,7 +531,10 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         if timed is None:
             return None, cost, 0.0
         order = after.order if timed.facts == after.facts else self._reordered(after, timed.facts)
-        return HTNState(timed.facts, timed.values, after.network, order), cost, self.epsilon
+        done = self._released(HTNState(timed.facts, timed.values, after.network, order))
+        if not self._deadlines_met(done):
+            return None, cost, 0.0
+        return done, cost, self.epsilon
 
     def settle(self, state: State | None) -> State | None:
         """Como en :meth:`DiscreteTask.settle` (los eventos en cascada y las invariantes), y
@@ -457,6 +714,13 @@ def discrete_htn_task(grounding: HTNGrounding) -> DiscreteHTNTask:
         when_effects=grounding.when_effects,
         ends=dict(grounding.ends),
         protected=_protected(task),
+        til_clock=next((i for i, t in enumerate(task.variables) if t.function == _TIL_CLOCK), -1),
+        til_times=grounding.til_times,
+        timings=grounding.timings,
+        instance_of={(r.name, r.args): i for i, r in enumerate(world.durative)},
+        start_point=next(
+            (i for i, t in enumerate(task.variables) if t.function == START_POINT), -1
+        ),
     )
     # Los relojes empiezan en 0, y los eventos que se cumplen al principio se disparan en el
     # instante 0 (como en el motor discretizado).
@@ -477,6 +741,16 @@ def discrete_htn_task(grounding: HTNGrounding) -> DiscreteHTNTask:
     return replace(found, init=init)
 
 
+def _with_start(network: GroundNetwork, start: tuple[int, float]) -> GroundNetwork:
+    """La red de un método con ``start`` (la variable de ``?start`` y el instante del método)
+    entre los valores capturados de sus inlines; no entra en sus tareas."""
+    if isinstance(network, GroundInlineLeaf):
+        return replace(network, captured=(*network.captured, start))
+    if isinstance(network, GroundTaskLeaf):
+        return network
+    return rebuilt(network, [_with_start(child, start) for child in network.children])
+
+
 def _protected(task: GroundTask) -> tuple[tuple[int, int], ...]:
     """Los literales que puede proteger ``:maintain``, con el hecho que dice que lo está (ver
     :meth:`pyplanner.grounding.htn._Builder.protect`)."""
@@ -489,3 +763,24 @@ def _protected(task: GroundTask) -> tuple[tuple[int, int], ...]:
             if atom is not None:
                 found.append((i, atom))
     return tuple(found)
+
+
+def _spans(network: GroundNetwork) -> Iterator[GroundSpan]:
+    """Los intervalos de las tareas compuestas con restricciones de tiempo de una red."""
+    if isinstance(network, GroundSpan):
+        yield network
+    if not isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        for child in network.children:
+            yield from _spans(child)
+
+
+def _release(network: GroundNetwork, clock: float) -> GroundNetwork:
+    """La red sin los intervalos vacíos cuyo ``release`` ya ha llegado (la misma, si no hay)."""
+    if isinstance(network, (GroundTaskLeaf, GroundInlineLeaf)):
+        return network
+    if isinstance(network, GroundSpan) and network.children[0] == EMPTY:
+        return EMPTY if network.release <= clock + 1e-9 else network
+    children = [_release(child, clock) for child in network.children]
+    if all(a is b for a, b in zip(children, network.children, strict=True)):
+        return network
+    return rebuilt(network, children)

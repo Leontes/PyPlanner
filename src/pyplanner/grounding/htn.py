@@ -51,8 +51,10 @@ from typing import Any, cast
 from pyplanner.errors import UnsupportedFeatureError
 from pyplanner.grounding.discrete import (
     DELTA,
+    TIL_CLOCK,
     CompiledWorld,
     GroundWorld,
+    _timed_literal_events,
     compile_world,
     ground_world,
     is_world_action,
@@ -71,9 +73,9 @@ from pyplanner.grounding.htn_control import (
     cut_predicates,
     has_control,
 )
-from pyplanner.grounding.htn_points import POINTS, stored_points
+from pyplanner.grounding.htn_points import POINTS, START_POINT, points_on_clock, stored_points
 from pyplanner.grounding.htn_python import derived_facts
-from pyplanner.grounding.htn_windows import TimedFacts, timed_facts
+from pyplanner.grounding.htn_windows import UNFOLD_LIMIT, TimedFacts, timed_facts
 from pyplanner.grounding.numeric import NumExpr
 from pyplanner.grounding.task import GroundAction, GroundTask
 from pyplanner.grounding.temporal import (
@@ -261,12 +263,15 @@ class GroundSpan:
         length: cuánto dura, como mucho, desde el paso ``anchor`` (el de su método).
         stretched: si sus restricciones pueden alargarla más allá de sus subtareas.
         closing: el punto de su fin, si hace falta nombrarlo antes de que llegue (-1, no).
+        release: con el tiempo discretizado, el instante antes del cual no acaba aunque ya no le
+            quede nada dentro (lo que va detrás espera); ``-inf``, sin límite.
     """
 
     children: tuple["GroundNetwork", ...] = ()
     deadline: float = math.inf
     length: float = math.inf
     stretched: bool = False
+    release: float = -math.inf
     anchor: int = field(default=0, compare=False, repr=False)
     closing: int = field(default=-1, compare=False, repr=False)
 
@@ -332,7 +337,9 @@ def rebuilt(network: GroundBlock, children: Iterable[GroundNetwork]) -> GroundNe
     """Una red normalizada de la misma clase que ``network`` con otros elementos."""
     if isinstance(network, GroundSpan):
         (child,) = children
-        return EMPTY if child == EMPTY else replace(network, children=(child,))
+        if child == EMPTY and network.release == -math.inf:
+            return EMPTY
+        return replace(network, children=(child,))  # con release, espera vacía a que llegue
     if isinstance(network, GroundPermutation):
         return permutation(children)
     if isinstance(network, GroundOverlap):
@@ -408,6 +415,7 @@ class HTNGrounding:
         calendar: el calendario del problema, para escribir las fechas del plan.
         world: con procesos o eventos, los procesos, los eventos y las acciones durativas (ver
             :mod:`pyplanner.grounding.htn_discrete`); ``None`` si no hay.
+        til_times: con ``world``, los instantes de los literales temporizados.
         snaps: con ``world``, la acción durativa de cada esquema de inicio o de fin, y si es el
             de fin.
         delta: con ``world``, el paso de tiempo de las esperas.
@@ -432,6 +440,7 @@ class HTNGrounding:
     points: frozenset[str] = frozenset()
     calendar: Calendar = field(default_factory=Calendar)
     world: GroundWorld | None = None
+    til_times: tuple[float, ...] = ()
     snaps: Mapping[str, tuple[str, bool]] = field(default_factory=dict)
     delta: float = DELTA
     makespan_metric: bool = False
@@ -927,6 +936,8 @@ class _Builder:
         #: son pasos, pero cuentan en las dos pasadas del grounder.
         self.world: CompiledWorld | None = None
         self.world_actions: list[Action] = []
+        #: Con ``world``, los instantes de los literales temporizados (eventos de un reloj).
+        self.til_times: tuple[float, ...] = ()
         #: Las funciones y los derivados con código que leen el estado: los evalúa el control.
         code = problem.computed
         self.reading = code.impure if isinstance(code, PythonCode) else frozenset()
@@ -978,7 +989,16 @@ class _Builder:
         :mod:`pyplanner.grounding.htn_discrete`). Las acciones durativas se compilan como en
         :func:`pyplanner.grounding.discrete.compile_world`: su inicio y su fin pasan a ser
         esquemas como los demás, y sus relojes, procesos."""
-        self.check_world_time()
+        if self.points:  # un instante guardado es el valor del reloj
+            self.domain = points_on_clock(self.domain, TIL_CLOCK)
+        # Las ventanas, desplegadas en literales temporizados (todas, o «todavía no»).
+        self.facts = timed_facts(self.domain, self.problem, False)
+        if self.facts.windows:
+            raise UnsupportedFeatureError(
+                "todavía no se admiten, con procesos o eventos, ventanas que se repiten tanto que "
+                f"no se despliegan (más de {UNFOLD_LIMIT} literales temporizados)"
+            )
+        self.domain, self.problem = self.facts.domain, self.facts.problem
         world = compile_world(self.domain)
         snaps = []
         for schema in world.schemas:
@@ -992,35 +1012,32 @@ class _Builder:
             self.task_parameters[item.action.name] = item.action.parameters
         self.world_actions += [*world.events, *world.processes]
         self.world = world
+        extra_predicates: list[Predicate] = []
+        extra_functions: list[Function] = []
+        times = tuple(sorted({literal.time for literal in self.problem.timed_literals}))
+        networks = [m.network for task in self.domain.tasks for m in task.methods]
+        assert self.problem.tasks_goal is not None
+        constrained = any(
+            call.constraints for n in (*networks, self.problem.tasks_goal) for call in _calls(n)
+        )
+        if times or constrained or self.points:
+            # Los literales temporizados, como eventos de un reloj global (como en el motor de
+            # PDDL+): se aplican en su instante exacto. Las restricciones de tiempo lo leen.
+            actions, extra_predicates, clock = _timed_literal_events(self.problem, times)
+            self.world_actions += actions
+            extra_functions.append(clock)
+            values = (*self.problem.values, (FluentTerm(clock.name, ()), 0.0))
+            self.problem = replace(self.problem, values=values, timed_literals=())
+            self.til_times = times
         self.domain = replace(
             self.domain,
             actions=(*self.domain.actions, *snaps),
-            predicates=(*self.domain.predicates, *world.predicates),
-            functions=(*self.domain.functions, *world.functions),
+            predicates=(*self.domain.predicates, *world.predicates, *extra_predicates),
+            functions=(*self.domain.functions, *world.functions, *extra_functions),
             durative_actions=(),
             processes=(),
             events=(),
         )
-
-    def check_world_time(self) -> None:
-        """El tiempo de HPDL con procesos o eventos todavía no se admite: las restricciones de
-        tiempo, las tareas inmediatas, los instantes guardados y lo que cambia con el tiempo
-        en el estado inicial."""
-        assert self.problem.tasks_goal is not None
-        found = None
-        if self.problem.windows or self.problem.timed_literals:
-            found = "literales temporizados ni ventanas en el estado inicial"
-        elif self.points:
-            found = "instantes guardados en funciones"
-        else:
-            networks = [m.network for task in self.domain.tasks for m in task.methods]
-            calls = [c for n in (*networks, self.problem.tasks_goal) for c in _calls(n)]
-            if any(call.constraints for call in calls):
-                found = "restricciones de tiempo en las redes"
-            elif any(call.immediate for call in calls):
-                found = "tareas inmediatas (!)"
-        if found is not None:
-            raise UnsupportedFeatureError(f"todavía no se admiten, con procesos o eventos, {found}")
 
     def compile_time(self) -> None:
         """Compila las acciones durativas: sus acciones de inicio y fin pasan a ser esquemas
@@ -1183,6 +1200,8 @@ class _Builder:
         # Las funciones que cambian con el tiempo (?duration, los efectos continuos) también
         # cuentan como variables: sin valor inicial, no son indefinidas.
         timed = self.compiled.extra_targeted if self.compiled is not None else frozenset()
+        if self.world is not None and self.points:  # el ?start de las inlines, de la búsqueda
+            timed |= {START_POINT}
         reached = relaxed_instances(*self.composition(origin), timed)
         keys = sorted({(o, args) for name, args in reached if (o := origin[name]) is not None})
         # Con corte de métodos, un método cuya precondición se cumple descarta los siguientes
@@ -1636,15 +1655,23 @@ class _Builder:
                     for term in dict.fromkeys(schema.reads)
                     if all(v.name in names for v in _all_variables(term))
                 )
+        if self.compiled is not None or self.world is not None:
+            # Con el tiempo discretizado, las restricciones se comparan con el reloj.
+            clock = (FluentTerm(TIL_CLOCK, ()),) if self.world is not None else ()
+            for schema in self.schemas.values():
+                if schema.network is not None:  # lo que leen las restricciones de tiempo de su red
+                    values = [c.value for call in _calls(schema.network) for c in call.constraints]
+                    if values:
+                        values += clock
+                    reads[schema.name] = (*reads.get(schema.name, ()), *values)
         if self.compiled is None:
-            if self.world is not None:  # como en las tareas con procesos de PDDL
-                problem = replace(problem, metric=None)
-            return ground_with_context(domain, problem, reads, keep=keep)
+            if self.world is None:
+                return ground_with_context(domain, problem, reads, keep=keep)
+            # Como en las tareas con procesos de PDDL; el ?start de las inlines lo da la búsqueda.
+            targeted = frozenset({START_POINT}) if self.points else frozenset()
+            problem = replace(problem, metric=None)
+            return ground_with_context(domain, problem, reads, targeted, keep=keep)
         reads.update(self.compiled.extra_reads)
-        for schema in self.schemas.values():
-            if schema.network is not None:  # lo que leen las restricciones de tiempo de su red
-                values = (c.value for call in _calls(schema.network) for c in call.constraints)
-                reads[schema.name] = (*reads.get(schema.name, ()), *values)
         return ground_with_context(
             domain,
             replace(problem, metric=None),  # como en las tareas temporales de PDDL
@@ -1958,6 +1985,17 @@ class _Builder:
         for key, indices in methods.items():
             if key[0] in self.random:
                 methods[key] = _shuffled(key, indices, instances)
+        temporal = (
+            None
+            if self.compiled is None
+            else temporal_task(task, context, self.compiled, self.problem, self.literal_times)
+        )
+        if temporal is not None and temporal.linear is not None and self.points:
+            # Aquí, para que con efectos continuos vaya al tiempo discretizado (ver ground_htn).
+            raise UnsupportedFeatureError(
+                "todavía no se admite guardar instantes en funciones en un dominio con efectos "
+                "continuos o duraciones variables usadas en los efectos"
+            )
         return HTNGrounding(
             task,
             {key: tuple(renumber[i] for i in v) for key, v in selection.primitive.items()},
@@ -1969,17 +2007,14 @@ class _Builder:
             control=self.search_control(task),
             when_effects=when_effects,
             ends={key: tuple(renumber[i] for i in v) for key, v in selection.ends.items()},
-            temporal=(
-                None
-                if self.compiled is None
-                else temporal_task(task, context, self.compiled, self.problem, self.literal_times)
-            ),
+            temporal=temporal,
             windows=self.facts.windows,
             doubt=self.facts.doubt,
             points=self.points,
             calendar=self.problem.calendar,
             timings=tuple(self.timings),
             world=world,
+            til_times=self.til_times,
             snaps=dict(self.snaps) if world is not None else {},
             delta=self.delta,
             makespan_metric=(

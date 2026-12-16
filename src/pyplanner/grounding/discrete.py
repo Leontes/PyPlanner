@@ -180,8 +180,9 @@ from pyplanner.loader.ast import (
 
 #: Paso de tiempo por defecto.
 DELTA = 1.0
-#: Reloj global de los literales iniciales temporizados (ver _timed_literal_events).
-_TIL_CLOCK = "til@clock"
+#: Reloj global de los literales iniciales temporizados (ver _timed_literal_events). La búsqueda
+#: jerárquica con procesos también compara con él las restricciones de tiempo.
+TIL_CLOCK = _TIL_CLOCK = "til@clock"
 #: Separación entre una acción instantánea y el paso siguiente (la tolerancia de VAL).
 EPSILON = 0.01
 #: Coste de una acción instantánea (ver la documentación del módulo): unos 2ε, como fracción

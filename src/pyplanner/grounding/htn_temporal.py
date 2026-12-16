@@ -251,14 +251,18 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     def relaxable(self) -> tuple[GroundAction, ...]:
         return self.relaxation_actions or self.actions
 
-    def remainder(self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int) -> GroundNetwork:
+    def remainder(
+        self, leaf: GroundTaskLeaf | GroundInlineLeaf, action: int, state: State | None = None
+    ) -> GroundNetwork:
         """Al empezar una acción durativa, su tarea queda en curso."""
         if self.snaps[action].kind == START_SNAP:
             assert isinstance(leaf, GroundTaskLeaf)
             return GroundRunningLeaf(leaf.key, ident=leaf.ident, timing=leaf.timing)
         return EMPTY
 
-    def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int) -> GroundNetwork:
+    def placed(
+        self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int, state: State | None = None
+    ) -> GroundNetwork:
         """Con restricciones de tiempo, o si algo de dentro guarda su fin, un intervalo."""
         sub = super().placed(leaf, sub, method)
         if sub == EMPTY or (leaf.timing < 0 and method not in self.storing_end):
@@ -809,11 +813,6 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
     stored = frozenset(
         i for i, term in enumerate(temporal.variables) if term.function in grounding.points
     )
-    if stored and temporal.linear is not None:
-        raise UnsupportedFeatureError(
-            "todavía no se admite guardar instantes en funciones en un dominio con efectos "
-            "continuos o duraciones variables usadas en los efectos"
-        )
     control = grounding.control
     init = temporal.init
     order = control.initial_order(init.facts) if control is not None else ()

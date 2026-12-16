@@ -113,8 +113,32 @@ manual nor in SIADEX:
 - The plan gives the instant and duration of each action and the decomposition. Waits do not
   appear.
 - A task without processes or events stays on the temporal engine, unless it does not accept
-  its continuous effects (a rate that grows with time, for example): then it goes to discretized
-  time, with a note.
+  its continuous effects (a rate that grows with time, or a stored instant, for example): then it
+  goes to discretized time, with a note.
+
+**HPDL time** then goes on the clock, which only moves forward: what has been done does not move.
+
+- A lower bound on `?start` is a wait, and an upper bound a deadline: if it is missed, that path
+  is not valid. Those on `?end` and `?duration` of a durative action, the same, when it ends (an
+  instantaneous action ends when it starts).
+- A compound task with constraints is an interval, as in the temporal engine: it starts with its
+  method, what it contains has to end within its deadline, and it does not end before its lower
+  bound, even if nothing is left inside it.
+- An immediate task (`! t`) starts right after what precedes it (ε later), but does not delay
+  it: if `t` cannot start then, that path is not valid.
+- Timed initial literals and the windows of the initial state happen at their instant, as
+  events. What reads what they change goes ε later.
+- A stored instant is a number, the value of the clock: in an action, when it happens; in a
+  durative action, at start, `?end` is its start plus its duration, and at end, `?start` is its
+  end minus it. In an inline, `?start` is the instant of the method of its compound task, and
+  `?end` is not accepted yet: it is not known until the task ends.
+
+```lisp
+(:method m :precondition ()
+  :tasks ((:inline () (assign (inicio) ?start))           ; the instant of the method
+          (calentar)
+          ((>= ?start (+ (inicio) 15)) (servir))))          ; 15 after starting
+```
 
 ## Names
 
@@ -453,13 +477,14 @@ Phase 1 reads it, but phase 2 gives a "not yet" error for:
 - multiple type inheritance (`a - (either b c)`).
 
 And when solving:
-- with processes or events, HPDL time: time constraints, immediate tasks (`!`), instants stored
-  in functions, and timed literals and windows in the initial state;
+- with processes or events, `?end` in an inline and windows that repeat so often that they are
+  not unfolded (more than 1000 timed literals);
 - `siadex.add_literal` (calling it gives an error), and code that reads the state
   (`siadex.get_lunifiers`) outside the preconditions of actions and methods and the conditions of
   inlines: in an effect, in the condition of a `when` or of a `:!inline`, or in a durative action;
-- a stored instant in a condition, in a duration, in the effect of a `when` or in a domain with
-  continuous effects, and the difference between two (`(- (end P1) (start P1))`);
+- a stored instant in a condition, in a duration or in the effect of a `when`, the difference
+  between two (`(- (end P1) (start P1))`) and, without processes or events, a stored instant in a
+  task with variable durations used in the effects;
 - a numeric variable bound by `bind` can only be used in the condition that binds it, after
   the `bind`, in the effect of that action or inline and, if a method precondition binds it,
   in the method's inlines: using it anywhere else (in another inline, if an inline binds it)

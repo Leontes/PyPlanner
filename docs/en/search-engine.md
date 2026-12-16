@@ -1176,6 +1176,12 @@ carries the pending network and the state of the discretized engine.
   the events. In a hierarchy that restricts nothing, it waits until the car can be stopped before
   choosing to stop it; in one that guides, only what matters. Conditions with values captured by
   a method do not count: they have no value in the state.
+- **With time constraints**, `_wait-until` looks at what any task of the network can lead to,
+  not only the eligible ones, and the δ wait is offered too. With a deadline, it has to act as
+  soon as what comes later can be done, and sometimes delay something a little (so that an event
+  comes later) with no instant marking it. Without constraints, it does not: it would multiply the
+  states (by 20 in a test hierarchy). In exchange, if an event closes something that a later task
+  needs before the network reaches it, that plan is lost.
 - **Each step.**
   - An action, the start or end of a durative one, or an inline with effects: its effects, the
     events in cascade, the invariants and ε.
@@ -1187,11 +1193,33 @@ carries the pending network and the state of the discretized engine.
   It is wrapped in the invariant projection (see
   [Heuristic with processes and events](#heuristic-with-processes-and-events)), which simulates
   with the discretized engine's semantics, without looking at the network (`world_apply`).
+- **HPDL time**, on the clock of the PDDL+ engine's timed literals (`til@clock`), which time
+  constraints read:
+  - a leaf is only eligible if its constraints let it start now (`leaf_ready`), and a running
+    durative action carries the bounds of its end (`GroundRunningLeaf.limits`);
+  - the network of a compound task with constraints goes inside a `GroundSpan` with its deadline
+    and the instant before which it does not end (`release`);
+  - a leaf starts between the instants its constraints allow (`_start_window`): an instantaneous
+    action ends when it starts, a durative action with a fixed duration ends that duration later,
+    and a compound task lasts what its duration constraints allow;
+  - a state that misses a deadline is not valid (also an interval that empties too late), and
+    `_wait-until` also jumps to the instants that the constraints wait for (`jump_length`),
+    including those of the tasks that the decomposition of a compound task of the network can
+    lead to;
+  - timed literals are clock events, at their exact instant, and windows are unfolded into them;
+  - a stored instant is the value of the clock (`points_on_clock`, in
+    `grounding/htn_points.py`), and the `?start` of an inline, the instant of the method, which
+    the network carries as a captured value.
 - **Validation.** As in PDDL+: the plan is simulated again with δ/10 and, if it fails, it is
   searched again with δ/2.
 - **Without processes or events**, a task with durative actions stays on the temporal engine,
-  unless it does not accept its continuous effects. Then, as in classical planning, it goes to
-  discretized time, with a note.
+  unless it does not accept its continuous effects (or a stored instant with them). Then, as in
+  classical planning, it goes to discretized time, with a note.
+
+HPDL time is checked with random problems (`tests/htn_clock.py`): an oracle searches every plan
+with the waits on a grid, without the pruning of the waits, and the search has to find one if the
+oracle does; an independent checker, which starts from the written plan, looks for instants for
+the methods that satisfy the constraints of the network.
 
 Checked with the flat hierarchies (a task that does any action and the goal in a final inline) of
 the catalog's PDDL+ collections. In those with processes or events (car-nodrag, generator-events)

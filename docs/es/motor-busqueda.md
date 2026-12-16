@@ -1186,6 +1186,12 @@ lleva la red pendiente y el estado del motor discretizado.
   hasta poder parar el coche antes de elegir pararlo; en una que guía, solo lo que importa.
   Las condiciones con valores capturados por un método no cuentan: no tienen valor en el
   estado.
+- **Con restricciones de tiempo**, `_wait-until` se fija en lo que puede llevar cualquier tarea
+  de la red, no solo las elegibles, y también se ofrece la espera de δ. Con un plazo, hay que
+  actuar en cuanto lo de detrás se pueda hacer, y a veces retrasar algo un poco (que un evento
+  llegue después) sin un instante que lo marque. Sin restricciones, no: multiplicaría los estados
+  (por 20 en una jerarquía de prueba). A cambio, si un evento cierra algo que necesita una tarea
+  de detrás antes de que la red llegue a ella, ese plan se pierde.
 - **Cada paso.**
   - Una acción, el inicio o el fin de una durativa, o una inline con efectos: sus efectos, los
     eventos en cascada, las invariantes y ε.
@@ -1197,11 +1203,33 @@ lleva la red pendiente y el estado del motor discretizado.
   como reglas. Va envuelta en la proyección de las invariantes (ver
   [Heurística con procesos y eventos](#heurística-con-procesos-y-eventos)), que simula con la
   semántica del motor discretizado, sin mirar la red (`world_apply`).
+- **El tiempo de HPDL**, en el reloj de los literales temporizados del motor de PDDL+
+  (`til@clock`), que leen las restricciones de tiempo:
+  - una hoja solo es elegible si sus restricciones la dejan empezar ya (`leaf_ready`), y una
+    durativa en curso lleva los límites de su fin (`GroundRunningLeaf.limits`);
+  - la red de una tarea compuesta con restricciones va dentro de un `GroundSpan` con su plazo y el
+    instante antes del que no acaba (`release`);
+  - una hoja empieza entre los instantes que dejan sus restricciones (`_start_window`): una acción
+    instantánea acaba cuando empieza, una durativa con duración fija acaba esa duración después, y
+    una compuesta dura lo que dejan las de su duración;
+  - un estado que pasa un plazo no vale (también un intervalo que se vacía tarde), y `_wait-until`
+    salta también a los instantes que esperan las restricciones (`jump_length`), incluidas las de
+    las tareas a las que puede llevar la descomposición de una compuesta de la red;
+  - los literales temporizados son eventos del reloj, en su instante exacto, y las ventanas se
+    despliegan en ellos;
+  - un instante guardado es el valor del reloj (`points_on_clock`, en
+    `grounding/htn_points.py`), y el `?start` de una inline, el instante del método, que la red
+    lleva como un valor capturado.
 - **Validación.** Como en PDDL+: el plan se vuelve a simular con δ/10 y, si falla, se busca con
   δ/2.
 - **Sin procesos ni eventos**, una tarea con acciones durativas sigue en el motor temporal, salvo
-  que este no admita sus efectos continuos. Entonces, como en lo clásico, va al tiempo
-  discretizado, con una nota.
+  que este no admita sus efectos continuos (o un instante guardado con ellos). Entonces, como en
+  lo clásico, va al tiempo discretizado, con una nota.
+
+El tiempo de HPDL se comprueba con problemas al azar (`tests/htn_clock.py`): un oráculo busca
+todos los planes con las esperas en una rejilla, sin la poda de las esperas, y la búsqueda tiene
+que encontrar uno si él lo encuentra; un comprobador independiente, que parte del plan escrito,
+busca instantes para los métodos que cumplan las restricciones de la red.
 
 Comprobado con las jerarquías planas (una tarea que hace cualquier acción y el objetivo en una
 inline final) de las colecciones de PDDL+ del catálogo. En las que tienen procesos o eventos

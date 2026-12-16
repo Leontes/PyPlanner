@@ -29,7 +29,7 @@ formulas, `:random`), and the plan comes with its decomposition. It accepts almo
 HPDL time (durative actions, constraints in the networks, windows, dates and instants stored in
 functions) and, if asked, runs its Python code (functions, derived predicates and the `siadex`
 module). It also accepts PDDL+ processes and events in HPDL, which the hierarchical search solves on
-discretized time ([HPDL](docs/en/hpdl.md)).
+discretized time, also with HPDL time ([HPDL](docs/en/hpdl.md)).
 
 ## Features
 
