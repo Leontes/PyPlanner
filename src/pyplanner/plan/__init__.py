@@ -15,6 +15,7 @@ from typing import Any
 
 from pyplanner.grounding import GroundTask
 from pyplanner.grounding.discrete import DiscreteTask
+from pyplanner.grounding.htn_discrete import DiscreteHTNTask
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.grounding.htn_temporal import TemporalHTNTask
 from pyplanner.grounding.preferences import final_state
@@ -153,7 +154,7 @@ class Plan:
 
     @classmethod
     def _hierarchical(cls, task: HTNTask, indices: tuple[int, ...]) -> "Plan":
-        if isinstance(task, TemporalHTNTask):
+        if isinstance(task, TemporalHTNTask | DiscreteHTNTask):
             return cls._temporal_hierarchical(task, indices)
         shown = task.shown
         actions = [a for a in (task.action_at(i) for i in indices) if task.is_step(a)]
@@ -174,7 +175,9 @@ class Plan:
         )
 
     @classmethod
-    def _temporal_hierarchical(cls, task: TemporalHTNTask, indices: tuple[int, ...]) -> "Plan":
+    def _temporal_hierarchical(
+        cls, task: "TemporalHTNTask | DiscreteHTNTask", indices: tuple[int, ...]
+    ) -> "Plan":
         shown = task.shown
         indices = task.tightened(indices)
         timed, makespan = task.timed_steps(indices)

@@ -157,6 +157,10 @@ class HTNTask(GroundTask):
     def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
         """La tarea de búsqueda de un grounding jerárquico: empieza con la tarea raíz. Con
         acciones durativas, una :class:`~pyplanner.grounding.htn_temporal.TemporalHTNTask`."""
+        if grounding.world is not None:
+            from pyplanner.grounding.htn_discrete import discrete_htn_task
+
+            return discrete_htn_task(grounding)
         if grounding.temporal is not None:
             from pyplanner.grounding.htn_temporal import temporal_htn_task
 
@@ -205,8 +209,13 @@ class HTNTask(GroundTask):
         return self.primitive.get(leaf.key) or self.methods.get(leaf.key, ())
 
     def is_timed_literal(self, action: int) -> bool:
-        """``True`` si el paso no es de ninguna tarea: un literal temporizado."""
+        """``True`` si el paso es un literal temporizado."""
         return False
+
+    def outside_network(self, action: int) -> bool:
+        """``True`` si el paso no es de ninguna tarea de la red: un literal temporizado o, con
+        procesos y eventos, una espera."""
+        return self.is_timed_literal(action)
 
     def placed(self, leaf: GroundTaskLeaf, sub: GroundNetwork, method: int) -> GroundNetwork:
         """La red ``sub`` del método ``method`` tal como queda en el lugar de su tarea: si es
@@ -325,7 +334,7 @@ class HTNTask(GroundTask):
         successor = GroundTask.apply(self, State(view.facts, view.values), applied)
         if successor is None:
             return None, base.cost
-        network = replace_at(state.network, path, EMPTY)
+        network = replace_at(state.network, path, self.remainder(leaf, base.index))
         order = self._next_order(state, view, base, successor.facts, extra)
         return HTNState(
             successor.facts, _emptied(successor.values, leaf), network, order

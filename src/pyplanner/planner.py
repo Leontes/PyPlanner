@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from pyplanner.grounding import GroundTask, ground
-from pyplanner.grounding.discrete import DiscreteTask
+from pyplanner.grounding.discrete import DELTA, DiscreteTask
 from pyplanner.grounding.htn import ground_htn
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.loader.ast import Domain, Problem
@@ -124,11 +124,15 @@ def solve(
     if not configs:
         raise ValueError("hace falta al menos una configuración de búsqueda")
     start = time.perf_counter()
-    task: GroundTask
-    if domain.language == "hpdl" or problem.language == "hpdl":
-        task = HTNTask.from_grounding(ground_htn(domain, problem, python))
-    else:
-        task = ground(domain, problem, delta)
+    hierarchical = domain.language == "hpdl" or problem.language == "hpdl"
+
+    def grounded(step: float | None) -> GroundTask:
+        if hierarchical:
+            found = ground_htn(domain, problem, python, DELTA if step is None else step)
+            return HTNTask.from_grounding(found)
+        return ground(domain, problem, step)
+
+    task = grounded(delta)
     grounding_time = time.perf_counter() - start
 
     if memory_limit is None:
@@ -167,7 +171,7 @@ def solve(
             f"el plan con δ = {task.delta:g} no supera la validación ({failure}): "
             f"se busca con δ = {task.delta / 2:g}"
         )
-        task = ground(domain, problem, task.delta / 2)
+        task = grounded(task.delta / 2)
         result, portfolio = _search(task, configs, remaining, anytime)
     if notes:
         task = replace(task, notes=(*task.notes, *notes))

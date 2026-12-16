@@ -49,6 +49,14 @@ from random import Random
 from typing import Any, cast
 
 from pyplanner.errors import UnsupportedFeatureError
+from pyplanner.grounding.discrete import (
+    DELTA,
+    CompiledWorld,
+    GroundWorld,
+    compile_world,
+    ground_world,
+    is_world_action,
+)
 from pyplanner.grounding.grounder import (
     GroundingContext,
     ground_with_context,
@@ -118,6 +126,7 @@ from pyplanner.loader.ast import (
     SortBy,
     TaskCall,
     Term,
+    TotalTime,
     TypeTest,
     Variable,
     VariableValue,
@@ -396,6 +405,12 @@ class HTNGrounding:
         points: las funciones que guardan puntos de tiempo (ver
             :mod:`pyplanner.grounding.htn_points`).
         calendar: el calendario del problema, para escribir las fechas del plan.
+        world: con procesos o eventos, los procesos, los eventos y las acciones durativas (ver
+            :mod:`pyplanner.grounding.htn_discrete`); ``None`` si no hay.
+        snaps: con ``world``, la acción durativa de cada esquema de inicio o de fin, y si es el
+            de fin.
+        delta: con ``world``, el paso de tiempo de las esperas.
+        makespan_metric: con ``world``, si la métrica es ``(minimize (total-time))``.
     """
 
     task: GroundTask
@@ -415,15 +430,22 @@ class HTNGrounding:
     doubt: str | None = None
     points: frozenset[str] = frozenset()
     calendar: Calendar = field(default_factory=Calendar)
+    world: GroundWorld | None = None
+    snaps: Mapping[str, tuple[str, bool]] = field(default_factory=dict)
+    delta: float = DELTA
+    makespan_metric: bool = False
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
         return action.index not in self.instances and action.index not in self.inlines
 
 
-def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGrounding:
+def ground_htn(
+    domain: Domain, problem: Problem, python: bool = False, delta: float = DELTA
+) -> HTNGrounding:
     """Instancia una tarea HPDL para la búsqueda jerárquica. ``python``: si se puede ejecutar
-    su código Python (ver :mod:`pyplanner.hpdl.python`).
+    su código Python (ver :mod:`pyplanner.hpdl.python`); ``delta``: el paso de tiempo de las
+    esperas, si tiene procesos o eventos (ver :mod:`pyplanner.grounding.htn_discrete`).
 
     Raises:
         UnsupportedFeatureError: si usa algo que la búsqueda jerárquica todavía no admite.
@@ -432,32 +454,16 @@ def ground_htn(domain: Domain, problem: Problem, python: bool = False) -> HTNGro
     """
     if problem.tasks_goal is None:
         raise UnsupportedFeatureError("el problema no tiene red objetivo")
-    _check_no_processes(domain)
+    if delta <= 0:
+        raise ValueError("el paso de tiempo δ tiene que ser positivo")
     require_permission(domain, problem, python)
     code = PythonCode.of(domain, problem)
     if code is not None:
         code.compile()  # :PyInit se ejecuta siempre, como en SIADEX
         domain, problem = derived_facts(domain, problem, code)
         problem = replace(problem, computed=code)
-    builder = _Builder(domain, problem)
+    builder = _Builder(domain, problem, delta)
     return builder.build()
-
-
-def _check_no_processes(domain: Domain) -> None:
-    """Todavía no se admiten los procesos ni los eventos: la búsqueda jerárquica los ignoraría y
-    daría planes o respuestas falsas. Los efectos continuos de las acciones durativas sí (los
-    lineales; ver :mod:`pyplanner.grounding.htn_temporal`)."""
-    found = (
-        f"el proceso '{domain.processes[0].name}'"
-        if domain.processes
-        else f"el evento '{domain.events[0].name}'"
-        if domain.events
-        else None
-    )
-    if found is not None:
-        raise UnsupportedFeatureError(
-            f"todavía no se admiten procesos ni eventos en la búsqueda jerárquica ({found})"
-        )
 
 
 # --- Fórmulas de HPDL a fórmulas del grounder ------------------------------------------------
@@ -890,9 +896,15 @@ class _Builder:
        un paso: da sus efectos a la alcanzabilidad y a la composición relajada.
     """
 
-    def __init__(self, domain: Domain, problem: Problem) -> None:
+    def __init__(self, domain: Domain, problem: Problem, delta: float = DELTA) -> None:
         self.domain = domain
         self.problem = problem
+        self.delta = delta
+        #: Con procesos o eventos, el mundo del motor discretizado (ver compile_world) y sus
+        #: acciones: los procesos (los de las acciones durativas también) y los eventos, que no
+        #: son pasos, pero cuentan en las dos pasadas del grounder.
+        self.world: CompiledWorld | None = None
+        self.world_actions: list[Action] = []
         #: Las funciones y los derivados con código que leen el estado: los evalúa el control.
         code = problem.computed
         self.reading = code.impure if isinstance(code, PythonCode) else frozenset()
@@ -938,6 +950,55 @@ class _Builder:
         #: Las reglas de la composición que solo exigen la precondición de un método de una
         #: tarea con corte, y su método.
         self.precondition_rules: dict[str, str] = {}
+
+    def compile_world(self) -> None:
+        """Con procesos o eventos: el tiempo discretizado (ver
+        :mod:`pyplanner.grounding.htn_discrete`). Las acciones durativas se compilan como en
+        :func:`pyplanner.grounding.discrete.compile_world`: su inicio y su fin pasan a ser
+        esquemas como los demás, y sus relojes, procesos."""
+        self.check_world_time()
+        world = compile_world(self.domain)
+        snaps = []
+        for schema in world.schemas:
+            base, _, kind = schema.name.rpartition(SEPARATOR)
+            if kind in (START, END):
+                self.snaps[schema.name] = (base, kind == END)
+                snaps.append(schema)
+            else:
+                self.world_actions.append(schema)
+        for item in world.durative.values():
+            self.task_parameters[item.action.name] = item.action.parameters
+        self.world_actions += [*world.events, *world.processes]
+        self.world = world
+        self.domain = replace(
+            self.domain,
+            actions=(*self.domain.actions, *snaps),
+            predicates=(*self.domain.predicates, *world.predicates),
+            functions=(*self.domain.functions, *world.functions),
+            durative_actions=(),
+            processes=(),
+            events=(),
+        )
+
+    def check_world_time(self) -> None:
+        """El tiempo de HPDL con procesos o eventos todavía no se admite: las restricciones de
+        tiempo, las tareas inmediatas, los instantes guardados y lo que cambia con el tiempo
+        en el estado inicial."""
+        assert self.problem.tasks_goal is not None
+        found = None
+        if self.problem.windows or self.problem.timed_literals:
+            found = "literales temporizados ni ventanas en el estado inicial"
+        elif self.points:
+            found = "instantes guardados en funciones"
+        else:
+            networks = [m.network for task in self.domain.tasks for m in task.methods]
+            calls = [c for n in (*networks, self.problem.tasks_goal) for c in _calls(n)]
+            if any(call.constraints for call in calls):
+                found = "restricciones de tiempo en las redes"
+            elif any(call.immediate for call in calls):
+                found = "tareas inmediatas (!)"
+        if found is not None:
+            raise UnsupportedFeatureError(f"todavía no se admiten, con procesos o eventos, {found}")
 
     def compile_time(self) -> None:
         """Compila las acciones durativas: sus acciones de inicio y fin pasan a ser esquemas
@@ -991,7 +1052,9 @@ class _Builder:
 
     def build(self) -> HTNGrounding:
         self.domain, self.problem, self.points = stored_points(self.domain, self.problem)
-        if self.timed():
+        if self.domain.processes or self.domain.events:
+            self.compile_world()
+        elif self.timed():
             self.compile_time()
         for action in self.domain.actions:
             tests: list[TypeTest] = []
@@ -1076,7 +1139,20 @@ class _Builder:
                 for key, indices in by_key.items()
                 if key[0] not in self.snaps or (self.snaps[key[0]][0], key[1]) in defined
             }
-        return self.assemble(final, context, self.select(by_key, context), auxiliary, literals)
+        world = None
+        if self.world is not None:
+            # Los procesos y los eventos no son pasos; las acciones durativas que no pueden
+            # empezar o terminar (o sin reloj) no se pueden hacer.
+            for key in [key for key in by_key if is_world_action(key[0])]:
+                del by_key[key]
+            world = ground_world(final, context, self.world.durative)
+            by_key = {
+                key: indices
+                for key, indices in by_key.items()
+                if key[0] not in self.snaps or (self.snaps[key[0]][0], key[1]) in world.instance_of
+            }
+        selection = self.select(by_key, context)
+        return self.assemble(final, context, selection, auxiliary, literals, world)
 
     def composed(self, origin: dict[str, str | None]) -> set[TaskKey]:
         """Las instancias que quedan de la composición relajada (en una función aparte para
@@ -1256,6 +1332,7 @@ class _Builder:
         effects = (
             *(action.effect for action in self.domain.actions),
             *(i.effect for n in (*networks, self.problem.tasks_goal) for i in _inlines(n)),
+            *(action.effect for action in self.world_actions),
         )
         changing = {n.fluent.function for n in _all_nodes(effects) if isinstance(n, NumericEffect)}
         if self.compiled is not None:
@@ -1531,6 +1608,8 @@ class _Builder:
                     if all(v.name in names for v in _all_variables(term))
                 )
         if self.compiled is None:
+            if self.world is not None:  # como en las tareas con procesos de PDDL
+                problem = replace(problem, metric=None)
             return ground_with_context(domain, problem, reads, keep=keep)
         reads.update(self.compiled.extra_reads)
         for schema in self.schemas.values():
@@ -1666,7 +1745,7 @@ class _Builder:
                 precondition = And((schema.precondition, applied))
                 effect = And((schema.effect, done))
                 actions.append(Action(schema.name, schema.parameters, precondition, effect))
-        for action in (*self.literals, *self.unfixed()):
+        for action in (*self.literals, *self.unfixed(), *self.world_actions):
             origin[action.name] = None
             actions.append(action)
         domain = replace(
@@ -1701,7 +1780,7 @@ class _Builder:
                 name = _aux(WHEN, schema.name)
                 actions.append(Action(name, schema.parameters, precondition, only))
             actions.append(Action(schema.name, schema.parameters, precondition, effect))
-        actions += [*self.literals, *self.unfixed()]
+        actions += [*self.literals, *self.unfixed(), *self.world_actions]
         facts = {
             Atom(_aux(ALLOWED, name), tuple(Constant(arg) for arg in args))
             for name, args in allowed
@@ -1822,6 +1901,7 @@ class _Builder:
         selection: _Selection,
         auxiliary: Mapping[TaskKey, list[int]],
         literals: list[int],
+        world: GroundWorld | None = None,
     ) -> HTNGrounding:
         kept = sorted([*selection.actions(), *literals])
         renumber = {old: new for new, old in enumerate(kept)}
@@ -1870,6 +1950,14 @@ class _Builder:
             points=self.points,
             calendar=self.problem.calendar,
             timings=tuple(self.timings),
+            world=world,
+            snaps=dict(self.snaps) if world is not None else {},
+            delta=self.delta,
+            makespan_metric=(
+                self.problem.metric is not None
+                and self.problem.metric.direction == "minimize"
+                and isinstance(self.problem.metric.expression, TotalTime)
+            ),
         )
 
     def search_whens(self) -> None:

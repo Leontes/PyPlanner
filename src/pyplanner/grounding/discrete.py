@@ -806,6 +806,11 @@ class DiscreteTask(GroundTask):
     def relaxation(self) -> GroundTask:
         """La espera, como una acción con un efecto condicional por cláusula de cada
         proceso (sus ritmos × δ), y los eventos como reglas relajadas."""
+        return self.world_relaxation()
+
+    def world_relaxation(self) -> GroundTask:
+        """La tarea de :attr:`relaxation` (también la usa la búsqueda jerárquica con procesos,
+        ver :mod:`pyplanner.grounding.htn_discrete`)."""
         effects: list[ConditionalEffect] = []
         for process in self.processes:
             numeric = tuple(
@@ -1192,70 +1197,87 @@ def _as_effect(effect: DurativeEffect) -> Effect:
     return ForallEffect(effect.parameters, _as_effect(effect.arg))
 
 
-def ground_discrete(domain: Domain, problem: Problem, delta: float = DELTA) -> DiscreteTask:
-    """Instancia un dominio con procesos y eventos (ver la documentación del módulo)."""
-    if delta <= 0:
-        raise ValueError("el paso de tiempo δ tiene que ser positivo")
+@dataclass(frozen=True)
+class CompiledWorld:
+    """Lo que el motor discretizado pone en el dominio antes de instanciarlo (ver
+    :func:`compile_world`).
 
+    Attributes:
+        durative: cada acción durativa compilada, por su nombre.
+        schemas: los de las acciones durativas, en orden: su inicio (``a@start``), su fin
+            (``a@end``) y sus procesos (``a@run`` y los de sus efectos continuos
+            condicionales).
+        events: los eventos, como acciones ``e@event``.
+        processes: los procesos, como acciones ``p@process`` (sus ritmos, como ``increase``).
+        predicates, functions: los que añade la compilación (``running@a``, ``clock@a``…).
+    """
+
+    durative: dict[str, _Durative]
+    schemas: tuple[Action, ...]
+    events: tuple[Action, ...]
+    processes: tuple[Action, ...]
+    predicates: tuple[Predicate, ...]
+    functions: tuple[Function, ...]
+
+
+def compile_world(domain: Domain) -> CompiledWorld:
+    """Las acciones durativas, los eventos y los procesos de ``domain`` como acciones para el
+    grounder (ver la documentación del módulo). También lo usa la búsqueda jerárquica con
+    procesos (:mod:`pyplanner.grounding.htn_discrete`)."""
     compiled: dict[str, _Durative] = {}
-    actions: list[Action] = list(domain.actions)
-    predicates: list[Predicate] = list(domain.predicates)
-    functions: list[Function] = list(domain.functions)
+    schemas: list[Action] = []
+    predicates: list[Predicate] = []
+    functions: list[Function] = []
     changing = _changing_functions(domain)
     volatile = domain.derived_predicates | {
         name for event in domain.events for name in _effect_predicates(event.effect)
     }
     for durative_action in domain.durative_actions:
-        schemas, item, extra_predicates, extra_functions = _compile_durative(
+        found, item, extra_predicates, extra_functions = _compile_durative(
             durative_action, changing, domain, volatile
         )
         compiled[durative_action.name] = item
-        actions += schemas
+        schemas += found
         predicates += extra_predicates
         functions += extra_functions
-    actions += [
+    events = tuple(
         Action(f"{e.name}@{_EVENT}", e.parameters, e.precondition, e.effect) for e in domain.events
-    ]
-    # Los TIL y los instantes de las restricciones con tiempo (TIL sin literales: su hecho
-    # til-done@k marca que el instante ha pasado, ver pyplanner.grounding.monitors), como
-    # eventos de un reloj global.
-    til_times = tuple(sorted({literal.time for literal in problem.timed_literals}))
-    markers = marker_times(domain, problem)
-    clock_times = sorted({*til_times, *markers})
-    preferences = has_preferences(domain, problem)
-    if clock_times:
-        til_actions, til_predicates, til_clock = _timed_literal_events(problem, clock_times)
-        actions += til_actions
-        predicates += til_predicates
-        functions.append(til_clock)
-        problem = replace(
-            problem,
-            values=(*problem.values, (FluentTerm(til_clock.name, ()), 0.0)),
-            timed_literals=(),
-        )
-    actions += [
+    )
+    processes = tuple(
         Action(f"{p.name}@{_PROCESS}", p.parameters, p.precondition, _as_effect(p.effect))
         for p in domain.processes
-    ]
-    flat = replace(
-        domain,
-        actions=tuple(actions),
-        predicates=tuple(predicates),
-        functions=tuple(functions),
-        durative_actions=(),
-        processes=(),
-        events=(),
     )
-    # Con preferencias, la métrica se compila en los costes (con su total-time, que se
-    # informa y no se optimiza: la tarea es temporal aunque no tenga marcas).
-    task, context = ground_with_context(
-        flat,
-        problem if preferences else replace(problem, metric=None),
-        time_markers={t: f"til-done@{k}" for k, t in enumerate(clock_times) if t in markers},
+    return CompiledWorld(
+        compiled, tuple(schemas), events, processes, tuple(predicates), tuple(functions)
     )
-    if any(m.kind == "always-within" for m in task.monitors):
-        raise UnsupportedFeatureError("'always-within' todavía no se admite con procesos y eventos")
 
+
+@dataclass(frozen=True)
+class GroundWorld:
+    """Los procesos, los eventos y las acciones durativas de una tarea instanciada (ver
+    :func:`ground_world`).
+
+    Attributes:
+        instance_of: el índice en ``durative`` de cada acción durativa instanciada que puede
+            empezar y terminar, por su nombre y sus argumentos.
+    """
+
+    processes: tuple[GroundProcess, ...]
+    events: tuple[GroundAction, ...]
+    durative: tuple[RunningAction, ...]
+    instance_of: dict[tuple[str, tuple[str, ...]], int]
+
+
+def is_world_action(name: str) -> bool:
+    """``True`` si la acción instanciada es un proceso o un evento (no un paso)."""
+    return name.rpartition("@")[2] in (_RUN, _EVENT, _PROCESS)
+
+
+def ground_world(
+    task: GroundTask, context: GroundingContext, compiled: Mapping[str, _Durative]
+) -> GroundWorld:
+    """Los procesos, los eventos y las acciones durativas de ``task``, instanciada con las
+    acciones de :func:`compile_world` (sus procesos y eventos, como acciones)."""
     processes: dict[tuple[str, tuple[str, ...]], list[GroundAction]] = {}
     events: list[GroundAction] = []
     snaps: dict[tuple[str, tuple[str, ...]], dict[str, list[GroundAction]]] = {}
@@ -1315,6 +1337,60 @@ def ground_discrete(domain: Domain, problem: Problem, delta: float = DELTA) -> D
                 _watches(item, args, binding, context, task.fact_index),
             )
         )
+    return GroundWorld(tuple(ground_processes), tuple(events), tuple(running_actions), instance_of)
+
+
+def ground_discrete(domain: Domain, problem: Problem, delta: float = DELTA) -> DiscreteTask:
+    """Instancia un dominio con procesos y eventos (ver la documentación del módulo)."""
+    if delta <= 0:
+        raise ValueError("el paso de tiempo δ tiene que ser positivo")
+
+    world = compile_world(domain)
+    compiled = world.durative
+    actions: list[Action] = [*domain.actions, *world.schemas, *world.events]
+    predicates: list[Predicate] = [*domain.predicates, *world.predicates]
+    functions: list[Function] = [*domain.functions, *world.functions]
+    # Los TIL y los instantes de las restricciones con tiempo (TIL sin literales: su hecho
+    # til-done@k marca que el instante ha pasado, ver pyplanner.grounding.monitors), como
+    # eventos de un reloj global.
+    til_times = tuple(sorted({literal.time for literal in problem.timed_literals}))
+    markers = marker_times(domain, problem)
+    clock_times = sorted({*til_times, *markers})
+    preferences = has_preferences(domain, problem)
+    if clock_times:
+        til_actions, til_predicates, til_clock = _timed_literal_events(problem, clock_times)
+        actions += til_actions
+        predicates += til_predicates
+        functions.append(til_clock)
+        problem = replace(
+            problem,
+            values=(*problem.values, (FluentTerm(til_clock.name, ()), 0.0)),
+            timed_literals=(),
+        )
+    actions += world.processes
+    flat = replace(
+        domain,
+        actions=tuple(actions),
+        predicates=tuple(predicates),
+        functions=tuple(functions),
+        durative_actions=(),
+        processes=(),
+        events=(),
+    )
+    # Con preferencias, la métrica se compila en los costes (con su total-time, que se
+    # informa y no se optimiza: la tarea es temporal aunque no tenga marcas).
+    task, context = ground_with_context(
+        flat,
+        problem if preferences else replace(problem, metric=None),
+        time_markers={t: f"til-done@{k}" for k, t in enumerate(clock_times) if t in markers},
+    )
+    if any(m.kind == "always-within" for m in task.monitors):
+        raise UnsupportedFeatureError("'always-within' todavía no se admite con procesos y eventos")
+
+    ground = ground_world(task, context, compiled)
+    events = list(ground.events)
+    running_actions = list(ground.durative)
+    instance_of = ground.instance_of
 
     # Las acciones: las del dominio y los inicios y fines, las dos esperas y, con
     # preferencias, la fase final (ver pyplanner.grounding.preferences). Sin preferencias,
@@ -1384,7 +1460,7 @@ def ground_discrete(domain: Domain, problem: Problem, delta: float = DELTA) -> D
         monitors=task.monitors,
         monitor_rules=task.monitor_rules,
         delta=delta,
-        processes=tuple(ground_processes),
+        processes=ground.processes,
         events=tuple(events),
         durative=tuple(running_actions),
         kinds=tuple(kinds),
@@ -1395,7 +1471,7 @@ def ground_discrete(domain: Domain, problem: Problem, delta: float = DELTA) -> D
         metric_sign=task.metric_sign,
         metric_time_weight=task.metric_time_weight,
         preferences=model,
-        til_clock=var_index.get((_TIL_CLOCK, ()), -1),
+        til_clock=context.var_index.get((_TIL_CLOCK, ()), -1),
         til_times=til_times,
     )
     # Los relojes empiezan en 0 (aunque cada inicio lo vuelve a poner): con un valor
