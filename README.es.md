@@ -66,7 +66,8 @@ jerárquica resuelve con el tiempo discretizado, también con el tiempo de HPDL
   con procesos, además, la proyección de las invariantes de las acciones en curso.
 - **Búsquedas:** GBFS, A* y WA*, con evaluación inmediata o perezosa, acciones útiles,
   exploración por tipos, búsqueda por novedad (IW y BFWS), landmarks en colas alternadas
-  (al estilo de LAMA), evaluación por lotes y búsqueda *anytime* (con preferencias).
+  (al estilo de LAMA), evaluación por lotes y búsqueda *anytime* (con preferencias, o con
+  `--improve`: con procesos, planes más cortos).
   También *enforced hill-climbing* (FF) y paseos aleatorios (Arvand), fuera de los
   portfolios porque no resuelven nada que no resuelvan ya.
 - **Rendimiento:** heurísticas y generación de sucesores compiladas con Numba, con
@@ -121,6 +122,7 @@ pyplanner solve -c astar-hmax dominio.pddl problema.pddl    # plan óptimo
 pyplanner solve -f json -o plan.json dominio.pddl problema.pddl
 pyplanner solve -t 30 dominio.pddl preferencias.pddl       # con preferencias: el mejor en 30 s
 pyplanner solve --delta 0.5 dominio.pddl problema.pddl     # PDDL+: paso de tiempo de 0,5
+pyplanner solve --improve -t 60 dominio.pddl problema.pddl # mejora el plan durante 60 s
 pyplanner solve dominio.hpdl problema.hpdl                 # HPDL: el plan y su descomposición
 pyplanner solve --python dominio.hpdl problema.hpdl        # HPDL con código Python: si se pide
 pyplanner configs                                            # configuraciones y portfolios

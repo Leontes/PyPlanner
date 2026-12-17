@@ -103,7 +103,9 @@ def test_waiting_until_an_action_can_be_applied() -> None:
 
 
 def test_waiting_until_an_event() -> None:
-    """Pasado el 5, lo siguiente que cambia es el desbordamiento (un evento) en 10."""
+    """Pasado el 5, lo siguiente que cambia es el desbordamiento (un evento) en 10. Tras el
+    evento pasa además ε (VAL no lo aplica antes que una acción del mismo instante), y el grifo
+    sigue echando agua."""
     task = tank(goal="(overflowed)")
     level = task.variable_index[next(v for v in task.variables if str(v) == "(level)")]
     state = task.apply(task.init, task.actions[action(task, "(turn-on a)")])
@@ -112,7 +114,7 @@ def test_waiting_until_an_event() -> None:
     assert state is not None
     state, elapsed = task.wait_until(state)
     assert state is not None and task.is_goal(state)
-    assert elapsed == pytest.approx(5) and state.values[level] == pytest.approx(10)
+    assert elapsed == pytest.approx(5.01) and state.values[level] == pytest.approx(10.01)
 
 
 def test_waiting_until_nothing_is_not_applicable() -> None:

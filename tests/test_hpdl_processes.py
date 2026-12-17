@@ -10,6 +10,7 @@ import pytest
 
 from pyplanner.cli import main
 from pyplanner.errors import SemanticError, UndeclaredRequirementError, UnsupportedFeatureError
+from pyplanner.grounding.discrete import ACTION_COST
 from pyplanner.grounding.htn import ground_htn
 from pyplanner.grounding.htn_discrete import DiscreteHTNTask
 from pyplanner.grounding.htn_task import HTNTask
@@ -20,6 +21,7 @@ from pyplanner.loader.ast import ContinuousEffect, Domain
 from pyplanner.pddl import parse_pddl
 from pyplanner.plan import Plan
 from pyplanner.planner import solve
+from pyplanner.search.anytime import path_cost
 from pyplanner.search.config import PRESETS
 from pyplanner.search.engine import search
 from tests.catalog import VALIDATE, collection_dir
@@ -627,6 +629,49 @@ def test_stored_instants_with_continuous_effects_fall_back_to_discrete_time() ->
     assert any("tiempo discretizado" in note for note in task.notes)
     plan = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60).plan
     assert pasos(plan) == [(0.01, "calentar", 10), (15, "servir", None)]
+
+
+# Una jerarquía que guía en car-nodrag: acelerar, esperar a la mitad del camino, frenar y parar
+# cuando la velocidad llega a 0.
+CONDUCIR = """(:task Conducir :parameters ()
+    (:method m :precondition ()
+      :tasks ((Acelerar) (:inline (>= (d) 15) ()) (Frenar) (:inline (<= (v) 0) ()) (stop))))
+  (:task Acelerar :parameters ()
+    (:method mas :precondition (< (a) (up_limit)) :tasks ((accelerate) (Acelerar)))
+    (:method ya :precondition () :tasks ()))
+  (:task Frenar :parameters ()
+    (:method mas :precondition (> (+ (a) (up_limit)) 0) :tasks ((decelerate) (Frenar)))
+    (:method ya :precondition () :tasks ()))"""
+
+
+def test_improving_the_plan_shortens_it() -> None:
+    # El primer plan acelera lo justo; mejorándolo, la búsqueda encuentra planes más cortos
+    # (las esperas cuestan lo que avanzan).
+    directory = collection_dir("smtplan/car-nodrag")
+    domain_text, problem_text = flat_hierarchy(
+        (directory / "domain.pddl").read_text(encoding="utf-8"),
+        (directory / "p03.pddl").read_text(encoding="utf-8"),
+    )
+    domain = load_domain(
+        parse_hpdl(domain_text.replace("(:task Resolver", f"{CONDUCIR} (:task Resolver"))
+    )
+    problem = load_problem(
+        parse_hpdl(problem_text.replace("((Resolver) (:inline", "((Conducir) (:inline")), domain
+    )
+    config = [PRESETS["gbfs-tff-pref-tb"]]
+    first = solve(domain, problem, config, time_limit=60).plan
+    better = solve(domain, problem, config, time_limit=5, improve=True).plan
+    assert first is not None and better is not None
+    assert first.makespan is not None and better.makespan is not None
+    assert better.makespan < first.makespan - 1
+
+
+def test_the_cost_of_a_plan_counts_the_waits() -> None:
+    # Para mejorar el plan, su coste: la espera hasta el siguiente cambio cuesta lo que avanza.
+    task = tarea_banera("((abrir) (:inline (>= (nivel) 5) ()) (cerrar))")
+    result = search(task, PRESETS["gbfs-tff-pref-tb"])
+    assert result.plan is not None
+    assert path_cost(task, result.plan) == pytest.approx(5 - task.epsilon + 2 * ACTION_COST)
 
 
 def test_blocks_overlap_with_processes() -> None:

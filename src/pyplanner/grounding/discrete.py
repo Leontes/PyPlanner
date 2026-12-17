@@ -101,7 +101,7 @@ métrica ya no es la duración: cada espera cuesta lo que un paso (``step_cost``
 
 import itertools
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import cast
@@ -377,7 +377,8 @@ class DiscreteTask(GroundTask):
                 reached, elapsed = self.wait_until(state)
             else:
                 length = self.wait_length(state)
-                reached, elapsed = self._past_timed_literal(self.elapse(state, length), length)
+                reached, fired = self._elapsed(state, length)
+                reached, elapsed = self._past_events(reached, length, fired)
             if reached is not None and reached.facts == state.facts:
                 return reached, elapsed  # sin sucesos: los monitores no lo ven (como VAL)
             return self._monitored(state, reached), elapsed
@@ -446,21 +447,26 @@ class DiscreteTask(GroundTask):
             r for r in self.durative if r.invariant is not None and state.facts >> r.running & 1
         ]
         reached, step = self._until_change(state, length, watched, scan=True)
-        return self._past_timed_literal(self.settle(reached), step)
+        cascaded = self._cascade(reached)
+        fired = cascaded is not None and cascaded != reached
+        return self._past_events(self._checked(cascaded), step, fired)
 
-    def _past_timed_literal(
-        self, state: State | None, elapsed: float
+    def _past_events(
+        self, state: State | None, elapsed: float, fired: bool
     ) -> tuple[State | None, float]:
-        """Si la espera termina justo en el instante de un literal inicial temporizado, deja
-        pasar además ε: VAL no admite que una acción lea un hecho en el mismo instante en que
-        un TIL lo cambia (como con dos acciones, ver la documentación del módulo)."""
-        if state is None or self.til_clock < 0:
+        """Si la espera termina justo cuando se dispara un evento (``fired``) o en el instante de
+        un literal inicial temporizado, deja pasar además ε. VAL no aplica un evento que se
+        cumple en el instante de una acción antes que ella, ni admite que una acción lea un
+        hecho en el mismo instante en que un TIL lo cambia (como con dos acciones, ver la
+        documentación del módulo): lo que va detrás, ε después."""
+        if state is None:
             return state, elapsed
-        clock = state.values[self.til_clock]
-        if clock is None or not any(
-            t > 0 and abs(clock - t) < _TIME_TOLERANCE for t in self.til_times
-        ):
-            return state, elapsed
+        if not fired:
+            clock = state.values[self.til_clock] if self.til_clock >= 0 else None
+            if clock is None or not any(
+                t > 0 and abs(clock - t) < _TIME_TOLERANCE for t in self.til_times
+            ):
+                return state, elapsed
         return self.elapse(state, self.epsilon), round(elapsed + self.epsilon, DECIMALS)
 
     def jump_length(self, state: State) -> float | None:
@@ -556,19 +562,26 @@ class DiscreteTask(GroundTask):
         (exacto si la dinámica es polinómica): allí se disparan los eventos y el tiempo
         sigue con los procesos que queden activos, hasta completar ``duration``.
         """
+        return self._elapsed(state, duration)[0]
+
+    def _elapsed(self, state: State, duration: float) -> tuple[State | None, bool]:
+        """Como :meth:`elapse`, y si al final se dispara algún evento."""
         current: State | None = self.settle(state)
         remaining = duration
+        fired = False
         for _ in range(MAX_CASCADE):
             if current is None:
-                return None
+                return None, False
             if remaining <= _TIME_TOLERANCE:
-                return current
+                return current, fired
             reached, step = self._until_change(current, remaining)
             if reached is None:
-                return None
-            current = self.settle(reached)
+                return None, False
+            cascaded = self._cascade(reached)
+            fired = cascaded is not None and cascaded != reached
+            current = self._checked(cascaded)
             remaining = round(remaining - step, DECIMALS)
-        return None  # demasiados cambios en una sola espera
+        return None, False  # demasiados cambios en una sola espera
 
     def _until_change(
         self,
@@ -619,7 +632,24 @@ class DiscreteTask(GroundTask):
         return self._advanced(state, flow, step), step
 
     def _active(self, state: State) -> frozenset[int]:
-        return frozenset(i for i, p in enumerate(self.processes) if p.active(state))
+        always, keyed = self._process_index
+        candidates = [*always, *_keyed(keyed, state.facts)]
+        return frozenset(i for i in candidates if self.processes[i].active(state))
+
+    @cached_property
+    def _process_index(self) -> tuple[tuple[int, ...], dict[int, tuple[int, ...]]]:
+        """Los procesos por un hecho que exige toda su precondición (ver :func:`_key_index`):
+        solo hace falta mirar los de los hechos ciertos, y los que no tienen ninguno."""
+        required = [
+            set.intersection(*(set(c.pos_facts) for c in p.conditions)) if p.conditions else set()
+            for p in self.processes
+        ]
+        return _key_index(required)
+
+    @cached_property
+    def _event_index(self) -> tuple[tuple[int, ...], dict[int, tuple[int, ...]]]:
+        """Los eventos por un hecho de su precondición, como :attr:`_process_index`."""
+        return _key_index([set(_bits(e.pre)) for e in self.events])
 
     @staticmethod
     def _advanced(state: State, flow: Flow, duration: float) -> State | None:
@@ -682,7 +712,11 @@ class DiscreteTask(GroundTask):
     def settle(self, state: State | None) -> State | None:
         """Dispara los eventos en cascada, recalcula los predicados derivados y comprueba
         las invariantes. ``None`` si alguna no se cumple o si los eventos no se detienen."""
-        state = self._cascade(state)
+        return self._checked(self._cascade(state))
+
+    def _checked(self, state: State | None) -> State | None:
+        """El estado tras los eventos (:meth:`_cascade`), si cumple las invariantes de las
+        acciones en curso, con sus vigilantes al día; ``None`` si no."""
         if state is None:
             return None
         facts = state.facts
@@ -705,19 +739,31 @@ class DiscreteTask(GroundTask):
             return None
         if self.axioms:
             state = self.axiom_evaluator.evaluate(state)
+        always, keyed = self._event_index
         for _ in range(MAX_CASCADE):
             fired = False
-            for event in self.events:
-                if not event.applicable(state):
-                    continue
-                successor = event.apply(state)
-                if successor is None:
-                    return None
-                successor = State(successor.facts, _round(successor.values, state))
-                if self.axioms:
-                    successor = self.axiom_evaluator.evaluate(successor)
-                if successor != state:
-                    state, fired = successor, True
+            # Una pasada por los eventos en orden, con el estado que va quedando: tras cada uno
+            # que cambia algo, los candidatos se recalculan (solo pueden ser aplicables los de
+            # los hechos ciertos), desde el siguiente.
+            position = 0
+            while True:
+                found = (*always, *_keyed(keyed, state.facts))
+                candidates = sorted(i for i in found if i >= position)
+                for index in candidates:
+                    event = self.events[index]
+                    if not event.applicable(state):
+                        continue
+                    successor = event.apply(state)
+                    if successor is None:
+                        return None
+                    successor = State(successor.facts, _round(successor.values, state))
+                    if self.axioms:
+                        successor = self.axiom_evaluator.evaluate(successor)
+                    if successor != state:
+                        state, fired, position = successor, True, index + 1
+                        break
+                else:
+                    break
             if not fired:
                 break
         else:
@@ -936,6 +982,40 @@ class DiscreteTask(GroundTask):
 
     def unsolvability_caveat(self, lost_paths: bool) -> str | None:
         return f"no hay plan con un paso de tiempo δ = {self.delta:g}; con uno menor podría haberlo"
+
+
+def _bits(mask: int) -> Iterator[int]:
+    """Los índices de los bits a 1 de ``mask``."""
+    while mask:
+        low = mask & -mask
+        yield low.bit_length() - 1
+        mask ^= low
+
+
+def _key_index(
+    required: Sequence[set[int]],
+) -> tuple[tuple[int, ...], dict[int, tuple[int, ...]]]:
+    """Por cada elemento, los hechos que exige su precondición (``required``): los que no exigen
+    ninguno, y los demás por uno de ellos (el menor)."""
+    always: list[int] = []
+    keyed: dict[int, list[int]] = {}
+    for index, facts in enumerate(required):
+        if facts:
+            keyed.setdefault(min(facts), []).append(index)
+        else:
+            always.append(index)
+    return tuple(always), {fact: tuple(found) for fact, found in keyed.items()}
+
+
+def _keyed(keyed: Mapping[int, tuple[int, ...]], facts: int) -> Iterator[int]:
+    """Los elementos de ``keyed`` (ver :func:`_key_index`) cuyo hecho es cierto en ``facts``."""
+    if len(keyed) > facts.bit_count():
+        for fact in _bits(facts):
+            yield from keyed.get(fact, ())
+    else:
+        for fact, found in keyed.items():
+            if facts >> fact & 1:
+                yield from found
 
 
 def _round(

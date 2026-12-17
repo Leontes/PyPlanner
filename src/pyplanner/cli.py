@@ -119,6 +119,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="paso de tiempo de las tareas con procesos y eventos (PDDL+; por defecto, 1)",
     )
     solve_cmd.add_argument(
+        "--improve",
+        action="store_true",
+        help="mejora el plan hasta el límite de tiempo (por defecto, 60): busca planes de menor "
+        "coste o, con procesos y eventos, más cortos (con preferencias, siempre)",
+    )
+    solve_cmd.add_argument(
         "--python",
         action="store_true",
         help="ejecuta el código Python del dominio (HPDL), si lo tiene: es código arbitrario",
@@ -269,6 +275,7 @@ def _solve(args: argparse.Namespace) -> int:
             memory_limit=args.memory_limit,
             delta=args.delta,
             python=args.python,
+            improve=args.improve,
         )
     except MemoryError:
         limit = "" if total is None else f" ({total:.0f} MB)"

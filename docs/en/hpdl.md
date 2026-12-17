@@ -112,6 +112,8 @@ manual nor in SIADEX:
 - `[ ]` overlaps, as with durative actions: what follows can go while one lasts.
 - The plan gives the instant and duration of each action and the decomposition. Waits do not
   appear.
+- The first plan is rarely the shortest: with `--improve`, the search improves it until the
+  time limit (waits cost what they advance).
 - A task without processes or events stays on the temporal engine, unless it does not accept
   its continuous effects (a rate that grows with time, or a stored instant, for example): then it
   goes to discretized time, with a note.

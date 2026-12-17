@@ -91,13 +91,15 @@ def solve(
     memory_limit: float | None = None,
     delta: float | None = None,
     python: bool = False,
+    improve: bool = False,
 ) -> PlanningResult:
     """Resuelve una tarea con una configuración o, si hay varias, con un portfolio paralelo.
 
-    Si la tarea tiene preferencias (PDDL 3), la búsqueda es *anytime*
+    Si la tarea tiene preferencias (PDDL 3), o con ``improve``, la búsqueda es *anytime*
     (:mod:`pyplanner.search.anytime`): devuelve el mejor plan que encuentre en
     ``time_limit`` segundos (por defecto, :data:`DEFAULT_ANYTIME_LIMIT`), o antes si
-    demuestra que es óptimo.
+    demuestra que es óptimo. El mejor es el de menor coste: con procesos y eventos, el más
+    corto (las esperas cuestan lo que avanzan).
 
     Si tiene procesos o eventos (PDDL+), el tiempo avanza en pasos de ``delta`` (1 por
     defecto; ver :mod:`pyplanner.grounding.discrete`). El plan se vuelve a simular con un
@@ -113,6 +115,7 @@ def solve(
         delta: paso de tiempo de las tareas con procesos y eventos.
         python: si se puede ejecutar el código Python de una tarea HPDL (ver
             :mod:`pyplanner.hpdl.python`). Sin él, una tarea con código da un error.
+        improve: mejorar el plan hasta el límite de tiempo, aunque no haya preferencias.
 
     Si es HPDL, la búsqueda es jerárquica (:mod:`pyplanner.grounding.htn_task`), y el plan
     lleva su descomposición.
@@ -143,7 +146,7 @@ def solve(
             c if c.max_memory is not None else c.with_changes(max_memory=share) for c in configs
         ]
 
-    anytime = task.preferences is not None
+    anytime = task.preferences is not None or improve
     if anytime and time_limit is None:
         time_limit = DEFAULT_ANYTIME_LIMIT
     deadline = None if time_limit is None else time.perf_counter() + time_limit

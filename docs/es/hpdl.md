@@ -112,6 +112,8 @@ el manual ni en SIADEX:
   que se cumple en ese instante.
 - `[ ]` se solapa, como con las acciones durativas: lo siguiente puede ir mientras dura una.
 - El plan da el instante y la duración de cada acción y la descomposición. Las esperas no salen.
+- El primer plan no suele ser el más corto: con `--improve`, la búsqueda lo mejora hasta el
+  límite de tiempo (las esperas cuestan lo que avanzan).
 - Una tarea sin procesos ni eventos sigue en el motor temporal, salvo que este no admita sus
   efectos continuos (un ritmo que crece con el tiempo, o un instante guardado, por ejemplo):
   entonces va al tiempo discretizado, con una nota.

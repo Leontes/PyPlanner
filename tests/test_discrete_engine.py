@@ -332,6 +332,37 @@ def test_timed_literals_with_processes(tmp_path: Path) -> None:
     assert not report or "Plan valid" in report
 
 
+# Un cargador que se desenchufa solo al llenarse (un evento), y una acción que lo necesita.
+CHARGER = """
+(define (domain charger)
+  (:requirements :numeric-fluents :negative-preconditions :time)
+  (:predicates (plugged) (full) (gone))
+  (:functions (charge))
+  (:action plug :parameters () :precondition (not (plugged)) :effect (plugged))
+  (:process charging :parameters () :precondition (plugged)
+    :effect (increase (charge) (* #t 5)))
+  (:event full-charge :parameters () :precondition (and (plugged) (>= (charge) 100))
+    :effect (and (not (plugged)) (full)))
+  (:action leave :parameters () :precondition (and (full) (not (plugged))) :effect (gone)))
+"""
+
+CHARGER_PROBLEM = """
+(define (problem charger-1) (:domain charger)
+  (:init (= (charge) 20))
+  (:goal (gone)))
+"""
+
+
+def test_an_action_after_an_event_goes_epsilon_later(tmp_path: Path) -> None:
+    """La espera llega justo al instante en que se llena (el 16) y el evento lo desenchufa.
+    VAL no aplica un evento antes que una acción del mismo instante: lo que va detrás, ε
+    después (como con los TIL)."""
+    plan, report = solve_text(CHARGER, CHARGER_PROBLEM, tmp_path)
+    assert plan is not None
+    assert [(str(s), s.time) for s in plan.steps] == [("(plug)", 0.0), ("(leave)", 16.01)]
+    assert not report or "Plan valid" in report
+
+
 def test_constraints_with_processes(tmp_path: Path) -> None:
     """Como VAL, las restricciones se comprueban en los sucesos. Con 'within 4', el agua
     tiene que llegar a 2 en un suceso antes de las 4: no basta con esperar (no hay ninguno

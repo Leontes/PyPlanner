@@ -457,7 +457,11 @@ costs and the cost of a plan is its metric.
 
 **Anytime search** (`pyplanner.search.anytime`). With preferences, the first plan is
 rarely the best, and searching for the optimum in one go is not viable in large tasks. As
-in LAMA, searches are chained, each one with the **bound** of the best plan found:
+in LAMA, searches are chained, each one with the **bound** of the best plan found. Without
+preferences, it is requested with `--improve` (`solve(..., improve=True)`): it looks for
+plans of lower cost and, with processes and events, shorter ones, because the wait until the
+next change costs what it advances (the cost of a plan is computed step by step, with
+`GroundTask.transition`).
 
 1. the chosen configuration with **unit cost**, without a bound: any plan, as soon as
    possible (its real cost is computed afterwards). With the real costs, a greedy search
@@ -549,6 +553,10 @@ temporal engine's.
   generator-events instances; 8 of 8 with the exact instant).
 - **Invariants:** the `over all` conditions of the running durative actions are checked
   after each change (not in the middle of a wait).
+- **Which processes and events to look at.** Each one is indexed by a fact that its whole
+  precondition requires: only those of true facts are evaluated (and those that require none).
+  In a domain with a flight process per drone and leg, almost all are off; this way three times
+  more nodes per second are expanded.
 - **An instantaneous action** is followed by a wait of ε = 0.01: VAL does not accept two
   actions at the same instant, and during that ε the processes keep acting, as in VAL.
 - **Durative actions:** they are compiled into a start (it starts a clock and sets the
@@ -579,8 +587,9 @@ temporal engine's.
   plan): it ends with `failed`.
 - **Timed initial literals:** they are events of a global clock, `til@clock`, that advances
   at rate 1, so they fire at their exact instant. A wait that ends exactly at the instant
-  of a TIL also lets ε pass: VAL does not accept that an action reads a fact at the same
-  instant a TIL changes it.
+  of a TIL, or at that of an event that changes the state, also lets ε pass: VAL does not
+  accept that an action reads a fact at the same instant a TIL changes it, and it does not
+  apply an event before an action at the same instant.
 - **Trajectory constraints:** the monitors of the tasks without processes. The instants of
   `within`, `hold-after` and `hold-during` are events of the same clock (TILs without
   literals). As in VAL, they are checked at *happenings*: after each action, and after a
@@ -1224,8 +1233,15 @@ the methods that satisfy the constraints of the network.
 Checked with the flat hierarchies (a task that does any action and the goal in a final inline) of
 the catalog's PDDL+ collections. In those with processes or events (car-nodrag, generator-events)
 and in generator-nonlinear, which goes to discretized time, they solve the same as the PDDL+
-engine, with plans that VAL accepts and the same duration. In generator-toricelli they still fall
+engine, with plans that VAL accepts and the same duration. In generator-toricelli they fall
 short: the search refuels in pieces.
+
+With hierarchies that guide (car: accelerate, wait until halfway, brake and stop; generator:
+generate and refuel from each tank once), the same collections are solved with far fewer
+nodes. In car, with plans 29% shorter than those of the PDDL+ engine (half with `--improve`);
+in toricelli, all of them, because an HPDL time constraint (`(>= ?duration …)`) prevents
+refuelling in pieces. Two generator-nonlinear problems with just enough fuel fail: refuelling
+in sequence, rounding leaves −10⁻⁹ at the end.
 
 ## Command-line usage
 

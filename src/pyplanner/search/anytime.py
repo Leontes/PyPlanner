@@ -229,15 +229,16 @@ def unit_cost(task: GroundTask) -> GroundTask:
 
 
 def path_cost(task: GroundTask, plan: tuple[int, ...]) -> float:
-    """El coste de un plan en la tarea: sus acciones más las penalizaciones."""
+    """El coste de un plan en la tarea: el de cada paso (:meth:`GroundTask.transition`: con
+    procesos, la espera hasta el siguiente cambio cuesta lo que avanza) más las
+    penalizaciones."""
     preferences = task.preferences
     penalty = preferences.penalty if preferences is not None and preferences.violations else None
     state, total = task.init, 0.0
     for index in plan:
-        action = task.actions[index]
-        successor = task.apply(state, action)
+        successor, cost = task.transition(state, task.actions[index])
         assert successor is not None, "el plan no es aplicable"
-        total += action.cost + (penalty(state, successor) if penalty is not None else 0.0)
+        total += cost + (penalty(state, successor) if penalty is not None else 0.0)
         state = successor
     return total
 

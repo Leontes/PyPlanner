@@ -62,7 +62,8 @@ discretized time, also with HPDL time ([HPDL](docs/en/hpdl.md)).
   processes, also the projection of the invariants of the running actions.
 - **Searches:** GBFS, A* and WA*, with eager or lazy evaluation, helpful actions,
   type-based exploration, novelty search (IW and BFWS), landmarks in alternating queues
-  (LAMA-style), batch evaluation and *anytime* search (with preferences). Also *enforced
+  (LAMA-style), batch evaluation and *anytime* search (with preferences, or with
+  `--improve`: with processes, shorter plans). Also *enforced
   hill-climbing* (FF) and random walks (Arvand), outside the portfolios because they do
   not solve anything the members do not already solve.
 - **Performance:** heuristics and successor generation compiled with Numba, with results
@@ -115,6 +116,7 @@ pyplanner solve -c astar-hmax domain.pddl problem.pddl      # optimal plan
 pyplanner solve -f json -o plan.json domain.pddl problem.pddl
 pyplanner solve -t 30 domain.pddl preferences.pddl         # with preferences: the best in 30 s
 pyplanner solve --delta 0.5 domain.pddl problem.pddl       # PDDL+: time step of 0.5
+pyplanner solve --improve -t 60 domain.pddl problem.pddl   # improves the plan for 60 s
 pyplanner solve domain.hpdl problem.hpdl                   # HPDL: the plan and its decomposition
 pyplanner solve --python domain.hpdl problem.hpdl          # HPDL with Python code: if asked
 pyplanner configs                                            # configurations and portfolios

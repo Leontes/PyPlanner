@@ -465,7 +465,11 @@ solo minimiza costes y el coste de un plan es su métrica.
 
 **Búsqueda anytime** (`pyplanner.search.anytime`). Con preferencias, el primer plan rara
 vez es el mejor, y buscar el óptimo de una vez no es viable en tareas grandes. Como LAMA,
-se encadenan búsquedas, cada una con la **cota** del mejor plan encontrado:
+se encadenan búsquedas, cada una con la **cota** del mejor plan encontrado. Sin
+preferencias, se pide con `--improve` (`solve(..., improve=True)`): busca planes de menor
+coste y, con procesos y eventos, más cortos, porque la espera hasta el siguiente cambio
+cuesta lo que avanza (el coste de un plan se calcula paso a paso, con
+`GroundTask.transition`).
 
 1. la configuración elegida con **coste unitario**, sin cota: un plan cualquiera, cuanto
    antes (su coste real se calcula después). Con los costes reales, una búsqueda voraz
@@ -558,6 +562,10 @@ temporal.
   generator-events; 8 de 8 con el instante exacto).
 - **Invariantes:** las condiciones `over all` de las acciones durativas en curso se
   comprueban tras cada cambio (no en mitad de una espera).
+- **Qué procesos y eventos mirar.** Cada uno se indexa por un hecho que exige toda su
+  precondición: solo se evalúan los de los hechos ciertos (y los que no exigen ninguno). En un
+  dominio con un proceso de vuelo por dron y tramo, casi todos están apagados; así se expanden
+  tres veces más nodos por segundo.
 - **Una acción instantánea** va seguida de una espera de ε = 0,01: VAL no admite dos
   acciones en el mismo instante, y durante ese ε los procesos siguen actuando, igual que en
   VAL.
@@ -590,8 +598,10 @@ temporal.
 - **Sin plan:** agotar la búsqueda no demuestra nada (con un δ menor podría haber plan):
   termina con `failed`.
 - **Literales iniciales temporizados:** son eventos de un reloj global, `til@clock`, que
-  avanza a ritmo 1, así que se disparan en su instante exacto. Una espera que termina justo en el instante de un TIL deja pasar además ε: VAL
-  no admite que una acción lea un hecho en el mismo instante en que un TIL lo cambia.
+  avanza a ritmo 1, así que se disparan en su instante exacto. Una espera que termina justo
+  en el instante de un TIL, o en el de un evento que cambia el estado, deja pasar además ε:
+  VAL no admite que una acción lea un hecho en el mismo instante en que un TIL lo cambia, y
+  no aplica un evento antes que una acción del mismo instante.
 - **Restricciones de trayectoria:** los monitores de las tareas sin procesos. Los
   instantes de `within`, `hold-after` y `hold-during` son eventos del mismo reloj (TIL sin
   literales). Como VAL, se comprueban en los *happenings*: tras cada acción, y tras una
@@ -1235,7 +1245,14 @@ Comprobado con las jerarquías planas (una tarea que hace cualquier acción y el
 inline final) de las colecciones de PDDL+ del catálogo. En las que tienen procesos o eventos
 (car-nodrag, generator-events) y en generator-nonlinear, que pasa al tiempo discretizado,
 resuelven lo mismo que el motor de PDDL+, con planes válidos para VAL y la misma duración. En
-generator-toricelli todavía se quedan cortas: la búsqueda reposta a trozos.
+generator-toricelli se quedan cortas: la búsqueda reposta a trozos.
+
+Con jerarquías que guían (car: acelerar, esperar a mitad de camino, frenar y parar; generator:
+generar y repostar cada depósito una vez), las mismas colecciones se resuelven con muchos
+menos nodos. En car, con planes un 29 % más cortos que los del motor de PDDL+ (la mitad con
+`--improve`); en toricelli, todo, porque una restricción de tiempo de HPDL
+(`(>= ?duration …)`) impide repostar a trozos. Fallan dos problemas de generator-nonlinear
+con el combustible justo: repostando en serie, el redondeo deja −10⁻⁹ al final.
 
 ## Uso desde la terminal
 

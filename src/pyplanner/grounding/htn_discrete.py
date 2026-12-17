@@ -536,11 +536,11 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
             return None, cost, 0.0
         return done, cost, self.epsilon
 
-    def settle(self, state: State | None) -> State | None:
-        """Como en :meth:`DiscreteTask.settle` (los eventos en cascada y las invariantes), y
-        además ningún literal protegido con ``:maintain`` puede dejar de ser cierto: un evento
+    def _checked(self, state: State | None) -> State | None:
+        """Como en :meth:`DiscreteTask._checked` (las invariantes tras los eventos en cascada),
+        y además ningún literal protegido con ``:maintain`` puede dejar de ser cierto: un evento
         que lo borra no se puede evitar, así que el estado no vale."""
-        settled = DiscreteTask.settle(self, state)
+        settled = DiscreteTask._checked(self, state)
         if settled is None or not self.protected:
             return settled
         facts = settled.facts
