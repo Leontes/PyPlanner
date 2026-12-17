@@ -1174,8 +1174,9 @@ With 5 cores, everything that any of the seven solves is solved, so with more co
 
 ## Hierarchical search with processes and events
 
-With processes or events (see [HPDL](hpdl.md#processes-and-events)), the hierarchical search runs
-on the **discretized time** of the PDDL+ engine (see [Processes and events](#processes-and-events)):
+With processes or events (HPDL+, see [HPDL](hpdl.md#processes-and-events)), the hierarchical
+search runs on the **discretized time** of the PDDL+ engine (see
+[Processes and events](#processes-and-events)):
 `grounding/htn_discrete.py`, `DiscreteHTNTask`, which joins `HTNTask` and `DiscreteTask`. The state
 carries the pending network and the state of the discretized engine.
 

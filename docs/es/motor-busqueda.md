@@ -1183,8 +1183,9 @@ de 5.
 
 ## Búsqueda jerárquica con procesos y eventos
 
-Con procesos o eventos (ver [HPDL](hpdl.md#procesos-y-eventos)), la búsqueda jerárquica va sobre
-el **tiempo discretizado** del motor de PDDL+ (ver [Procesos y eventos](#procesos-y-eventos)):
+Con procesos o eventos (HPDL+, ver [HPDL](hpdl.md#procesos-y-eventos)), la búsqueda jerárquica
+va sobre el **tiempo discretizado** del motor de PDDL+ (ver
+[Procesos y eventos](#procesos-y-eventos)):
 `grounding/htn_discrete.py`, `DiscreteHTNTask`, que une `HTNTask` y `DiscreteTask`. El estado
 lleva la red pendiente y el estado del motor discretizado.
 

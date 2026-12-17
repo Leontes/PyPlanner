@@ -8,8 +8,9 @@ JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves*
 hierarchical progression search, and the plan comes with its decomposition (see
 [Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
 action are missing, and of Python code, `siadex.add_literal` (see
-[What is not accepted yet](#what-is-not-accepted-yet)). It also accepts PDDL+ processes and events,
-which SIADEX does not have (see [Processes and events](#processes-and-events)).
+[What is not accepted yet](#what-is-not-accepted-yet)). It also accepts HPDL+: HPDL with PDDL+
+processes and events, which SIADEX does not have (see
+[Processes and events](#processes-and-events)).
 
 ```bash
 pyplanner parse domain.hpdl -o domain.json    # phase 1: HPDL → JSON
@@ -69,8 +70,8 @@ what SIADEX does, except where SIADEX has bugs, where it follows the manual or P
 
 ## Processes and events
 
-PyPlanner adds PDDL+ processes and events to HPDL, with their syntax as is. They are not in the
-manual nor in SIADEX:
+PyPlanner adds PDDL+ processes and events to HPDL, with their syntax as is: this is **HPDL+**,
+as PDDL+ is PDDL with processes and events. They are not in the manual nor in SIADEX:
 
 ```lisp
 (:process llenar :parameters () :precondition (abierto)

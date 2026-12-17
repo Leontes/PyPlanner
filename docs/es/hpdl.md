@@ -8,7 +8,7 @@ lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
 Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
 Python, `siadex.add_literal` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
-Además, admite procesos y eventos de PDDL+, que SIADEX no tiene (ver
+Además, admite HPDL+: HPDL con los procesos y los eventos de PDDL+, que SIADEX no tiene (ver
 [Procesos y eventos](#procesos-y-eventos)).
 
 ```bash
@@ -68,8 +68,8 @@ SIADEX, salvo en lo que tiene fallos, donde se sigue el manual o PDDL.
 
 ## Procesos y eventos
 
-PyPlanner añade a HPDL los procesos y los eventos de PDDL+, con su sintaxis tal cual. No están en
-el manual ni en SIADEX:
+PyPlanner añade a HPDL los procesos y los eventos de PDDL+, con su sintaxis tal cual: es
+**HPDL+**, como PDDL+ es PDDL con procesos y eventos. No están en el manual ni en SIADEX:
 
 ```lisp
 (:process llenar :parameters () :precondition (abierto)
