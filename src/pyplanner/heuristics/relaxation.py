@@ -79,11 +79,13 @@ from collections.abc import Callable, Sequence
 
 from pyplanner.grounding import GroundAction, GroundTask, State, bits, mask_of
 from pyplanner.grounding.numeric import (
+    TOLERANCE,
     Const,
     NumericAssignment,
     NumericCondition,
     NumExpr,
     make,
+    satisfied,
     variables_of,
 )
 from pyplanner.heuristics.base import DEAD_END, Evaluation, Heuristic
@@ -450,12 +452,15 @@ def repetitions(kind: int, delta: float, value: float | None) -> float:
         return 1.0 if value is None else DEAD_END
     if value is None:
         return DEAD_END
+    # Con la tolerancia de las comparaciones (ver NumericCondition.holds).
     if kind == REPEAT_GE:
-        return max(1.0, float(math.ceil(-value / delta))) if value < 0 else 1.0
+        if value >= -TOLERANCE:
+            return 1.0
+        return max(1.0, float(math.ceil((-value - TOLERANCE) / delta)))
     if kind == REPEAT_GT:
-        return float(math.floor(-value / delta)) + 1.0 if value <= 0 else 1.0
+        return float(math.floor((TOLERANCE - value) / delta)) + 1.0 if value <= TOLERANCE else 1.0
     # REPEAT_EQ: hay que moverse hacia 0 en la dirección de delta.
-    if value == 0:
+    if abs(value) <= TOLERANCE:
         return 1.0
     if (value < 0) == (delta > 0):
         return max(1.0, float(math.ceil(abs(value) / abs(delta))))
@@ -536,7 +541,7 @@ def _numeric_edge(
         assigns = [e for e in effects if e.variable == variable]
         if len(assigns) == 1 and assigns[0].op == "assign" and isinstance(assigns[0].value, Const):
             value = weight * assigns[0].value.value + form.constant
-            holds = {">=": value >= 0, ">": value > 0, "=": value == 0}[condition.comparator]
+            holds = satisfied(condition.comparator, value)
             return (ONCE, 0.0) if holds else (DEFINE, 0.0)
     delta = 0.0
     for effect in effects:

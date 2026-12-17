@@ -209,10 +209,27 @@ def remap(expr: NumExpr, mapping: Callable[[Any], Any]) -> NumExpr:
 
 # --- Condiciones y efectos -----------------------------------------------------------
 
+#: La tolerancia de las comparaciones numéricas: una diferencia menor cuenta como 0. Las sumas
+#: de flotantes arrastran ruido, y el motor de PDDL+ redondea a 9 decimales en cada paso: sin
+#: ella, una condición que se cumple justo (el combustible exacto para terminar) puede fallar
+#: por 10⁻⁹. VAL también compara con tolerancia.
+TOLERANCE = 1e-6
+
+
+def satisfied(comparator: str, value: float) -> bool:
+    """``value ⋈ 0`` con ``⋈`` ∈ {``>=``, ``>``, ``=``}, con la tolerancia :data:`TOLERANCE`:
+    ``value`` cuenta como 0 si está a menos de ella."""
+    if comparator == ">=":
+        return value >= -TOLERANCE
+    if comparator == ">":
+        return value > TOLERANCE
+    return abs(value) <= TOLERANCE
+
 
 @dataclass(frozen=True)
 class NumericCondition:
-    """Condición ``expression ⋈ 0`` con ``⋈`` ∈ {``>=``, ``>``, ``=``}."""
+    """Condición ``expression ⋈ 0`` con ``⋈`` ∈ {``>=``, ``>``, ``=``}, con la tolerancia
+    :data:`TOLERANCE`."""
 
     expression: NumExpr
     comparator: str
@@ -231,11 +248,12 @@ class NumericCondition:
         value = self.value(values)
         if value is None:
             return False
-        if self.comparator == ">=":
-            return value >= 0
-        if self.comparator == ">":
-            return value > 0
-        return value == 0
+        comparator = self.comparator  # como satisfied(), sin la llamada: es el camino caliente
+        if comparator == ">=":
+            return value >= -TOLERANCE
+        if comparator == ">":
+            return value > TOLERANCE
+        return abs(value) <= TOLERANCE
 
     def remap(self, mapping: Callable[[Any], Any]) -> "NumericCondition":
         return NumericCondition(remap(self.expression, mapping), self.comparator)

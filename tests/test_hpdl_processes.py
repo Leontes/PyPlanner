@@ -666,6 +666,46 @@ def test_improving_the_plan_shortens_it() -> None:
     assert better.makespan < first.makespan - 1
 
 
+# Una jerarquía que guía en generator-nonlinear: generar y, a la vez, repostar de cada depósito,
+# uno detrás de otro.
+GENERAR = """(:task Generar :parameters (?g - generator)
+    (:method m :precondition () :tasks ([ (generate ?g) (Repostar ?g) ])))
+  (:task Repostar :parameters (?g - generator)
+    (:method otro :precondition (available ?t) :tasks ((refuel ?g ?t) (Repostar ?g)))
+    (:method fin :precondition (not (exists (?t - tank) (available ?t))) :tasks ()))"""
+
+
+def test_just_enough_fuel(tmp_path: Path) -> None:
+    # En p03 el combustible da justo (900 y tres repostajes de 33,3 para 1000): repostando en
+    # serie, el redondeo dejaba −10⁻⁹ al final y rompía la invariante (>= (fuelLevel) 0). Con la
+    # tolerancia de las comparaciones, no.
+    directory = collection_dir("smtplan/generator-nonlinear")
+    domain_text, problem_text = flat_hierarchy(
+        (directory / "domain.pddl").read_text(encoding="utf-8"),
+        (directory / "p03.pddl").read_text(encoding="utf-8"),
+    )
+    domain = load_domain(
+        parse_hpdl(domain_text.replace("(:task Resolver", f"{GENERAR} (:task Resolver"))
+    )
+    problem = load_problem(
+        parse_hpdl(problem_text.replace("((Resolver) (:inline", "((Generar gen) (:inline")), domain
+    )
+    result = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
+    assert result.plan is not None, result.search.message
+    assert [s.name for s in result.plan.steps] == ["generate", *["refuel"] * 3]
+    if VALIDATE.exists():
+        task = cast(DiscreteHTNTask, result.task)
+        state: State | None = task.init
+        end = 0.0
+        for index in result.search.plan or ():
+            assert state is not None
+            state, _, elapsed = task.timed_transition(state, task.action_at(index))
+            end += elapsed
+        output = _validate(directory / "domain.pddl", directory / "p03.pddl", result.plan, end,
+                           tmp_path)  # fmt: skip
+        assert "Plan valid" in output, output
+
+
 def test_the_cost_of_a_plan_counts_the_waits() -> None:
     # Para mejorar el plan, su coste: la espera hasta el siguiente cambio cuesta lo que avanza.
     task = tarea_banera("((abrir) (:inline (>= (nivel) 5) ()) (cerrar))")

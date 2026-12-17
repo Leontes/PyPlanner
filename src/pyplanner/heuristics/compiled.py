@@ -28,6 +28,7 @@ import numpy as np
 from numba import njit
 
 from pyplanner.grounding import GroundTask, State
+from pyplanner.grounding.numeric import TOLERANCE
 from pyplanner.heuristics.base import DEAD_END, Evaluation, Heuristic
 from pyplanner.heuristics.relaxation import (
     DEFINE,
@@ -280,10 +281,10 @@ def _repetitions(kind, delta, value):
     if np.isnan(value):
         return INF
     if kind == 0:  # REPEAT_GE
-        return max(1.0, np.ceil(-value / delta)) if value < 0 else 1.0
+        return max(1.0, np.ceil((-value - TOLERANCE) / delta)) if value < -TOLERANCE else 1.0
     if kind == 1:  # REPEAT_GT
-        return np.floor(-value / delta) + 1.0 if value <= 0 else 1.0
-    if value == 0:  # REPEAT_EQ
+        return np.floor((TOLERANCE - value) / delta) + 1.0 if value <= TOLERANCE else 1.0
+    if abs(value) <= TOLERANCE:  # REPEAT_EQ
         return 1.0
     if (value < 0) == (delta > 0):
         return max(1.0, np.ceil(abs(value) / abs(delta)))
@@ -356,7 +357,12 @@ def _dijkstra(
             total = external_row[j]
         node_value[j] = total
         kind = comparator[j]
-        holds = total >= 0.0 if kind == 0 else (total > 0.0 if kind == 1 else total == 0.0)
+        if kind == 0:  # con la tolerancia, como NumericCondition.holds
+            holds = total >= -TOLERANCE
+        elif kind == 1:
+            holds = total > TOLERANCE
+        else:
+            holds = abs(total) <= TOLERANCE
         if holds:
             fact_cost[numeric_offset + j] = 0.0
             size = _heap_update(heap, position, fact_cost, level, size, numeric_offset + j)

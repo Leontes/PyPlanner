@@ -92,6 +92,12 @@ El grounder (`grounding/grounder.py`) normaliza cada instancia de acción con
     `(not (= a b))` da dos cláusulas con `>`. Las expresiones lineales se guardan también
     como forma lineal (términos ordenados y constante), que es la que usan los núcleos
     compilados.
+  - Se comparan con una **tolerancia** de 10⁻⁶ (`numeric.TOLERANCE`): una expresión a menos
+    de eso de 0 cuenta como 0, así que `>=` admite −10⁻⁶ y `>` exige más de 10⁻⁶. Las sumas
+    de flotantes arrastran ruido, y el motor de PDDL+ redondea a 9 decimales en cada paso: sin
+    ella, una condición que se cumple justo (el combustible exacto para acabar) podía fallar
+    por 10⁻⁹. La usan todos los que evalúan condiciones: la búsqueda, los núcleos compilados,
+    las heurísticas y el control de HPDL. VAL también compara con tolerancia.
 - **Semántica de los efectos** (`GroundAction.apply`):
   - los efectos numéricos se evalúan con los valores del estado anterior;
   - varios `increase`/`decrease` sobre la misma variable se suman;
@@ -556,7 +562,8 @@ temporal.
 - **Eventos en su instante exacto.** Tras cada cambio, los eventos se disparan en cascada.
   Si durante una espera se cumple la precondición de un evento (o cambia qué procesos están
   activos), el instante se busca por bisección sobre el flujo exacto, como hace VAL, y la
-  espera sigue hasta completar δ. Sin esto, un evento se detectaría al final de la espera:
+  espera sigue hasta completar δ. El cruce se busca sin la tolerancia de las comparaciones
+  (un TIL de las 7 llega a las 7), y los procesos se encienden y se apagan sin ella. Sin esto, un evento se detectaría al final de la espera:
   en generator, un depósito quedaría con combustible negativo y el generador recibiría de
   más, y la búsqueda acabaría aprovechando ese error (5 de 8 instancias de
   generator-events; 8 de 8 con el instante exacto).
@@ -1251,8 +1258,9 @@ Con jerarquías que guían (car: acelerar, esperar a mitad de camino, frenar y p
 generar y repostar cada depósito una vez), las mismas colecciones se resuelven con muchos
 menos nodos. En car, con planes un 29 % más cortos que los del motor de PDDL+ (la mitad con
 `--improve`); en toricelli, todo, porque una restricción de tiempo de HPDL
-(`(>= ?duration …)`) impide repostar a trozos. Fallan dos problemas de generator-nonlinear
-con el combustible justo: repostando en serie, el redondeo deja −10⁻⁹ al final.
+(`(>= ?duration …)`) impide repostar a trozos; y en generator-nonlinear, también los dos
+problemas con el combustible justo, gracias a la tolerancia de las comparaciones (repostando en
+serie, el redondeo dejaba −10⁻⁹ al final).
 
 ## Uso desde la terminal
 

@@ -50,6 +50,7 @@ import torch
 
 from pyplanner.errors import PDDLError
 from pyplanner.grounding import GroundTask, State
+from pyplanner.grounding.numeric import TOLERANCE
 from pyplanner.heuristics.base import DEAD_END, Evaluation, Heuristic
 from pyplanner.heuristics.relaxation import (
     DEFINE,
@@ -194,7 +195,12 @@ class TensorRelaxation:
         if self.relaxed.numeric:
             node = self._node_values(states)
             kind = self.comparator
-            holds = torch.where(kind == 0, node >= 0, torch.where(kind == 1, node > 0, node == 0))
+            # Con la tolerancia, como NumericCondition.holds.
+            holds = torch.where(
+                kind == 0,
+                node >= -TOLERANCE,
+                torch.where(kind == 1, node > TOLERANCE, node.abs() <= TOLERANCE),
+            )
             parts.append(holds)
             if self.numeric_kind.numel():
                 multipliers = self._repetitions(node[:, self.numeric_node], node)
@@ -209,11 +215,15 @@ class TensorRelaxation:
             delta = torch.where(self.numeric_has_rate & (current > delta), current, delta)
         inf = torch.tensor(float("inf"), dtype=DTYPE, device=self.device)
         one = torch.ones((), dtype=DTYPE, device=self.device)
-        ge = torch.where(value < 0, torch.clamp(torch.ceil(-value / delta), min=1.0), one)
-        gt = torch.where(value <= 0, torch.floor(-value / delta) + 1.0, one)
+        ge = torch.where(
+            value < -TOLERANCE,
+            torch.clamp(torch.ceil((-value - TOLERANCE) / delta), min=1.0),
+            one,
+        )
+        gt = torch.where(value <= TOLERANCE, torch.floor((TOLERANCE - value) / delta) + 1.0, one)
         towards = (value < 0) == (delta > 0)
         eq = torch.where(
-            value == 0,
+            value.abs() <= TOLERANCE,
             one,
             torch.where(towards, torch.clamp(torch.ceil(value.abs() / delta.abs()), min=1.0), inf),
         )

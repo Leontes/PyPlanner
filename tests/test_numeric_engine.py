@@ -5,6 +5,7 @@ import math
 import pytest
 
 from pyplanner.grounding import GroundTask, State
+from pyplanner.grounding.numeric import TOLERANCE, NumericCondition, Var, satisfied
 from pyplanner.heuristics import Evaluation, create_heuristic
 from pyplanner.heuristics.relaxation import (
     ONCE,
@@ -186,6 +187,22 @@ def test_undefined_results_make_the_action_inapplicable(effect: str) -> None:
         functions="(x) (y) (z)",
     )
     assert task.apply(task.init, task.actions[by_name(task, "(a)")]) is None
+
+
+def test_comparisons_have_a_tolerance() -> None:
+    # Una diferencia de menos de TOLERANCE cuenta como 0: el ruido de los flotantes no hace
+    # fallar una condición que se cumple justo, ni cumplir una estricta.
+    small, large = TOLERANCE / 10, TOLERANCE * 10
+    cases = {
+        ">=": {-small: True, -large: False, 0.0: True},
+        ">": {small: False, large: True, 0.0: False},
+        "=": {small: True, -small: True, large: False},
+    }
+    for comparator, values in cases.items():
+        condition = NumericCondition(Var(0), comparator)
+        for value, expected in values.items():
+            assert condition.holds((value,)) is expected, (comparator, value)
+            assert satisfied(comparator, value) is expected, (comparator, value)
 
 
 def test_undefined_values_make_comparisons_false() -> None:

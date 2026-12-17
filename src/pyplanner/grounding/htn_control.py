@@ -53,7 +53,7 @@ from itertools import product
 from typing import Any, cast
 
 from pyplanner.grounding.htn_python import declared_object
-from pyplanner.grounding.numeric import Const, NumericAssignment, apply_operation
+from pyplanner.grounding.numeric import Const, NumericAssignment, apply_operation, satisfied
 from pyplanner.grounding.task import GroundAction, GroundTask, State, mask_of
 from pyplanner.hpdl.python import Facts, PythonCode
 from pyplanner.loader.ast import (
@@ -102,12 +102,14 @@ Value = str | float
 Binding = Mapping[str, Value]
 FactKey = tuple[str, tuple[str, ...]]
 
+#: Las comparaciones, con la tolerancia de las condiciones numéricas (ver
+#: :data:`pyplanner.grounding.numeric.TOLERANCE`).
 _COMPARE = {
-    "<": lambda a, b: a < b,
-    "<=": lambda a, b: a <= b,
-    ">": lambda a, b: a > b,
-    ">=": lambda a, b: a >= b,
-    "=": lambda a, b: a == b,
+    "<": lambda a, b: satisfied(">", b - a),
+    "<=": lambda a, b: satisfied(">=", b - a),
+    ">": lambda a, b: satisfied(">", a - b),
+    ">=": lambda a, b: satisfied(">=", a - b),
+    "=": lambda a, b: satisfied("=", a - b),
 }
 
 

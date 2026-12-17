@@ -13,6 +13,8 @@ indefinido llega como NaN, y cualquier comparación con NaN es falsa, igual que 
 import numpy as np
 from numba import njit
 
+from pyplanner.grounding.numeric import TOLERANCE
+
 #: Códigos de los comparadores canónicos.
 GE, GT, EQ = 0, 1, 2
 
@@ -73,13 +75,13 @@ def applicable(
                 total = constant[c]
                 for t in range(term_ptr[c], term_ptr[c + 1]):
                     total += term_weight[t] * values[term_var[t]]
-                kind = comparator[c]
+                kind = comparator[c]  # con la tolerancia, como NumericCondition.holds
                 if kind == 0:
-                    ok = total >= 0.0
+                    ok = total >= -TOLERANCE
                 elif kind == 1:
-                    ok = total > 0.0
+                    ok = total > TOLERANCE
                 else:
-                    ok = total == 0.0
+                    ok = abs(total) <= TOLERANCE
                 if not ok:
                     break
         if ok:

@@ -229,7 +229,10 @@ class GroundProcess:
     rates: tuple[tuple[int, NumExpr], ...]
 
     def active(self, state: State) -> bool:
-        return any(c.holds(state) for c in self.conditions)
+        """Si actúa en ``state``: sin la tolerancia de las comparaciones, como en VAL (un
+        proceso no falla, se enciende o se apaga; y el instante en que lo hace se busca sin
+        ella, ver :meth:`DiscreteTask._changes`)."""
+        return _any_exactly(self.conditions, state)
 
     @cached_property
     def numeric(self) -> bool:
@@ -660,20 +663,25 @@ class DiscreteTask(GroundTask):
         self, before: State, active: frozenset[int], watched: Sequence[RunningAction] = ()
     ) -> Callable[[State], bool]:
         """Comprueba si en un estado posterior a ``before`` se cumple un evento que no se
-        cumplía, cambian los procesos activos (``active``) o deja de cumplirse la invariante
-        de una de ``watched``. Lo de ``before`` se evalúa una sola vez."""
+        cumplía, cambia algún proceso activo o deja de cumplirse la invariante de una de
+        ``watched``. Lo de ``before`` se evalúa una sola vez.
+
+        Sin la tolerancia de las comparaciones (ver :data:`pyplanner.grounding.numeric.TOLERANCE`),
+        en ``before`` y después: el cambio es el cruce exacto, como en VAL (un TIL de las 7, a
+        las 7, no 10⁻⁶ antes). Lo que se comprueba en un estado (los eventos que se disparan, las
+        invariantes) sí la lleva."""
         # Mientras avanza el tiempo los hechos no cambian: solo pueden cambiar los procesos
         # con condiciones numéricas.
-        switching = [(p, i in active) for i, p in enumerate(self.processes) if p.numeric]
-        guarded = [r for r in watched if r.invariant_holds(before)]
-        events = [e for e in self._waiting(before) if not e.applicable(before)]
+        switching = [(p, _any_exactly(p.conditions, before)) for p in self.processes if p.numeric]
+        guarded = [r for r in watched if _any_exactly(r.invariant, before)]
+        events = [e for e in self._waiting(before) if not _exactly(e.numeric_pre, before.values)]
 
         def changes(after: State) -> bool:
-            if any(p.active(after) != was for p, was in switching):
+            if any(_any_exactly(p.conditions, after) != was for p, was in switching):
                 return True
-            if any(not r.invariant_holds(after) for r in guarded):
+            if any(not _any_exactly(r.invariant, after) for r in guarded):
                 return True
-            return any(e.applicable(after) for e in events)
+            return any(_exactly(e.numeric_pre, after.values) for e in events)
 
         return changes
 
@@ -982,6 +990,37 @@ class DiscreteTask(GroundTask):
 
     def unsolvability_caveat(self, lost_paths: bool) -> str | None:
         return f"no hay plan con un paso de tiempo δ = {self.delta:g}; con uno menor podría haberlo"
+
+
+def _exactly(conditions: Sequence[NumericCondition], values: Sequence[float | None]) -> bool:
+    """Si se cumplen todas las condiciones numéricas, sin la tolerancia (ver
+    :meth:`DiscreteTask._changes`)."""
+    for condition in conditions:
+        value = condition.value(values)
+        if value is None:
+            return False
+        comparator = condition.comparator
+        if comparator == ">=":
+            holds = value >= 0
+        elif comparator == ">":
+            holds = value > 0
+        else:
+            holds = value == 0
+        if not holds:
+            return False
+    return True
+
+
+def _any_exactly(clauses: Sequence[Condition] | None, state: State) -> bool:
+    """Si se cumple alguna cláusula (``None``: ninguna condición, se cumple), sin la tolerancia
+    en sus condiciones numéricas."""
+    if clauses is None:
+        return True
+    facts = state.facts
+    return any(
+        facts & c.pos == c.pos and not facts & c.neg and _exactly(c.numeric, state.values)
+        for c in clauses
+    )
 
 
 def _bits(mask: int) -> Iterator[int]:

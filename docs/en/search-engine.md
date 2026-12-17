@@ -89,6 +89,12 @@ The grounder (`grounding/grounder.py`) normalizes each action instance with
   - Numeric conditions are normalized to `expression ⋈ 0` with `⋈` ∈ {`>=`, `>`, `=`};
     `(not (= a b))` gives two clauses with `>`. Linear expressions are also stored in
     linear form (sorted terms and a constant), which is the one the compiled kernels use.
+  - They are compared with a **tolerance** of 10⁻⁶ (`numeric.TOLERANCE`): an expression less
+    than that away from 0 counts as 0, so `>=` accepts −10⁻⁶ and `>` requires more than 10⁻⁶.
+    Floating-point sums carry noise, and the PDDL+ engine rounds to 9 decimals at each step:
+    without it, a condition that holds just barely (exactly enough fuel to finish) could fail
+    by 10⁻⁹. Everything that evaluates conditions uses it: the search, the compiled kernels,
+    the heuristics and HPDL control. VAL also compares with a tolerance.
 - **Effect semantics** (`GroundAction.apply`):
   - numeric effects are evaluated with the values of the previous state;
   - several `increase`/`decrease` on the same variable add up;
@@ -547,7 +553,8 @@ temporal engine's.
 - **Events at their exact instant.** After each change, events fire in cascade. If the
   precondition of an event starts to hold during a wait (or the set of active processes
   changes), the instant is found by bisection on the exact flow, as VAL does, and the wait
-  goes on until δ is completed. Without this, an event would be detected at the end of the
+  goes on until δ is completed. The crossing is found without the tolerance of comparisons (a
+  TIL at 7 arrives at 7), and processes switch on and off without it. Without this, an event would be detected at the end of the
   wait: in generator, a tank would be left with negative fuel and the generator would
   receive too much, and the search would end up exploiting that error (5 of 8
   generator-events instances; 8 of 8 with the exact instant).
@@ -1240,8 +1247,9 @@ With hierarchies that guide (car: accelerate, wait until halfway, brake and stop
 generate and refuel from each tank once), the same collections are solved with far fewer
 nodes. In car, with plans 29% shorter than those of the PDDL+ engine (half with `--improve`);
 in toricelli, all of them, because an HPDL time constraint (`(>= ?duration …)`) prevents
-refuelling in pieces. Two generator-nonlinear problems with just enough fuel fail: refuelling
-in sequence, rounding leaves −10⁻⁹ at the end.
+refuelling in pieces; and in generator-nonlinear, also the two problems with just enough fuel,
+thanks to the tolerance of comparisons (refuelling in sequence, rounding left −10⁻⁹ at the
+end).
 
 ## Command-line usage
 
