@@ -280,7 +280,8 @@ principio a fin. La duración puede ser 0. En el tiempo:
   SIADEX: cada uno empieza a buscarse cuando ha empezado todo lo de los anteriores. Ese orden
   no es el del tiempo: si no dependen uno de otro, pueden empezar a la vez;
 - una acción puede empezar en el mismo instante en que acaba otra de la que depende, sin
-  separación, como en SIADEX (en PDDL 2.1 hace falta una separación);
+  separación, como en SIADEX. En PDDL 2.1 hace falta una separación, y VAL la exige: un dominio
+  con efectos continuos (`#t`), que es HPDL+, deja la de PDDL 2.1, 0,01;
 - una acción no se solapa consigo misma, con los mismos argumentos, como en PDDL 2.1: dos tareas
   iguales de `[ ]` van una detrás de otra (SIADEX las hace a la vez);
 - un método se aplica en un instante, cuando ya se cumple su precondición, y sus tareas no

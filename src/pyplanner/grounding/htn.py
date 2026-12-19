@@ -420,6 +420,9 @@ class HTNGrounding:
             de fin.
         delta: con ``world``, el paso de tiempo de las esperas.
         makespan_metric: con ``world``, si la métrica es ``(minimize (total-time))``.
+        continuous: si las acciones durativas del dominio tienen efectos continuos (``#t``): es
+            HPDL+, y el motor temporal deja entre los pasos que dependen uno de otro la separación
+            de PDDL 2.1, como pide VAL, en lugar de la de SIADEX (0).
     """
 
     task: GroundTask
@@ -444,6 +447,7 @@ class HTNGrounding:
     snaps: Mapping[str, tuple[str, bool]] = field(default_factory=dict)
     delta: float = DELTA
     makespan_metric: bool = False
+    continuous: bool = False
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si la acción sale en el plan (una primitiva, no un método ni una inline)."""
@@ -929,6 +933,8 @@ class _Builder:
         self.domain = domain
         self.problem = problem
         self.delta = delta
+        #: Si el dominio, entero (luego se reduce a lo alcanzable), tiene efectos continuos.
+        self.continuous = any(_has_continuous(a.effect) for a in domain.durative_actions)
         #: Si se usa el tiempo discretizado aunque no haya procesos ni eventos (ver ground_htn).
         self.force_world = world
         #: Con procesos o eventos, el mundo del motor discretizado (ver compile_world) y sus
@@ -2022,6 +2028,7 @@ class _Builder:
                 and self.problem.metric.direction == "minimize"
                 and isinstance(self.problem.metric.expression, TotalTime)
             ),
+            continuous=self.continuous,
         )
 
     def search_whens(self) -> None:

@@ -282,7 +282,8 @@ time:
   SIADEX: each one starts being searched when everything in the previous ones has started. That
   is not the order in time: if they do not depend on each other, they can start together;
 - an action can start at the very instant another one it depends on ends, with no separation,
-  as in SIADEX (PDDL 2.1 needs a separation);
+  as in SIADEX. PDDL 2.1 needs a separation, and VAL requires it: a domain with continuous effects
+  (`#t`), which is HPDL+, leaves that of PDDL 2.1, 0.01;
 - an action does not overlap itself, with the same arguments, as in PDDL 2.1: two equal tasks of
   `[ ]` go one after the other (SIADEX runs them at the same time);
 - a method is applied at an instant, when its precondition already holds, and its tasks do not

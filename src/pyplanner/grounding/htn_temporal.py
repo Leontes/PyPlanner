@@ -59,9 +59,11 @@ acción, van como literales temporizados, que son pasos que se aplican en orden,
 
 **Sin separación.** Dos pasos que dependen uno de otro pueden coincidir en el tiempo, como en
 SIADEX: una acción puede empezar en el instante en que acaba la que consigue su condición. En
-PDDL 2.1 tiene que haber una separación entre ellos (``epsilon``). El orden de los pasos que
-coinciden es el del plan. Las comparaciones estrictas (``<``) dejan :data:`STRICT` de margen. Por lo
-mismo, un efecto que deja un hecho como estaba no obliga a esperarlo a quien lo consulta después.
+PDDL 2.1 tiene que haber una separación entre ellos (``epsilon``), y VAL la exige. Con efectos
+continuos (``#t``) en el dominio, que son de HPDL+ y SIADEX no admite, la tarea deja esa
+separación, como en PDDL 2.1. El orden de los pasos que coinciden es el del plan. Las
+comparaciones estrictas (``<``) dejan :data:`STRICT` de margen. Sin separación, un efecto que deja
+un hecho como estaba no obliga a esperarlo a quien lo consulta después.
 
 **Sin perder planes.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
 descartar uno se puede perder un plan. Si la búsqueda agota la cola tras descartar alguno, el
@@ -827,7 +829,9 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
             _hierarchical_snap(grounding, temporal, action, snap)
             for action, snap in zip(grounding.task.actions, temporal.snaps, strict=True)
         ),
-        epsilon=0.0,
+        # Sin separación, como en SIADEX; con efectos continuos en el dominio (HPDL+), la de
+        # PDDL 2.1.
+        epsilon=temporal.epsilon if grounding.continuous else 0.0,
     )
     values.update(_by_windows(grounding, temporal))
     return TemporalHTNTask(

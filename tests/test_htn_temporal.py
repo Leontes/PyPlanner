@@ -2,6 +2,7 @@
 
 import pickle
 import random
+import re
 
 import pytest
 
@@ -315,19 +316,32 @@ DEPOSITO = """
 """
 
 
-def deposito(tasks: str) -> TemporalHTNTask:
+#: El depósito sin efectos continuos: HPDL, sin la separación de PDDL 2.1.
+SIN_RIEGO = re.sub(r"\(:durative-action regar .*?\(\* #t 2\)\)\)", "", DEPOSITO, flags=re.S)
+
+
+def deposito(tasks: str, domain: str = DEPOSITO) -> TemporalHTNTask:
     return temporal_task(
-        DEPOSITO,
+        domain,
         f"""(define (problem uno) (:domain deposito) (:init (= (nivel) 0) (= (agua) 0))
           (:tasks-goal :tasks {tasks}))""",
     )
 
 
 def test_durations_that_are_not_fixed() -> None:
-    plan = timed(solved(deposito("( (llenar) (con-6) )")))
+    plan = timed(solved(deposito("( (llenar) (con-6) )", SIN_RIEGO)))
     assert plan == {"llenar": (0, 6), "con-6": (6, None)}
     # Con una restricción sobre la duración, que aquí solo deja 5.
-    assert solved(deposito("( ((<= ?duration 5) (llenar)) (con-6) )")) is None
+    assert solved(deposito("( ((<= ?duration 5) (llenar)) (con-6) )", SIN_RIEGO)) is None
+
+
+def test_separation_with_continuous_effects() -> None:
+    # Sin efectos continuos, con-6 empieza cuando acaba llenar, que consigue su condición, como en
+    # SIADEX. Con ellos (HPDL+, que SIADEX no admite), ε después, como en PDDL 2.1: VAL lo exige.
+    assert "#t" not in SIN_RIEGO
+    assert deposito("( (x) )", SIN_RIEGO).epsilon == 0
+    plan = timed(solved(deposito("( (llenar) (con-6) )")))
+    assert plan == {"llenar": (0, 6), "con-6": (6.01, None)}
 
 
 def test_continuous_effects() -> None:

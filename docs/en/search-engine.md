@@ -1142,7 +1142,8 @@ composition.
   `TemporalHTNTask.distinguishing`: states are compared also by the minimum distances between the steps that
   still matter. Exhausting the queue then proves that there is no plan. It has a node budget
   proportional to that of the first pass; if it runs out, the first answer stands.
-- **Separation.** It is 0 in HPDL (`epsilon`), and 0.01 in PDDL 2.1.
+- **Separation.** It is 0 in HPDL (`epsilon`), as in SIADEX, and 0.01 in PDDL 2.1. A domain with
+  continuous effects (`#t`), which is HPDL+, uses that of PDDL 2.1, because VAL requires it.
 - **Checks.** The tests compare random problems with an independent checker, which starts from the
   written plan, and with an oracle that tries every small plan (`tests/htn_time.py`).
 

@@ -14,6 +14,7 @@ from pyplanner.grounding.discrete import ACTION_COST
 from pyplanner.grounding.htn import ground_htn
 from pyplanner.grounding.htn_discrete import DiscreteHTNTask
 from pyplanner.grounding.htn_task import HTNTask
+from pyplanner.grounding.htn_temporal import TemporalHTNTask
 from pyplanner.grounding.task import State
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
@@ -602,6 +603,23 @@ def test_a_start_at_zero_is_not_negative() -> None:
     assert result.plan is not None, result.search.message
     assert "-0.0" not in result.plan.to_ipc()
     assert_valid(result.plan, "smtplan/generator-linear", "p02")
+
+
+def test_continuous_effects_leave_a_separation() -> None:
+    # generator-linear no tiene procesos y va al motor temporal. Con efectos continuos (HPDL+),
+    # los repostajes, que dependen uno de otro, van separados por ε, como pide VAL; con la
+    # separación 0 de HPDL, el segundo empezaba justo al acabar el primero y VAL no lo admitía.
+    result = solve(
+        *hpdl_plus("generator-linear", "p03"), [PRESETS["gbfs-tff-pref-tb"]], time_limit=60
+    )
+    assert result.plan is not None, result.search.message
+    assert cast(TemporalHTNTask, result.task).epsilon == pytest.approx(0.01)
+    refuels = [s for s in result.plan.steps if s.name == "refuel"]
+    assert all(
+        cast(float, b.time) >= cast(float, a.time) + cast(float, a.duration) + 0.01 - 1e-9
+        for a, b in zip(refuels, refuels[1:], strict=False)
+    )
+    assert_valid(result.plan, "smtplan/generator-linear", "p03")
 
 
 def test_improving_the_plan_shortens_it() -> None:

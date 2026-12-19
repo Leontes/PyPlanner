@@ -1150,7 +1150,8 @@ relajada.
   con `TemporalHTNTask.distinguishing`: los estados se comparan también por las distancias mínimas entre
   los pasos que todavía cuentan. Entonces agotar la cola demuestra que no hay plan. Tiene un
   presupuesto de nodos proporcional al de la primera; si lo agota, se queda la primera respuesta.
-- **Separación.** En HPDL es 0 (`epsilon`), y en PDDL 2.1, 0,01.
+- **Separación.** En HPDL es 0 (`epsilon`), como en SIADEX, y en PDDL 2.1, 0,01. Un dominio con
+  efectos continuos (`#t`), que es HPDL+, usa la de PDDL 2.1, porque VAL la exige.
 - **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente, que
   parte del plan escrito, y con un oráculo que prueba todos los planes pequeños
   (`tests/htn_time.py`).
