@@ -1250,18 +1250,19 @@ que encontrar uno si él lo encuentra; un comprobador independiente, que parte d
 busca instantes para los métodos que cumplan las restricciones de la red.
 
 Comprobado con las jerarquías planas (una tarea que hace cualquier acción y el objetivo en una
-inline final) de las colecciones de PDDL+ del catálogo. En las que tienen procesos o eventos
-(car-nodrag, generator-events) y en generator-nonlinear, que pasa al tiempo discretizado,
-resuelven lo mismo que el motor de PDDL+, con planes válidos para VAL y la misma duración. En
-generator-toricelli se quedan cortas: la búsqueda reposta a trozos.
+inline final) de las colecciones de PDDL+ del catálogo, que escribe el propio catálogo (`translate
+--to hpdl --flat`). En las que tienen procesos o eventos (car-nodrag, generator-events) y en
+generator-nonlinear, que pasa al tiempo discretizado, resuelven lo mismo que el motor de PDDL+, con
+planes válidos para VAL y la misma duración. En generator-toricelli se quedan cortas: la búsqueda
+reposta a trozos.
 
-Con jerarquías que guían (car: acelerar, esperar a mitad de camino, frenar y parar; generator:
-generar y repostar cada depósito una vez), las mismas colecciones se resuelven con muchos
-menos nodos. En car, con planes un 29 % más cortos que los del motor de PDDL+ (la mitad con
-`--improve`); en toricelli, todo, porque una restricción de tiempo de HPDL
-(`(>= ?duration …)`) impide repostar a trozos; y en generator-nonlinear, también los dos
-problemas con el combustible justo, gracias a la tolerancia de las comparaciones (repostando en
-serie, el redondeo dejaba −10⁻⁹ al final).
+Con las jerarquías que guían del catálogo (en `hpdl+/`; car: acelerar, esperar a mitad de camino,
+frenar y parar; generator: generar y repostar cada depósito una vez), las mismas colecciones se
+resuelven con muchos menos nodos. En car, con planes un 29 % más cortos que los del motor de PDDL+
+(la mitad con `--improve`); en toricelli, todo, porque una restricción de tiempo de HPDL (`(>=
+?duration …)`) impide repostar a trozos; y en generator-nonlinear, también los dos problemas con el
+combustible justo, gracias a la tolerancia de las comparaciones (repostando en serie, el redondeo
+dejaba −10⁻⁹ al final).
 
 ## Uso desde la terminal
 

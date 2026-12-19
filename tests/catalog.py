@@ -13,7 +13,10 @@ del catálogo solo llega a PyPlanner al actualizar el submódulo. El análisis s
 memoria, sin la caché del catálogo: no se escribe nada en el submódulo.
 """
 
+import os
+import resource
 import sys
+import tempfile
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -21,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pddldomains import Catalog
+    from pddldomains.catalog import Task
+    from pddldomains.val import ValResult
 
 REPO = Path(__file__).resolve().parent.parent
 #: El submódulo con el catálogo.
@@ -29,6 +34,9 @@ CATALOG_REPO = REPO / "vendor" / "PDDLDomains"
 DATASET_FILE = Path(__file__).resolve().with_name("dataset.toml")
 #: VAL, compilado con ``scripts/build_val.sh``.
 VALIDATE = REPO / "tools" / "bin" / "Validate"
+#: Las colecciones HTN (HDDL) del catálogo: las 38 de las IPC 2020 y 2023, las dos de HDDL 2.1 y
+#: ``propios/satellite-hddl21``. Un test lo comprueba, para que ninguna desaparezca en silencio.
+HTN_COLLECTIONS = 41
 
 
 @dataclass(frozen=True)
@@ -99,6 +107,68 @@ def instances() -> list[Instance]:
 def collection_dir(collection: str) -> Path:
     """El directorio de una colección del catálogo (``ipc-2000/blocks-strips-untyped``)."""
     return catalog().find(collection).path
+
+
+def catalog_task(collection: str, problem: str) -> "Task":
+    """Un problema de una colección del catálogo (``hpdl+/car-nodrag``, ``p01``)."""
+    return catalog().find(collection).task(problem)
+
+
+def base_of(collection: str) -> str:
+    """La colección sobre la que va una colección HPDL+ del catálogo (``[origin] base`` en su
+    ficha): ``smtplan/car-nodrag`` para ``hpdl+/car-nodrag``."""
+    return str(catalog().find(collection).info["origin"]["base"])
+
+
+def translated_problem(
+    collection: str, problem: str, *, parallel: str = "brackets", flat: bool = False
+) -> tuple[str, str]:
+    """Un problema del catálogo traducido a HPDL con su traductor (``translate --to hpdl``): los
+    textos del dominio y del problema. Un problema HDDL, con ``[ ]`` o, con
+    ``parallel="angles"``, ``< >``; uno PDDL (también PDDL+), con ``flat``, con la jerarquía
+    plana: una tarea con un método por acción y el objetivo en una inline al final."""
+    task = catalog_task(collection, problem)
+    from pddldomains.hpdl import HPDLOptions, translate_files
+
+    translation = translate_files(
+        [
+            (
+                task.name,
+                task.domain.name,
+                task.domain.read_text(encoding="utf-8"),
+                task.problem.read_text(encoding="utf-8"),
+            )
+        ],
+        HPDLOptions(parallel=parallel, flat=flat),
+        collection=collection,
+    )
+    domain = task.domain.with_suffix(".hpdl").name
+    return translation.files[domain], translation.files[f"{task.name}.hpdl"]
+
+
+def validate_primitive(plan: str, domain: Path, problem: Path) -> "ValResult":
+    """Valida con VAL (el de ``tools/bin``) la parte primitiva de un plan de HPDL (sus acciones,
+    con su instante y su duración) en un dominio y un problema PDDL, con el validador del
+    catálogo: como ``pddldomains validate --task`` en una colección HPDL+, contra su base."""
+    catalog()  # importa pddldomains del submódulo
+    from pddldomains import val
+
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    memory = 2048 if hard == resource.RLIM_INFINITY else min(2048, hard // 2**20 - 256)
+    with tempfile.TemporaryDirectory(prefix="pyplanner-val-") as temporary:
+        path = Path(temporary) / "plan"
+        path.write_text(plan, encoding="utf-8")
+        previous = os.environ.get(val.ENV_VAR)
+        os.environ[val.ENV_VAR] = str(VALIDATE.parent)  # el VAL de PyPlanner, no el del catálogo
+        try:
+            return val.validate_hpdl(
+                domain, problem, path, base=(domain, problem), memory_mb=memory
+            )
+        finally:
+            if previous is None:
+                del os.environ[val.ENV_VAR]
+            else:
+                os.environ[val.ENV_VAR] = previous
 
 
 @dataclass(frozen=True)

@@ -25,10 +25,10 @@ from pyplanner.loader import load_domain, load_problem
 from pyplanner.names import fold
 from pyplanner.plan import Plan, simulate
 from pyplanner.schema import validate_document
-from pyplanner.search.config import SearchConfig
+from pyplanner.search.config import PRESETS, SearchConfig
 from pyplanner.search.engine import EagerSearch, search
 from pyplanner.search.result import SearchResult, SearchStatus
-from tests.catalog import translated_htn, translated_htn_problems
+from tests.catalog import translated_htn, translated_htn_problems, translated_problem
 from tests.htn_time import Checker, Node, Step, best_makespan
 
 # --- La red -------------------------------------------------------------------------------------
@@ -450,6 +450,19 @@ def test_temporal_hddl_collection() -> None:
     )
     plan = solved(temporal_task(*pair))
     assert plan is not None and checked(*pair, plan)
+
+
+def test_satellite_with_turn_times() -> None:
+    # El problema de satellite de HDDL 2.1 con los tiempos de giro que le faltaban
+    # (propios/satellite-hddl21): solo tiene solución intercalando las cuatro observaciones, con
+    # la red traducida con < >.
+    written = translated_problem("propios/satellite-hddl21", "p01")
+    assert search(temporal_task(*written), PRESETS["gbfs-tff-pref-tb"]).plan is None
+    pair = translated_problem("propios/satellite-hddl21", "p01", parallel="angles")
+    task = temporal_task(*pair)
+    result = search(task, PRESETS["gbfs-tff-pref-tb"])
+    assert result.plan is not None and simulate(task, result.plan) is None
+    assert checked(*pair, Plan.from_indices(task, result.plan))
 
 
 def test_undefined_durations_cannot_be_used() -> None:

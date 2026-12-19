@@ -18,7 +18,12 @@ import pytest
 from pyplanner.errors import PDDLError, UnsupportedFeatureError
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
-from tests.catalog import htn_instances, translated_htn, translated_htn_problems
+from tests.catalog import (
+    HTN_COLLECTIONS,
+    htn_instances,
+    translated_htn,
+    translated_htn_problems,
+)
 
 #: Lo que todavía no carga en la fase 2, por colección: el error y un trozo de su mensaje.
 #:
@@ -50,8 +55,8 @@ def reference_shape(node: Any) -> str:
 
 def test_every_collection_is_translated(translated: tuple[tuple[str, str, str], ...]) -> None:
     collections = {collection for collection, _, _ in translated}
-    assert len(collections) == len({i.collection for i in htn_instances()}) == 40
-    assert sum(1 for _, name, _ in translated if name.startswith("domain")) >= 40
+    assert len(collections) == len({i.collection for i in htn_instances()}) == HTN_COLLECTIONS
+    assert sum(1 for _, name, _ in translated if name.startswith("domain")) >= HTN_COLLECTIONS
 
 
 def test_same_structure_as_the_catalog_reader(translated: tuple[tuple[str, str, str], ...]) -> None:
@@ -126,4 +131,4 @@ def test_phase_two(translated: tuple[tuple[str, str, str], ...]) -> None:
         assert domain.language == problem.language == "hpdl", where
         assert domain.tasks and problem.tasks_goal is not None, where
         loaded += 1
-    assert loaded == 40 - len(KNOWN)
+    assert loaded == HTN_COLLECTIONS - len(KNOWN)

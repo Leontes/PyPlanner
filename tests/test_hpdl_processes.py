@@ -2,14 +2,14 @@
 resuelve con el tiempo discretizado, también con el tiempo de HPDL (en el reloj)."""
 
 import re
-import subprocess
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import pytest
 
 from pyplanner.cli import main
 from pyplanner.errors import SemanticError, UndeclaredRequirementError, UnsupportedFeatureError
+from pyplanner.frontend import read_domain, read_problem
 from pyplanner.grounding.discrete import ACTION_COST
 from pyplanner.grounding.htn import ground_htn
 from pyplanner.grounding.htn_discrete import DiscreteHTNTask
@@ -17,14 +17,21 @@ from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.grounding.task import State
 from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
-from pyplanner.loader.ast import ContinuousEffect, Domain
+from pyplanner.loader.ast import ContinuousEffect, Domain, Problem
 from pyplanner.pddl import parse_pddl
 from pyplanner.plan import Plan
 from pyplanner.planner import solve
 from pyplanner.search.anytime import path_cost
 from pyplanner.search.config import PRESETS
 from pyplanner.search.engine import search
-from tests.catalog import VALIDATE, collection_dir
+from tests.catalog import (
+    VALIDATE,
+    base_of,
+    catalog,
+    catalog_task,
+    translated_problem,
+    validate_primitive,
+)
 from tests.htn_clock import check_times, grid_plan, random_clock_problem
 
 # La bañera (el ejemplo de OCLplus), con una cocina para las durativas.
@@ -490,113 +497,42 @@ def test_a_small_economy() -> None:
     assert task.is_goal(state) and round(total) == 32
 
 
-# --- La jerarquía plana: lo mismo que el motor de PDDL+ ----------------------------------------
+# --- Las jerarquías del catálogo: la plana, lo mismo que el motor de PDDL+; las que guían -------
 
 
-def _sexpr(text: str) -> list[Any]:
-    stack: list[list[Any]] = [[]]
-    for token in re.findall(r"\(|\)|[^\s()]+", re.sub(r";[^\n]*", "", text)):
-        if token == "(":
-            stack.append([])
-        elif token == ")":
-            done = stack.pop()
-            stack[-1].append(done)
-        else:
-            stack[-1].append(token)
-    return cast(list[Any], stack[0][0])
+def flat(collection: str, problem: str) -> tuple[Domain, Problem]:
+    """La jerarquía plana de un problema PDDL+ del catálogo, la de su traductor."""
+    domain_text, problem_text = translated_problem(collection, problem, flat=True)
+    domain = load_domain(parse_hpdl(domain_text))
+    return domain, load_problem(parse_hpdl(problem_text), domain)
 
 
-def _show(node: object) -> str:
-    return "(" + " ".join(map(_show, node)) + ")" if isinstance(node, list) else str(node)
+def hpdl_plus(collection: str, problem: str) -> tuple[Domain, Problem]:
+    """Un problema de una colección HPDL+ del catálogo (``car-nodrag`` es ``hpdl+/car-nodrag``)."""
+    task = catalog_task(f"hpdl+/{collection}", problem)
+    domain = read_domain(task.domain)
+    return domain, read_problem(task.problem, domain)
 
 
-def flat_hierarchy(domain_text: str, problem_text: str) -> tuple[str, str]:
-    """El dominio y el problema PDDL+ con la jerarquía que no restringe nada: una tarea con un
-    método por acción (las durativas, en [ ]) y el objetivo en una inline al final."""
-    renamed = {":numeric-fluents": ":fluents"}
-    dropped = {":duration-inequalities"}
-
-    def requirements(items: list[str]) -> list[str]:
-        return [renamed.get(r, r) for r in items if r not in dropped] + [":htn-expansion"]
-
-    sections, methods = [], ["(:method hecho :precondition () :tasks ())"]
-    for section in _sexpr(domain_text)[2:]:
-        if section[0] == ":requirements":
-            section = [":requirements", *requirements(section[1:])]
-        elif section[0] in (":action", ":durative-action"):
-            variables = [v for v in section[section.index(":parameters") + 1] if v[0] == "?"]
-            call = _show([section[1], *variables])
-            tasks = (
-                f"([ {call} (Resolver) ])"
-                if section[0] == ":durative-action"
-                else (f"({call} (Resolver))")
-            )
-            methods.append(f"(:method con-{section[1]} :precondition () :tasks {tasks})")
-        sections.append(_show(section))
-    name = _sexpr(domain_text)[1][1]
-    task = "(:task Resolver :parameters () " + " ".join(methods) + ")"
-    domain = f"(define (domain {name}) " + " ".join(sections) + f" {task})"
-    problem = _sexpr(problem_text)
-    goal = next(s[1] for s in problem[1:] if s[0] == ":goal")
-    kept = [_show(s) for s in problem[1:] if s[0] != ":metric"]
-    network = f"(:tasks-goal :tasks ((Resolver) (:inline {_show(goal)} ())))"
-    return domain, "(define " + " ".join(kept) + f" {network})"
-
-
-def _validate(domain: Path, problem: Path, plan: Plan, end: float, tmp_path: Path) -> str:
-    """VAL con una acción vacía al final del plan: VAL solo simula hasta el último suceso, y
-    el objetivo se puede cumplir esperando tras la última acción."""
-    text = re.sub(r";[^\n]*", "", domain.read_text(encoding="utf-8"))
-    head, _, _ = text.rpartition(")")
-    marker = "(:action fin-del-plan :parameters () :precondition (and) :effect (and))"
-    (tmp_path / "d.pddl").write_text(head + marker + ")\n", encoding="utf-8")
-    lines = [
-        f"{s.time:.6f}: ({' '.join((s.name, *s.args))})"
-        + ("" if s.duration is None else f" [{s.duration:.6f}]")
-        for s in plan.steps
-    ]
-    last = max(((s.time or 0.0) + (s.duration or 0.0) for s in plan.steps), default=0.0)
-    lines.append(f"{max(end, last + 0.01):.6f}: (fin-del-plan)")
-    (tmp_path / "plan").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    command = [str(VALIDATE), "-t", "0.001", str(tmp_path / "d.pddl"), str(problem)]
-    run = subprocess.run([*command, str(tmp_path / "plan")], capture_output=True, text=True)
-    return run.stdout
+def assert_valid(plan: Plan, collection: str, problem: str) -> None:
+    """La parte primitiva del plan vale para VAL en un problema PDDL+ del catálogo."""
+    if VALIDATE.exists():
+        base = catalog_task(collection, problem)
+        result = validate_primitive(plan.to_ipc(), base.domain, base.problem)
+        assert result.verdict == "valid", result.message
 
 
 @pytest.mark.parametrize("collection", ["smtplan/car-nodrag", "smtplan/generator-events"])
-def test_flat_hierarchies(collection: str, tmp_path: Path) -> None:
-    directory = collection_dir(collection)
-    domain_text, problem_text = flat_hierarchy(
-        (directory / "domain.pddl").read_text(encoding="utf-8"),
-        (directory / "p01.pddl").read_text(encoding="utf-8"),
-    )
-    domain = load_domain(parse_hpdl(domain_text))
-    problem = load_problem(parse_hpdl(problem_text), domain)
-    result = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
+def test_flat_hierarchies(collection: str) -> None:
+    result = solve(*flat(collection, "p01"), [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
     assert result.plan is not None, result.search.message
-    if VALIDATE.exists():
-        task = cast(DiscreteHTNTask, result.task)
-        state: State | None = task.init
-        end = 0.0
-        for index in result.search.plan or ():
-            assert state is not None
-            state, _, elapsed = task.timed_transition(state, task.action_at(index))
-            end += elapsed
-        output = _validate(directory / "domain.pddl", directory / "p01.pddl", result.plan, end,
-                           tmp_path)  # fmt: skip
-        assert "Plan valid" in output, output
+    assert_valid(result.plan, collection, "p01")
 
 
 def test_nonlinear_rates_fall_back_to_discrete_time() -> None:
     # El motor temporal no admite el repostaje (su caudal crece con el tiempo que lleva): como en
     # lo clásico, la tarea pasa al tiempo discretizado, con una nota.
-    directory = collection_dir("smtplan/generator-nonlinear")
-    domain_text, problem_text = flat_hierarchy(
-        (directory / "domain.pddl").read_text(encoding="utf-8"),
-        (directory / "p01.pddl").read_text(encoding="utf-8"),
-    )
-    domain = load_domain(parse_hpdl(domain_text))
-    problem = load_problem(parse_hpdl(problem_text), domain)
+    domain, problem = flat("smtplan/generator-nonlinear", "p01")
     task = HTNTask.from_grounding(ground_htn(domain, problem))
     assert isinstance(task, DiscreteHTNTask)
     assert any("tiempo discretizado" in note for note in task.notes)
@@ -631,33 +567,48 @@ def test_stored_instants_with_continuous_effects_fall_back_to_discrete_time() ->
     assert pasos(plan) == [(0.01, "calentar", 10), (15, "servir", None)]
 
 
-# Una jerarquía que guía en car-nodrag: acelerar, esperar a la mitad del camino, frenar y parar
-# cuando la velocidad llega a 0.
-CONDUCIR = """(:task Conducir :parameters ()
-    (:method m :precondition ()
-      :tasks ((Acelerar) (:inline (>= (d) 15) ()) (Frenar) (:inline (<= (v) 0) ()) (stop))))
-  (:task Acelerar :parameters ()
-    (:method mas :precondition (< (a) (up_limit)) :tasks ((accelerate) (Acelerar)))
-    (:method ya :precondition () :tasks ()))
-  (:task Frenar :parameters ()
-    (:method mas :precondition (> (+ (a) (up_limit)) 0) :tasks ((decelerate) (Frenar)))
-    (:method ya :precondition () :tasks ()))"""
+#: Las colecciones HPDL+ del catálogo: jerarquías que guían, cada una sobre una colección PDDL+.
+HPDL_PLUS = [
+    "car-nodrag",
+    "drones",
+    "generator-events",
+    "generator-linear",
+    "generator-nonlinear",
+    "generator-toricelli",
+    "settlers",
+]
+
+
+def test_the_catalog_has_the_hpdl_plus_collections() -> None:
+    # Si el catálogo añade una, que se resuelva también aquí.
+    assert sorted(c.name for c in catalog() if c.origin == "hpdl+") == HPDL_PLUS
+
+
+@pytest.mark.parametrize("collection", HPDL_PLUS)
+def test_hpdl_plus_collections(collection: str) -> None:
+    # El primer problema de cada una, con un plan cuya parte primitiva vale para VAL en la
+    # colección sobre la que va (``[origin] base`` en su ficha): ``pddldomains validate --task``.
+    result = solve(*hpdl_plus(collection, "p01"), [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
+    assert result.plan is not None, result.search.message
+    assert_valid(result.plan, base_of(f"hpdl+/{collection}"), "p01")
+
+
+def test_a_start_at_zero_is_not_negative() -> None:
+    # En generator-linear (motor temporal), el primer repostaje empezaba en −0, que se escribía
+    # «-0.000» y el validador del catálogo no lo leía.
+    result = solve(
+        *hpdl_plus("generator-linear", "p02"), [PRESETS["gbfs-tff-pref-tb"]], time_limit=60
+    )
+    assert result.plan is not None, result.search.message
+    assert "-0.0" not in result.plan.to_ipc()
+    assert_valid(result.plan, "smtplan/generator-linear", "p02")
 
 
 def test_improving_the_plan_shortens_it() -> None:
-    # El primer plan acelera lo justo; mejorándolo, la búsqueda encuentra planes más cortos
+    # En car (acelerar, esperar a la mitad del camino, frenar y parar cuando la velocidad llega a
+    # 0), el primer plan acelera lo justo; mejorándolo, la búsqueda encuentra planes más cortos
     # (las esperas cuestan lo que avanzan).
-    directory = collection_dir("smtplan/car-nodrag")
-    domain_text, problem_text = flat_hierarchy(
-        (directory / "domain.pddl").read_text(encoding="utf-8"),
-        (directory / "p03.pddl").read_text(encoding="utf-8"),
-    )
-    domain = load_domain(
-        parse_hpdl(domain_text.replace("(:task Resolver", f"{CONDUCIR} (:task Resolver"))
-    )
-    problem = load_problem(
-        parse_hpdl(problem_text.replace("((Resolver) (:inline", "((Conducir) (:inline")), domain
-    )
+    domain, problem = hpdl_plus("car-nodrag", "p03")
     config = [PRESETS["gbfs-tff-pref-tb"]]
     first = solve(domain, problem, config, time_limit=60).plan
     better = solve(domain, problem, config, time_limit=5, improve=True).plan
@@ -666,44 +617,17 @@ def test_improving_the_plan_shortens_it() -> None:
     assert better.makespan < first.makespan - 1
 
 
-# Una jerarquía que guía en generator-nonlinear: generar y, a la vez, repostar de cada depósito,
-# uno detrás de otro.
-GENERAR = """(:task Generar :parameters (?g - generator)
-    (:method m :precondition () :tasks ([ (generate ?g) (Repostar ?g) ])))
-  (:task Repostar :parameters (?g - generator)
-    (:method otro :precondition (available ?t) :tasks ((refuel ?g ?t) (Repostar ?g)))
-    (:method fin :precondition (not (exists (?t - tank) (available ?t))) :tasks ()))"""
-
-
-def test_just_enough_fuel(tmp_path: Path) -> None:
-    # En p03 el combustible da justo (900 y tres repostajes de 33,3 para 1000): repostando en
+def test_just_enough_fuel() -> None:
+    # En generator-nonlinear (generar y, a la vez, repostar de cada depósito, uno detrás de otro),
+    # p03 tiene el combustible justo (900 y tres repostajes de 33,3 para 1000): repostando en
     # serie, el redondeo dejaba −10⁻⁹ al final y rompía la invariante (>= (fuelLevel) 0). Con la
     # tolerancia de las comparaciones, no.
-    directory = collection_dir("smtplan/generator-nonlinear")
-    domain_text, problem_text = flat_hierarchy(
-        (directory / "domain.pddl").read_text(encoding="utf-8"),
-        (directory / "p03.pddl").read_text(encoding="utf-8"),
+    result = solve(
+        *hpdl_plus("generator-nonlinear", "p03"), [PRESETS["gbfs-tff-pref-tb"]], time_limit=60
     )
-    domain = load_domain(
-        parse_hpdl(domain_text.replace("(:task Resolver", f"{GENERAR} (:task Resolver"))
-    )
-    problem = load_problem(
-        parse_hpdl(problem_text.replace("((Resolver) (:inline", "((Generar gen) (:inline")), domain
-    )
-    result = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
     assert result.plan is not None, result.search.message
     assert [s.name for s in result.plan.steps] == ["generate", *["refuel"] * 3]
-    if VALIDATE.exists():
-        task = cast(DiscreteHTNTask, result.task)
-        state: State | None = task.init
-        end = 0.0
-        for index in result.search.plan or ():
-            assert state is not None
-            state, _, elapsed = task.timed_transition(state, task.action_at(index))
-            end += elapsed
-        output = _validate(directory / "domain.pddl", directory / "p03.pddl", result.plan, end,
-                           tmp_path)  # fmt: skip
-        assert "Plan valid" in output, output
+    assert_valid(result.plan, "smtplan/generator-nonlinear", "p03")
 
 
 def test_the_cost_of_a_plan_counts_the_waits() -> None:

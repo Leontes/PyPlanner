@@ -31,7 +31,7 @@ from pyplanner.loader.ast import (
     TypeTest,
     VariableValue,
 )
-from tests.catalog import translated_htn, translated_htn_problems
+from tests.catalog import HTN_COLLECTIONS, translated_htn, translated_htn_problems
 from tests.test_hpdl_corpus import KNOWN, load_pair
 
 DOMAIN = """
@@ -358,7 +358,7 @@ def test_catalog_collections() -> None:
         assert grounding.methods.get(grounding.root), where
         assert grounding.primitive, where
         grounded += 1
-    assert grounded == 40 - len(KNOWN) - len(TOO_BIG)
+    assert grounded == HTN_COLLECTIONS - len(KNOWN) - len(TOO_BIG)
 
 
 CAMINO = """

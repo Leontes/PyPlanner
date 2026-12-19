@@ -525,3 +525,16 @@ the catalog's HPDL reader (`tests/test_hpdl_corpus.py`) and ground it
 By default, the translator writes HDDL's partial order as `[ ]`, which in HPDL is the written
 order. Some partial-order problems only have a solution with another order: to solve them as
 in HDDL, translate with `< >` (the translator's `parallel` option, `angles`).
+
+The collections in HPDL+ are in `hpdl+/`: hierarchies that guide, written by hand on SMTPlan's
+PDDL+ collections (car-nodrag and the four generator ones) and on two own ones,
+`propios/drones` and `propios/settlers`. The card of each says which collection it is built on
+(`[origin] base`). The tests solve the first problem of each and validate the primitive part of
+the plan with VAL against its base, with the catalog's validator, like
+`pddldomains validate --task` (`tests/test_hpdl_processes.py`). The catalog's `hpdl+` dataset
+groups them with the flat hierarchies of their bases, to compare them.
+
+The catalog also writes the flat hierarchy of a PDDL+ domain (`translate --to hpdl --flat`: a
+task with one method per action and the goal in a final inline), which the tests use to compare
+with the PDDL+ engine, and translates HPDL+ to HDDL+, HDDL with the processes and events of PDDL+
+(`translate --to hddl`).

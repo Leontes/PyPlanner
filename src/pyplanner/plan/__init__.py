@@ -324,8 +324,9 @@ def _number(value: float) -> int | float:
 
 
 def _clean(value: float) -> float:
-    """Quita el ruido de coma flotante de los tiempos (sumas de ε)."""
-    return round(value, 6)
+    """Quita el ruido de coma flotante de los tiempos (sumas de ε), también el signo de un
+    −0, que se escribiría ``-0.000``."""
+    return round(value, 6) + 0.0
 
 
 __all__ = ["Plan", "PlanStep", "simulate"]

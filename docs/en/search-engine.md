@@ -1239,17 +1239,17 @@ oracle does; an independent checker, which starts from the written plan, looks f
 the methods that satisfy the constraints of the network.
 
 Checked with the flat hierarchies (a task that does any action and the goal in a final inline) of
-the catalog's PDDL+ collections. In those with processes or events (car-nodrag, generator-events)
-and in generator-nonlinear, which goes to discretized time, they solve the same as the PDDL+
-engine, with plans that VAL accepts and the same duration. In generator-toricelli they fall
-short: the search refuels in pieces.
+the catalog's PDDL+ collections, which the catalog itself writes (`translate --to hpdl --flat`). In
+those with processes or events (car-nodrag, generator-events) and in generator-nonlinear, which goes
+to discretized time, they solve the same as the PDDL+ engine, with plans that VAL accepts and the
+same duration. In generator-toricelli they fall short: the search refuels in pieces.
 
-With hierarchies that guide (car: accelerate, wait until halfway, brake and stop; generator:
-generate and refuel from each tank once), the same collections are solved with far fewer
-nodes. In car, with plans 29% shorter than those of the PDDL+ engine (half with `--improve`);
-in toricelli, all of them, because an HPDL time constraint (`(>= ?duration …)`) prevents
-refuelling in pieces; and in generator-nonlinear, also the two problems with just enough fuel,
-thanks to the tolerance of comparisons (refuelling in sequence, rounding left −10⁻⁹ at the
+With the catalog's hierarchies that guide (in `hpdl+/`; car: accelerate, wait until halfway, brake
+and stop; generator: generate and refuel from each tank once), the same collections are solved with
+far fewer nodes. In car, with plans 29% shorter than those of the PDDL+ engine (half with
+`--improve`); in toricelli, all of them, because an HPDL time constraint (`(>= ?duration …)`)
+prevents refuelling in pieces; and in generator-nonlinear, also the two problems with just enough
+fuel, thanks to the tolerance of comparisons (refuelling in sequence, rounding left −10⁻⁹ at the
 end).
 
 ## Command-line usage

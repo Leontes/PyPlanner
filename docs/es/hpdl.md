@@ -526,3 +526,16 @@ El traductor escribe por defecto el orden parcial de HDDL como `[ ]`, que en HPD
 escrito. Algunos problemas de orden parcial solo tienen solución con otro orden: para
 resolverlos como en HDDL hay que traducir con `< >` (la opción `parallel` del traductor,
 `angles`).
+
+Las colecciones en HPDL+ están en `hpdl+/`: jerarquías que guían, escritas a mano sobre las
+colecciones PDDL+ de SMTPlan (car-nodrag y las cuatro de generator) y sobre dos propias,
+`propios/drones` y `propios/settlers`. La ficha de cada una dice sobre qué colección va
+(`[origin] base`). Los tests resuelven el primer problema de cada una y validan con VAL la parte
+primitiva del plan contra su base, con el validador del catálogo, como
+`pddldomains validate --task` (`tests/test_hpdl_processes.py`). El dataset `hpdl+` del catálogo
+las reúne con las jerarquías planas de sus bases, para compararlas.
+
+El catálogo también escribe la jerarquía plana de un dominio PDDL+ (`translate --to hpdl
+--flat`: una tarea con un método por acción y el objetivo en una inline al final), que los tests
+usan para comparar con el motor de PDDL+, y traduce HPDL+ a HDDL+, HDDL con los procesos y los
+eventos de PDDL+ (`translate --to hddl`).
