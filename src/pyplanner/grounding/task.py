@@ -482,6 +482,13 @@ class GroundTask:
         con tiempo (:mod:`pyplanner.grounding.htn_temporal`)."""
         return None
 
+    def widened(self) -> "GroundTask | None":
+        """La misma tarea con más formas de avanzar, para repetir una búsqueda que ha agotado la
+        cola sin plan sin demostrar que no lo hay, o ``None`` si no la hay. La da la tarea
+        jerárquica con procesos (:mod:`pyplanner.grounding.htn_discrete`). Sus pasos son los
+        mismos, pero no siempre su efecto: un plan suyo se reconstruye con ella."""
+        return None
+
     def unsolvability_caveat(self, lost_paths: bool) -> str | None:
         """Por qué una búsqueda que agota la cola no demuestra que no haya plan (``None``:
         sí lo demuestra). ``lost_paths``: si la búsqueda ha descartado estados repetidos

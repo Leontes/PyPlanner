@@ -66,6 +66,10 @@ class SearchResult:
             que no hay plan (``None``: no se ha demostrado nada).
         interrupted: la búsqueda se detuvo antes de terminar (límite o parada externa) y
             el plan es el mejor que llevaba (su incumbente).
+        widened: el plan es de la tarea ampliada (:meth:`GroundTask.widened
+            <pyplanner.grounding.task.GroundTask.widened>`), la de la segunda pasada de una
+            búsqueda que agotó la cola: se reconstruye y se comprueba con ella (ver
+            :func:`pyplanner.search.engine.planned_task`).
     """
 
     status: SearchStatus
@@ -76,6 +80,7 @@ class SearchResult:
     message: str = ""
     lower_bound: float | None = None
     interrupted: bool = False
+    widened: bool = False
 
     @property
     def solved(self) -> bool:

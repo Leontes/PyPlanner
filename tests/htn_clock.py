@@ -74,19 +74,24 @@ DOMAIN = """
 PRIMITIVES = ("abrir", "cerrar", "servir", "calentar")
 
 
-def random_clock_problem(seed: int) -> tuple[str, str]:
+def random_clock_problem(seed: int, constraints: bool = True) -> tuple[str, str]:
     """Un dominio con un proceso que llena mientras está abierto, un evento que lo cierra al
     rebosar, tres acciones y una durativa, y dos tareas compuestas (``A`` usa ``B``). Las redes
     llevan restricciones de tiempo, tareas inmediatas, inlines que esperan y bloques ``[ ]``; ``A``
     puede guardar su inicio en ``(m)`` y ``calentar`` guarda su fin en ``(n)``. El estado inicial
     puede tener un literal temporizado. El ritmo es 1 y los umbrales enteros, para que la rejilla
-    de 1 del oráculo no cruce un umbral que el tiempo exacto no cruza."""
+    de 1 del oráculo no cruce un umbral que el tiempo exacto no cruza.
+
+    Sin ``constraints``, sin las restricciones de tiempo: sin ellas, la búsqueda espera de otra
+    forma (ver :meth:`DiscreteHTNTask._watched_conditions`)."""
     r = random.Random(seed)
     b_methods = " ".join(
-        f"(:method b{k} :precondition () :tasks {_network_b(r)})" for k in range(r.choice([1, 2]))
+        f"(:method b{k} :precondition () :tasks {_network_b(r, constraints)})"
+        for k in range(r.choice([1, 2]))
     )
     a_methods = " ".join(
-        f"(:method a{k} :precondition () :tasks {_network_a(r)})" for k in range(r.choice([1, 2]))
+        f"(:method a{k} :precondition () :tasks {_network_a(r, constraints)})"
+        for k in range(r.choice([1, 2]))
     )
     tasks = f"(:task A :parameters () {a_methods}) (:task B :parameters () {b_methods})"
     domain = (
@@ -94,10 +99,10 @@ def random_clock_problem(seed: int) -> tuple[str, str]:
         .replace("DURATION", str(r.choice([2, 3, 5])))
         .replace("TASKS", tasks)
     )
-    goal = [_call(r, "A", True)]
+    goal = [_call(r, "A", True, constraints=constraints)]
     if r.random() < 0.5:
         name = r.choice(["servir", "B"])
-        goal.append(_call(r, name, name == "B"))
+        goal.append(_call(r, name, name == "B", constraints=constraints))
     if r.random() < 0.3:
         goal.insert(
             0, r.choice(["(:inline (luz) ())", f"(:inline (>= (nivel) {r.randint(1, 4)}) ())"])
@@ -111,12 +116,12 @@ def random_clock_problem(seed: int) -> tuple[str, str]:
     return domain, problem
 
 
-def _network_b(r: random.Random) -> str:
+def _network_b(r: random.Random, constraints: bool) -> str:
     names = r.sample(PRIMITIVES, r.choice([1, 2]))
-    return "(" + " ".join(_call(r, name, False) for name in names) + ")"
+    return "(" + " ".join(_call(r, name, False, constraints=constraints) for name in names) + ")"
 
 
-def _network_a(r: random.Random) -> str:
+def _network_a(r: random.Random, constraints: bool) -> str:
     pool: list[str] = r.sample(PRIMITIVES, r.choice([1, 2, 3]))
     if r.random() < 0.7:
         pool.append("B")
@@ -151,14 +156,23 @@ def _network_a(r: random.Random) -> str:
             items.append(f"(! ({name}))")
             previous = name
         else:
-            call = _call(r, name, name == "B", stored)
+            call = _call(r, name, name == "B", stored, constraints)
             items.append(call)
             previous = name if call == f"({name})" else ""
         k += 1
     return "(" + " ".join(items) + ")"
 
 
-def _call(r: random.Random, name: str, compound: bool, stored: bool = False) -> str:
+def _call(
+    r: random.Random, name: str, compound: bool, stored: bool = False, constraints: bool = True
+) -> str:
+    """La llamada a una tarea con restricciones de tiempo al azar o, sin ``constraints``, sin
+    ellas (los números al azar se sacan igual)."""
+    call = _constrained(r, name, compound, stored)
+    return call if constraints else f"({name})"
+
+
+def _constrained(r: random.Random, name: str, compound: bool, stored: bool) -> str:
     constraints = []
     for _ in range(r.choice([0, 0, 1, 1, 2])):
         options = ["start>=", "start<=", "end<=", "end>="]

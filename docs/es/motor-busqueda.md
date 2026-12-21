@@ -1209,8 +1209,17 @@ lleva la red pendiente y el estado del motor discretizado.
   de la red, no solo las elegibles, y también se ofrece la espera de δ. Con un plazo, hay que
   actuar en cuanto lo de detrás se pueda hacer, y a veces retrasar algo un poco (que un evento
   llegue después) sin un instante que lo marque. Sin restricciones, no: multiplicaría los estados
-  (por 20 en una jerarquía de prueba). A cambio, si un evento cierra algo que necesita una tarea
-  de detrás antes de que la red llegue a ella, ese plan se pierde.
+  (por 20 en una jerarquía de prueba). A cambio, mirando solo lo elegible se pierden los planes
+  que tienen que esperar, antes de una acción, a algo que pide una tarea de detrás: en
+  `((abrir) (cerrar) (:inline (>= (nivel) 1) ()))`, cerrar no tiene nada que esperar, y cerrar
+  enseguida deja la inline sin cumplir.
+- **Segunda pasada con la tarea ampliada.** Por eso, si la búsqueda agota la cola sin plan, se
+  repite con la tarea ampliada (`DiscreteHTNTask.widened`), que espera como con restricciones:
+  toda la red y δ. Tiene el mismo presupuesto que la segunda pasada del motor temporal. Donde la
+  primera encuentra plan, nada cambia. Los pasos son los mismos, pero la espera hasta el
+  siguiente cambio no llega siempre al mismo instante: el plan se reconstruye y se comprueba con
+  la tarea ampliada (`SearchResult.widened`, `planned_task`). Con el oráculo, en problemas al
+  azar sin restricciones, ya no se pierde ninguno (`tests/test_hpdl_processes.py`).
 - **Cada paso.**
   - Una acción, el inicio o el fin de una durativa, o una inline con efectos: sus efectos, los
     eventos en cascada, las invariantes y ε.

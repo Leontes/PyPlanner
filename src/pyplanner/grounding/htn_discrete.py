@@ -101,6 +101,8 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         instance_of: la acción durativa instanciada de cada tarea primitiva durativa.
         start_point: la variable del ``?start`` de las inlines (-1 si no se guarda): el instante
             del método de su tarea compuesta, que la red lleva como un valor capturado.
+        wide: las esperas de la tarea ampliada (:meth:`widened`): las de una con restricciones de
+            tiempo, aunque no las tenga.
     """
 
     ends: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -108,6 +110,7 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
     timings: tuple[tuple[GroundTimeConstraint, ...], ...] = ()
     instance_of: Mapping[TaskKey, int] = field(default_factory=dict)
     start_point: int = -1
+    wide: bool = False
 
     # --- Pasos ------------------------------------------------------------------------------
 
@@ -329,8 +332,21 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         if self.may_wait(state):
             yield self.jump
             active = self._active(state)
-            if (active and not self._flow(active).exact) or self.timings:
+            if (active and not self._flow(active).exact) or self._waits_widely:
                 yield self.wait
+
+    @property
+    def _waits_widely(self) -> bool:
+        """Si ``_wait-until`` mira toda la red y se ofrece la espera de δ: con restricciones de
+        tiempo, y en la tarea ampliada (ver :meth:`_watched_conditions`)."""
+        return bool(self.timings) or self.wide
+
+    def widened(self) -> "DiscreteHTNTask | None":
+        """Sin restricciones de tiempo, la misma tarea con las esperas de cuando las hay:
+        ``_wait-until`` mira toda la red y se ofrece la espera de δ (ver
+        :meth:`_watched_conditions`). La búsqueda la usa si agota la cola sin plan (ver
+        :func:`pyplanner.search.engine.search`). ``None`` si ya espera así."""
+        return None if self._waits_widely else replace(self, wide=True)
 
     def _watched_conditions(self, state: State) -> set[int]:
         """Las condiciones en las que se fija ``_wait-until``: las de los pasos a los que puede
@@ -343,8 +359,11 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         esperar hasta poder parar el coche antes de elegir pararlo). Con restricciones de tiempo,
         desde todas sus tareas: hay que actuar en cuanto lo de detrás se pueda hacer, porque
         esperar de más puede pasarse de un plazo. Sin ellas, mirar toda la red multiplica los
-        estados; a cambio, si un evento cierra antes algo que necesita lo de detrás, se pierde
-        ese plan."""
+        estados, y se miran solo las elegibles; a cambio, se pierden los planes que tienen que
+        esperar, antes de una acción, a algo que pide lo de detrás (abrir, esperar a que el
+        nivel llegue a 1 y cerrar, si una inline posterior lo pide). Por eso, si la búsqueda
+        agota la cola sin plan, se repite con la tarea ampliada (:meth:`widened`), que mira toda
+        la red."""
         assert isinstance(state, HTNState)
         conditions, variables, _ = self._jump_watch
         by_action, events = self._watched_by_action
@@ -352,7 +371,9 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         groups = list(events)
         actions: set[int] = set()
         watched = (
-            leaves(state.network) if self.timings else (leaf for _, leaf in eligible(state.network))
+            leaves(state.network)
+            if self._waits_widely
+            else (leaf for _, leaf in eligible(state.network))
         )
         for leaf in watched:
             if isinstance(leaf, GroundTaskLeaf) and not isinstance(leaf, GroundRunningLeaf):

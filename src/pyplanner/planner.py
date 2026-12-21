@@ -27,6 +27,7 @@ from pyplanner.plan import Plan, simulate
 from pyplanner.portfolio import PortfolioResult, run_portfolio
 from pyplanner.search import SearchConfig, SearchResult, SearchStatus, search
 from pyplanner.search.anytime import search_anytime
+from pyplanner.search.engine import planned_task
 from pyplanner.search.memory import available_memory_mb
 
 #: Fracción de la memoria disponible que usa el planificador si no se le da un límite.
@@ -151,6 +152,7 @@ def solve(
         time_limit = DEFAULT_ANYTIME_LIMIT
     deadline = None if time_limit is None else time.perf_counter() + time_limit
     result, portfolio = _search(task, configs, time_limit, anytime)
+    task = planned_task(task, result)  # la ampliada, si el plan es suyo
     notes: list[str] = []
     refinements = 0
     while result.solved and isinstance(task, DiscreteTask):
@@ -176,6 +178,7 @@ def solve(
         )
         task = grounded(task.delta / 2)
         result, portfolio = _search(task, configs, remaining, anytime)
+        task = planned_task(task, result)
     if notes:
         task = replace(task, notes=(*task.notes, *notes))
 

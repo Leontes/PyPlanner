@@ -1,6 +1,7 @@
 """Procesos y eventos de PDDL+ en HPDL: se leen, se comprueban y la búsqueda jerárquica los
 resuelve con el tiempo discretizado, también con el tiempo de HPDL (en el reloj)."""
 
+import random
 import re
 from pathlib import Path
 from typing import cast
@@ -24,7 +25,7 @@ from pyplanner.plan import Plan
 from pyplanner.planner import solve
 from pyplanner.search.anytime import path_cost
 from pyplanner.search.config import PRESETS
-from pyplanner.search.engine import search
+from pyplanner.search.engine import planned_task, search
 from tests.catalog import (
     VALIDATE,
     base_of,
@@ -159,7 +160,12 @@ VIGILAR = "(:task Vigilar :parameters () (:method bajo :precondition (< (nivel) 
 
 
 def resuelve(
-    red: str, tareas: str = "", init: str = "", goal: str = "", texto: str = BANERA
+    red: str,
+    tareas: str = "",
+    init: str = "",
+    goal: str = "",
+    texto: str = BANERA,
+    improve: bool = False,
 ) -> Plan | None:
     if "(at " in init or "between" in init:
         texto = texto.replace(":time", ":time :timed-initial-literals")
@@ -173,7 +179,8 @@ def resuelve(
         ),
         domain,
     )
-    return solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60).plan
+    config = [PRESETS["gbfs-tff-pref-tb"]]
+    return solve(domain, problem, config, time_limit=2 if improve else 60, improve=improve).plan
 
 
 def pasos(plan: Plan | None) -> list[tuple[float, str, float | None]] | None:
@@ -442,6 +449,24 @@ def test_waits_go_to_what_the_network_needs() -> None:
     assert not [a for a in quieta.applicable(quieta.init) if "wait" in a.name]
 
 
+def test_waiting_for_what_a_later_task_needs() -> None:
+    # Sin restricciones de tiempo, la espera mira solo lo elegible: tras abrir, cerrar no tiene
+    # nada que esperar y la búsqueda cerraba enseguida, con lo que la inline de detrás ya no se
+    # cumplía. Al agotar la cola, se repite con la tarea ampliada, que mira toda la red.
+    red = "((abrir) (cerrar) (:inline (>= (nivel) 1) ()))"
+    assert pasos(resuelve(red)) == [(0, "abrir", None), (1, "cerrar", None)]
+    assert pasos(resuelve(red, improve=True)) == [(0, "abrir", None), (1, "cerrar", None)]
+    task = tarea_banera(red)
+    result = search(task, PRESETS["gbfs-tff-pref-tb"])
+    assert result.plan is not None and result.widened
+    # El plan es de la tarea ampliada: se reconstruye y se comprueba con ella.
+    wide = planned_task(task, result)
+    assert isinstance(wide, DiscreteHTNTask) and wide.wide and wide.widened() is None
+    assert wide.check(result.plan, wide.delta / 10) is None
+    # Con restricciones de tiempo ya espera así: no hay tarea ampliada.
+    assert tarea_banera("((abrir) ((<= ?start 100) (cerrar)))").widened() is None
+
+
 TALLER = """
 (define (domain taller)
   (:requirements :typing :fluents :htn-expansion :durative-actions :time
@@ -700,7 +725,77 @@ def test_random_plans_on_the_clock_are_valid_and_none_is_missed() -> None:
             assert result.plan is not None, seed
             found += 1
         if result.plan is not None:
-            plan = Plan.from_indices(task, result.plan)
+            searched = cast(DiscreteHTNTask, planned_task(task, result))
+            plan = Plan.from_indices(searched, result.plan)
             assert check_times(domain, problem, plan) is None, seed
-            assert task.check(result.plan, task.delta / 10) is None, seed
+            assert searched.check(result.plan, task.delta / 10) is None, seed
     assert found >= SEEDS // 8
+
+
+#: Problemas al azar sin restricciones de tiempo (rápidos: unos 75 por segundo).
+SEEDS_WITHOUT_CONSTRAINTS = 400
+
+
+def dos_magnitudes(seed: int) -> tuple[str, str]:
+    """La bañera con una red al azar, sin restricciones de tiempo: acciones, bloques ``[ ]`` de
+    dos e inlines que esperan al nivel, a la temperatura o a los dos. Las acciones se pueden
+    repetir en la red."""
+    r = random.Random(seed)
+    pool = ["abrir", "cerrar", "servir", "calentar"]
+
+    def inline() -> str:
+        k = r.random()
+        if k < 0.35:
+            return f"(:inline (>= (nivel) {r.randint(1, 7)}) ())"
+        if k < 0.55:
+            return f"(:inline (>= (temp) {r.randint(22, 38)}) ())"
+        nivel = r.randint(1, 6)
+        return f"(:inline (and (>= (nivel) {nivel}) (>= (temp) {r.randint(22, 38)})) ())"
+
+    items = []
+    for _ in range(r.randint(2, 4)):
+        k = r.random()
+        if k < 0.35:
+            a, b = r.sample(pool, 2)
+            items.append(f"[ ({a}) ({b}) ]")
+        elif k < 0.65:
+            items.append(f"({r.choice(pool)})")
+        else:
+            items.append(inline())
+    problem = (
+        "(define (problem uno) (:domain banera)"
+        " (:init (= (nivel) 0) (= (temp) 20) (= (inicio) 0))"
+        f" (:tasks-goal :tasks ({' '.join(items)})))"
+    )
+    return BANERA.replace("TAREAS", ""), problem
+
+
+@pytest.mark.parametrize("generator", ["reloj", "dos magnitudes"])
+def test_random_plans_without_time_constraints_none_is_missed(generator: str) -> None:
+    # Sin restricciones, la espera mira solo lo elegible, y se perdían planes (abrir, esperar y
+    # cerrar para algo que pide una inline posterior): la segunda pasada, con la tarea ampliada,
+    # los recupera. El comprobador de la red no admite acciones repetidas en una red: en las de
+    # dos magnitudes, solo el mundo con un paso menor.
+    found = widened = 0
+    for seed in range(SEEDS_WITHOUT_CONSTRAINTS):
+        if generator == "reloj":
+            domain_text, problem_text = random_clock_problem(seed, constraints=False)
+        else:
+            domain_text, problem_text = dos_magnitudes(seed)
+        domain = load_domain(parse_hpdl(domain_text))
+        problem = load_problem(parse_hpdl(problem_text), domain)
+        task = HTNTask.from_grounding(ground_htn(domain, problem))
+        assert isinstance(task, DiscreteHTNTask) and not task.timings
+        oracle = grid_plan(task, 1.0, 30.0)
+        result = search(task, PRESETS["gbfs-tff-pref-tb"])
+        if oracle is not None:
+            assert result.plan is not None, seed
+            found += 1
+        if result.plan is not None:
+            searched = cast(DiscreteHTNTask, planned_task(task, result))
+            widened += result.widened
+            if generator == "reloj":
+                plan = Plan.from_indices(searched, result.plan)
+                assert check_times(domain, problem, plan) is None, seed
+            assert searched.check(result.plan, task.delta / 10) is None, seed
+    assert found >= SEEDS_WITHOUT_CONSTRAINTS // 8 and widened > 0

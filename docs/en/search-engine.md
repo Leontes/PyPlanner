@@ -1198,8 +1198,17 @@ carries the pending network and the state of the discretized engine.
   not only the eligible ones, and the δ wait is offered too. With a deadline, it has to act as
   soon as what comes later can be done, and sometimes delay something a little (so that an event
   comes later) with no instant marking it. Without constraints, it does not: it would multiply the
-  states (by 20 in a test hierarchy). In exchange, if an event closes something that a later task
-  needs before the network reaches it, that plan is lost.
+  states (by 20 in a test hierarchy). In exchange, looking only at the eligible tasks loses the
+  plans that have to wait, before an action, for something a later task asks for: in
+  `((abrir) (cerrar) (:inline (>= (nivel) 1) ()))`, cerrar has nothing to wait for, and closing
+  right away leaves the inline unsatisfied.
+- **Second pass with the widened task.** So, if the search exhausts the queue without a plan, it
+  starts again with the widened task (`DiscreteHTNTask.widened`), which waits as with
+  constraints: the whole network and δ. It has the same budget as the second pass of the temporal
+  engine. Where the first pass finds a plan, nothing changes. The steps are the same, but the wait
+  until the next change does not always reach the same instant: the plan is rebuilt and checked
+  with the widened task (`SearchResult.widened`, `planned_task`). With the oracle, on random
+  problems without constraints, none is lost any more (`tests/test_hpdl_processes.py`).
 - **Each step.**
   - An action, the start or end of a durative one, or an inline with effects: its effects, the
     events in cascade, the invariants and ε.

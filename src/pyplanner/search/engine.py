@@ -50,7 +50,9 @@ y en una tarea temporal dos estados iguales con distinta línea temporal son el 
 quizá cumplía unos plazos que el otro no cumple. En las tareas jerárquicas con tiempo, la
 búsqueda se repite entonces con los estados distinguidos también por su línea temporal
 (:meth:`~pyplanner.grounding.task.GroundTask.distinguishing`), y agotar la cola vuelve a ser una
-demostración.
+demostración. En las jerárquicas con procesos, la búsqueda se repite con la tarea ampliada
+(:meth:`~pyplanner.grounding.task.GroundTask.widened`), que tiene más formas de esperar; su plan
+se reconstruye con ella (:func:`planned_task`).
 
 **Penalizaciones.** Con preferencias, el paso que incumple una restricción-preferencia
 cuesta además su peso (ver :mod:`pyplanner.grounding.preferences`): g lo incluye.
@@ -104,8 +106,8 @@ _Group = tuple[tuple[float, ...], float, int, tuple[int, ...], int]
 BOUND_TOLERANCE = 1e-9
 
 
-#: Cuántos nodos expande como mucho la segunda pasada de una tarea jerárquica con tiempo (ver
-#: :func:`search`): un mínimo y, además, tantas veces los de la primera.
+#: Cuántos nodos expande como mucho la segunda pasada de una tarea jerárquica con tiempo o con
+#: procesos (ver :func:`search`): un mínimo y, además, tantas veces los de la primera.
 SECOND_PASS_MINIMUM = 2_000
 SECOND_PASS_FACTOR = 10
 
@@ -149,10 +151,18 @@ def search(
         engine = engine_class(task, config, heuristic, stop, bound, on_plan)
         result = engine.run()
         exact = task.distinguishing() if engine.lost_everything(result) else None
+        widened = False
+        if exact is None and engine.exhausted_unproven(result):
+            exact = task.widened()
+            widened = exact is not None
         if exact is None:
             return result
-        # Ha agotado la cola tras descartar estados repetidos: otra vez, sin perder ninguno, pero
-        # sin alargar mucho la respuesta si no hay plan y hay muchas líneas temporales distintas.
+        # Ha agotado la cola tras descartar estados repetidos, o sin demostrar que no hay plan:
+        # otra vez, sin perder ninguno o con la tarea ampliada, pero sin alargar mucho la
+        # respuesta si no hay plan y hay muchas líneas temporales o esperas distintas.
+        if widened and on_plan is not None:
+            reported = on_plan
+            on_plan = lambda found: reported(replace(found, widened=True))  # noqa: E731
         first = result.statistics
         budget = SECOND_PASS_MINIMUM + SECOND_PASS_FACTOR * first.expanded
         if config.max_expansions is not None:
@@ -165,7 +175,7 @@ def search(
         again.statistics.time += first.time
         if again.status is SearchStatus.LIMIT_REACHED:
             return replace(result, statistics=again.statistics)  # no la ha mejorado
-        return again
+        return replace(again, widened=True) if widened else again
     except MemoryError:
         pass  # el resultado se crea fuera: la traza retiene la memoria de la búsqueda
     except SystemError:
@@ -179,6 +189,16 @@ def search(
         config_name=config.name,
         message="límite de memoria: se ha agotado la memoria permitida (límite duro)",
     )
+
+
+def planned_task(task: GroundTask, result: SearchResult) -> GroundTask:
+    """La tarea con la que se reconstruye y se comprueba el plan de ``result``: ``task`` o, si el
+    plan salió de la segunda pasada con la tarea ampliada, esa (ver :func:`search`)."""
+    if not result.widened:
+        return task
+    wide = task.widened()
+    assert wide is not None, "el plan es de una tarea ampliada que esta no tiene"
+    return wide
 
 
 class _TypeBuckets:
@@ -539,6 +559,11 @@ class _BestFirstSearch:
     def lost_everything(self, result: SearchResult) -> bool:
         """``True`` si ha terminado sin plan solo porque ha descartado estados repetidos."""
         return result.status is SearchStatus.FAILED and self.lost_paths and not self.stats.pruned
+
+    def exhausted_unproven(self, result: SearchResult) -> bool:
+        """``True`` si ha agotado la cola sin plan y sin demostrar que no lo hay (ver
+        :meth:`exhausted`), y sin podar estados."""
+        return result.status is SearchStatus.FAILED and not self.stats.pruned
 
     def exhausted(self) -> SearchResult:
         """La cola se ha agotado. Si no se ha perdido nada por el camino, no hay plan

@@ -37,7 +37,7 @@ from pyplanner.grounding import GroundTask
 from pyplanner.grounding.preferences import final_state
 from pyplanner.heuristics import TENSOR_HEURISTICS, Heuristic, create_heuristic
 from pyplanner.search.config import SearchConfig
-from pyplanner.search.engine import BOUND_TOLERANCE, search
+from pyplanner.search.engine import BOUND_TOLERANCE, planned_task, search
 from pyplanner.search.result import SearchResult, SearchStatistics, SearchStatus, StopSignal
 
 #: Pesos de las búsquedas WA* que siguen a la primera.
@@ -131,7 +131,7 @@ def search_anytime(
         if best is not None and best.cost is not None and result.cost >= best.cost:
             return
         best = result
-        qualities.append(_quality(task, result.plan, result.cost))
+        qualities.append(_quality(planned_task(task, result), result.plan, result.cost))
         if on_plan is not None:
             on_plan(result)
         if shared_bound is not None:
@@ -168,7 +168,7 @@ def search_anytime(
         if last.solved:
             assert last.plan is not None
             if first:
-                last = replace(last, cost=path_cost(task, last.plan))
+                last = replace(last, cost=path_cost(planned_task(task, last), last.plan))
             improved(last)
         if last.lower_bound is not None:
             lower_bound = last.lower_bound  # búsqueda exhaustiva: no hay plan mejor
@@ -215,6 +215,7 @@ def search_anytime(
         statistics,
         best.config_name,
         lower_bound=lower_bound,
+        widened=best.widened,
     )
     progress = " → ".join(f"{q:g}" for q in qualities)
     result.message = f"anytime: {len(qualities)} plan(es), calidad {progress}" + (
