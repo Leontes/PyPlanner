@@ -3,10 +3,11 @@
 [English](../en/tests.md) · **Español**
 
 Los tests resuelven un conjunto de problemas que cubre todo el lenguaje que acepta el
-planificador, de STRIPS a PDDL+, y validan cada plan con
+planificador, de STRIPS a PDDL+ y HPDL, y validan cada plan con
 [VAL](https://github.com/KCL-Planning/VAL). Los problemas salen del catálogo
 [PDDLDomains](https://github.com/Leontes/PDDLDomains), que está en el submódulo
-`vendor/PDDLDomains`, fijado en un commit.
+`vendor/PDDLDomains`, fijado en un commit, y, en las pruebas jerárquicas, también de problemas
+generados al azar (ver [Las pruebas jerárquicas](#las-pruebas-jerárquicas)).
 
 ## El dataset
 
@@ -52,6 +53,37 @@ Los identificadores de pytest son `<grupo>/<problema>`, por ejemplo
 Para añadir problemas basta con ampliar `problems` o `collections` en
 `tests/dataset.toml`.
 
+## Las pruebas jerárquicas
+
+Las de HPDL ([HPDL](hpdl.md)) salen también del catálogo, que traduce sus colecciones HTN a HPDL,
+y de problemas generados al azar:
+
+- **Las colecciones HTN** de las IPC 2020 y 2023 y de HDDL 2.1, del dataset `htn-smoke-test` del
+  catálogo (el problema más pequeño de cada colección), traducidas a HPDL con su traductor.
+  `test_hpdl_corpus.py` las lee con las dos fases y compara la estructura con el lector de HPDL
+  del catálogo; `test_htn_grounding.py` las instancia, y `test_htn_temporal.py` resuelve
+  transport, de HDDL 2.1, y satellite, con los tiempos de giro de `propios/satellite-hddl21`
+  (traducido con `< >`).
+- **Las colecciones HPDL+** (`hpdl+/`: jerarquías que guían sobre colecciones PDDL+).
+  `test_hpdl_processes.py` resuelve el primer problema de cada una y valida con VAL la parte
+  primitiva del plan contra la colección sobre la que va, con el validador del catálogo. También
+  resuelve las jerarquías planas que escribe su traductor (`--flat`) y valida sus planes con
+  VAL.
+- **La semántica de SIADEX:** las pruebas de la búsqueda jerárquica (`test_htn_search.py` y
+  `test_htn_temporal.py`, entre otras) recogen como casos lo que hace SIADEX donde el manual no
+  es preciso.
+- **Problemas al azar con un oráculo y un comprobador**, para el tiempo de HPDL
+  (`tests/htn_time.py`) y para HPDL+ (`tests/htn_clock.py`):
+  - el oráculo busca todos los planes, sin las podas de la búsqueda (en HPDL+, con las esperas en
+    una rejilla), y la búsqueda tiene que encontrar uno si él lo encuentra;
+  - el comprobador no usa ni el grounding ni la búsqueda: parte del dominio, del problema y del
+    plan escrito, y busca instantes para los métodos y los fines de las tareas compuestas que
+    cumplan la red;
+  - en HPDL+, el plan se vuelve a simular además con un paso diez veces menor.
+
+  Los problemas de HPDL+ se generan con restricciones de tiempo y sin ellas, con un evento que
+  dispara un literal temporizado, y sobre una bañera con dos magnitudes.
+
 ## El catálogo en el submódulo
 
 - **Inicializarlo:** `git clone --recursive`, o en un clon ya hecho,
@@ -90,8 +122,8 @@ Son las del catálogo (ver su `docs/es/catalogo.md`):
   SMTPlan. Los de PDDL 3 son de la IPC 2006: storage combina preferencias con
   restricciones sin tiempo (`sometime`, `at-most-once`) y una métrica con `is-violated`;
   trucks, restricciones con tiempo (`within`) sobre acciones durativas.
-- Los benchmarks PDDL+ de ENHSP se han descartado porque usan `:constraint`, una
-  extensión propia de ese planificador que no forma parte del estándar.
+- Los benchmarks PDDL+ de ENHSP no están porque usan `:constraint`, una extensión propia de
+  ese planificador que no forma parte del estándar.
 - (†) `greenhouse` **no es un benchmark oficial**. Se creó para PyPlanner para probar
   casos límite de expresividad de PDDL 2.1 temporal que no aparecen en ningún benchmark
   público encontrado (ni en las IPC ni en los de COLIN/OPTIC o VAL): efectos continuos

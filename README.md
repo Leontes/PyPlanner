@@ -194,8 +194,7 @@ To embed it in another system:
 | `scripts/` | VAL build and performance measurements (`benchmark.py`) |
 | `docs/en/`, `docs/es/` | documentation, in English and in Spanish |
 
-`tools/` (VAL built locally), `salidas/` (local outputs) and `privado/` (private
-documents) are not in git.
+`tools/` (VAL built locally) is not in git.
 
 ## Documentation
 
@@ -203,7 +202,7 @@ documents) are not in git.
 - [Search engine](docs/en/search-engine.md): how the engine works and its configurations.
 - [HPDL](docs/en/hpdl.md): what PyPlanner reads of HPDL, how it checks it and how it solves it.
 - [Test problems](docs/en/tests.md): the problems of the tests, from the PDDLDomains
-  catalog and grouped by PDDL version.
+  catalog and grouped by PDDL version, and the hierarchical tests.
 
 ## Development
 
@@ -219,10 +218,11 @@ ruff check . && ruff format --check . && mypy
 - **Test problems:** the tests use problems from the
   [PDDLDomains](https://github.com/Leontes/PDDLDomains) catalog, in the
   `vendor/PDDLDomains` submodule pinned to a commit, with at least two collections per
-  PDDL version, from STRIPS to PDDL+ ([test problems](docs/en/tests.md)). The tests solve
-  all of them with every portfolio and validate the plans with
-  [VAL](https://github.com/KCL-Planning/VAL). If VAL is not built, those tests are
-  skipped.
+  PDDL version, from STRIPS to PDDL+, and its HTN and HPDL+ collections for the hierarchical
+  search, together with random problems checked against an oracle
+  ([test problems](docs/en/tests.md)). The tests solve the PDDL ones with every portfolio, and
+  validate the plans with [VAL](https://github.com/KCL-Planning/VAL). If VAL is not built,
+  those tests are skipped.
 - **Measuring performance:** `scripts/benchmark.py` measures configurations on a catalog
   collection or dataset, with time and memory limits per search, and validates the plans
   with VAL (`python scripts/benchmark.py --help`).

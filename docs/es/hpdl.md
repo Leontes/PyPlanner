@@ -6,9 +6,10 @@ PyPlanner lee **HPDL** (HTN-PDDL), el lenguaje jerárquico del planificador
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner): lo pasa a JSON (fase 1),
 lo comprueba y lo convierte en su AST (fase 2). Después lo **resuelve** con una búsqueda
 jerárquica por progresión, y el plan sale con su descomposición (ver [Resolver](#resolver)).
-Todavía no admite todo HPDL: del tiempo faltan los instantes intermedios de una acción, y del código
-Python, `siadex.add_literal` (ver [Lo que todavía no se admite](#lo-que-todavía-no-se-admite)).
-Además, admite HPDL+: HPDL con los procesos y los eventos de PDDL+, que SIADEX no tiene (ver
+No admite todo HPDL: lo que falta (los instantes intermedios de una acción durativa,
+`(:achieve …)`, `siadex.add_literal`…) está en
+[Lo que todavía no se admite](#lo-que-todavía-no-se-admite). Además, admite HPDL+: HPDL con los
+procesos y los eventos de PDDL+, que SIADEX no tiene (ver
 [Procesos y eventos](#procesos-y-eventos)).
 
 ```bash
@@ -85,8 +86,7 @@ PyPlanner añade a HPDL los procesos y los eventos de PDDL+, con su sintaxis tal
 - Por eso no admiten nada del control de la búsqueda: ni el corte, ni `:sortby`, ni `bind`, ni
   `:print`, ni `:maintain`. Sus variables tienen que ser parámetros o estar cuantificadas, como
   en PDDL.
-- Los efectos continuos (`#t`) van en los procesos y, como hasta ahora, en las acciones
-  durativas.
+- Los efectos continuos (`#t`) van en los procesos y en las acciones durativas.
 
 **Al resolver**, el tiempo va discretizado, como en el motor de PDDL+ (ver
 [Motor de búsqueda](motor-busqueda.md#búsqueda-jerárquica-con-procesos-y-eventos)):
@@ -514,32 +514,33 @@ Y al resolver:
 
 ## JSON
 
-Los documentos HPDL llevan `"language": "hpdl"`; lo que añade HPDL al formato llegó en su
-versión 8, y la descomposición de los planes, en la 9. Están descritos en
+Los documentos HPDL llevan `"language": "hpdl"`; lo que añade HPDL al formato es de su
+versión 8, y la descomposición de los planes, de la 9. Están descritos en
 [Formato JSON](formato-json.md#hpdl-v8).
 
 ## Probarlo con el catálogo
 
-El catálogo [PDDLDomains](https://github.com/Leontes/PDDLDomains) traduce sus colecciones HTN
-de HDDL a HPDL (`pddldomains translate --to hpdl`). Los tests de PyPlanner traducen el problema
-más pequeño de cada colección, lo leen con las dos fases, comparan la estructura con el lector
-de HPDL del catálogo (`tests/test_hpdl_corpus.py`) y lo instancian
-(`tests/test_htn_grounding.py`).
+El catálogo [PDDLDomains](https://github.com/Leontes/PDDLDomains) traduce sus colecciones HTN de
+HDDL a HPDL, cada una a `DIR/<colección>/`, con un `domain.hpdl` y un fichero por problema:
+
+```bash
+pddldomains translate --to hpdl ipc-2020-htn-total-order/transport -o hpdl
+pyplanner solve hpdl/ipc-2020-htn-total-order/transport/domain.hpdl \
+    hpdl/ipc-2020-htn-total-order/transport/p01.hpdl
+```
 
 El traductor escribe por defecto el orden parcial de HDDL como `[ ]`, que en HPDL es el orden
 escrito. Algunos problemas de orden parcial solo tienen solución con otro orden: para
-resolverlos como en HDDL hay que traducir con `< >` (la opción `parallel` del traductor,
-`angles`).
+resolverlos como en HDDL hay que traducir con `< >` (`--parallel angles`).
 
-Las colecciones en HPDL+ están en `hpdl+/`: jerarquías que guían, escritas a mano sobre las
-colecciones PDDL+ de SMTPlan (car-nodrag y las cuatro de generator) y sobre dos propias,
+Las colecciones en HPDL+ ya están en HPDL, en `hpdl+/`: jerarquías que guían, escritas a mano
+sobre las colecciones PDDL+ de SMTPlan (car-nodrag y las cuatro de generator) y sobre
 `propios/drones` y `propios/settlers`. La ficha de cada una dice sobre qué colección va
-(`[origin] base`). Los tests resuelven el primer problema de cada una y validan con VAL la parte
-primitiva del plan contra su base, con el validador del catálogo, como
-`pddldomains validate --task` (`tests/test_hpdl_processes.py`). El dataset `hpdl+` del catálogo
-las reúne con las jerarquías planas de sus bases, para compararlas.
+(`[origin] base`), y `pddldomains validate --task <colección>/<problema> <plan>` valida con VAL la
+parte primitiva de un plan contra ella. Para comparar, `translate --to hpdl --flat` escribe la
+jerarquía plana de un dominio PDDL+: una tarea con un método por acción y el objetivo en una
+inline al final. El catálogo traduce también HPDL+ a HDDL+, HDDL con los procesos y los eventos
+de PDDL+ (`translate --to hddl`).
 
-El catálogo también escribe la jerarquía plana de un dominio PDDL+ (`translate --to hpdl
---flat`: una tarea con un método por acción y el objetivo en una inline al final), que los tests
-usan para comparar con el motor de PDDL+, y traduce HPDL+ a HDDL+, HDDL con los procesos y los
-eventos de PDDL+ (`translate --to hddl`).
+Las pruebas de PyPlanner usan estas colecciones (ver
+[Problemas de prueba](pruebas.md#las-pruebas-jerárquicas)).

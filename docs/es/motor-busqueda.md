@@ -13,7 +13,7 @@ Domain + Problem (AST) ──ground()──► GroundTask ──search() / run_p
 | Paso | Módulo | Qué hace |
 |------|--------|----------|
 | Grounding | `pyplanner.grounding` | Instancia las acciones alcanzables en la relajación y elimina los hechos estáticos |
-| Heurísticas | `pyplanner.heuristics` | Evalúan lotes de estados; implementación de referencia y en PyTorch |
+| Heurísticas | `pyplanner.heuristics` | Evalúan lotes de estados: referencia en Python, Numba y PyTorch |
 | Búsqueda | `pyplanner.search` | GBFS / A* / WA*, inmediata o perezosa, con acciones útiles y lotes |
 | Portfolio | `pyplanner.portfolio` | Varias configuraciones en procesos paralelos; gana la primera (con preferencias, la mejor dentro del límite de tiempo) |
 | Plan | `pyplanner.plan` | Salida IPC o JSON y validación interna (simulación) |
@@ -53,7 +53,7 @@ El grounder (`grounding/grounder.py`) normaliza cada instancia de acción con
   `GroundTask.facts`, y `values` la tupla de valores de las variables numéricas
   (`GroundTask.variables`; vacía en tareas proposicionales, `None` si el valor está
   indefinido). Es una `NamedTuple`: se compara y se usa como clave de diccionario como una
-  tupla, con un coste medido de unos 0,3 µs por sucesor. Una acción es aplicable si
+  tupla. Una acción es aplicable si
   `facts & pre == pre`, `facts & neg == 0` (precondiciones negativas) y se cumplen sus
   condiciones numéricas.
 - **Efectos condicionales:** las condiciones se evalúan sobre el estado **anterior**;
@@ -94,10 +94,10 @@ El grounder (`grounding/grounder.py`) normaliza cada instancia de acción con
     compilados.
   - Se comparan con una **tolerancia** de 10⁻⁶ (`numeric.TOLERANCE`): una expresión a menos
     de eso de 0 cuenta como 0, así que `>=` admite −10⁻⁶ y `>` exige más de 10⁻⁶. Las sumas
-    de flotantes arrastran ruido, y el motor de PDDL+ redondea a 9 decimales en cada paso: sin
-    ella, una condición que se cumple justo (el combustible exacto para acabar) podía fallar
-    por 10⁻⁹. La usan todos los que evalúan condiciones: la búsqueda, los núcleos compilados,
-    las heurísticas y el control de HPDL. VAL también compara con tolerancia.
+    de flotantes arrastran ruido, y el motor de PDDL+ redondea a 9 decimales en cada paso: con
+    ella, una condición que se cumple justo (el combustible exacto para acabar) no falla por
+    10⁻⁹. La usan todos los que evalúan condiciones: la búsqueda, los núcleos compilados, las
+    heurísticas y el control de HPDL. VAL también compara con tolerancia.
 - **Semántica de los efectos** (`GroundAction.apply`):
   - los efectos numéricos se evalúan con los valores del estado anterior;
   - varios `increase`/`decrease` sobre la misma variable se suman;
@@ -154,30 +154,23 @@ cada paso. El código está en `grounding/temporal.py`.
   cambia la semántica, pero el grounding deja de instanciar inicios que nunca pueden
   terminar. En satellite, `take_image` tiene todas sus condiciones en `over all`: sin la
   guarda, su inicio se instanciaría para cada satélite, dirección, instrumento y modo, y
-  p17 tendría 57 916 hechos (casi todos `running@a`) y 957 MB; con ella, 11 262 y 138 MB,
-  con las mismas acciones. En las preferencias temporales de la IPC 2006, storage p06 y
-  pathways p08 agotarían 3 GB al instanciar. En el motor discretizado, la guarda excluye
-  además lo que cambian los eventos, que se disparan en el mismo instante.
+  casi todos los hechos de la tarea serían `running@a`. En el motor discretizado, la guarda
+  excluye además lo que cambian los eventos, que se disparan en el mismo instante.
 
-  La guarda va en la precondición de `a@start`, así que la ven la búsqueda (deja de
-  generar inicios que la invariante descartaría) y la heurística (pide las condiciones
-  `over all` ya al empezar, como POPF y TFD). Cambia la trayectoria de casi todas las
-  búsquedas. Se probó a quitarla de la relajación: con el mismo orden de sucesores, BFWS
-  hacía exactamente las mismas búsquedas, pero con las preferencias temporales el
-  portfolio resolvía 3 instancias menos (con planes algo mejores).
+  La guarda va en la precondición de `a@start`, así que la ven la búsqueda (no genera
+  inicios que la invariante descartaría) y la heurística (pide las condiciones `over all`
+  ya al empezar, como POPF y TFD).
 - **Estado temporal.** Un `State` (hechos y valores) con una línea temporal adjunta. Se
   compara solo por la parte lógica (memoización al estilo de POPF), así que la detección
   de repetidos funciona como en la planificación clásica. Es incompleta: un estado
   repetido con otra planificación en el tiempo se descarta, y con plazos (TIL,
   restricciones con tiempo, duraciones máximas) esa otra quizá llegaba al objetivo. Por
   eso, si la búsqueda agota la cola tras descartar algún repetido, termina con `failed`
-  (no ha encontrado plan), no con `unsolvable` (no lo hay): trucks p01 con `lazy-ff-pref`
-  agotaba la cola y decía que no tenía solución, y la tiene.
+  (no ha encontrado plan), no con `unsolvable` (no lo hay).
 - **Línea temporal bajo demanda.** Al generar un sucesor se comprueba su línea temporal,
   pero no se guarda: el estado solo recuerda de dónde viene y la recalcula al expandirse.
   La búsqueda genera muchos más estados de los que expande, y cada línea temporal crece
-  con la longitud del plan: guardarlas todas costaba de 10 a 14 KB por estado en las
-  tareas grandes (3,5 GB en zenotravel 17 con solo 3000 expansiones), y así, de 2 a 4.
+  con la longitud del plan: guardarlas todas multiplicaría la memoria de cada estado.
 - **Órdenes.** Para cada hecho y variable se guarda el último paso que lo cambió y los que
   lo han leído desde entonces. Un paso nuevo va, con una separación ε, después del último
   cambio de lo que lee o modifica y de los que leyeron lo que escribe. Los pasos
@@ -270,7 +263,7 @@ cada paso. El código está en `grounding/temporal.py`.
     los hechos ciertos.
 
   La negación es de mundo cerrado: un hecho derivado es falso si ningún axioma lo hace
-  cierto. En psr cuesta unos 50 µs por estado.
+  cierto.
 - **Heurísticas.** Cada axioma es una acción relajada de coste 0. Todas comparten un
   operador ficticio de coste 0 (índice `len(task.actions)`) que nunca es una acción útil,
   así que los núcleos de Numba y PyTorch no cambian. Las condiciones que **niegan** un
@@ -310,7 +303,7 @@ cada paso. El código está en `grounding/temporal.py`.
   línea temporal. Al encontrar un camino mejor a un estado conocido, la búsqueda inmediata
   solo cambia su padre si todavía no lo ha expandido, y entonces guarda también el estado
   del camino nuevo, con su línea temporal. Con los TIL (coste 0) esto pasa a menudo, y
-  cambiar el padre de un nodo ya expandido daba planes que no cumplían los plazos al
+  cambiar el padre de un nodo ya expandido podría dar planes que no cumplen los plazos al
   repetirlos desde el principio.
 - **Plazos en la heurística** (`pyplanner.heuristics.deadlines`). En las tareas con TIL,
   la heurística va envuelta en `DeadlineHeuristic`, que descarta los estados que no pueden
@@ -330,16 +323,16 @@ cada paso. El código está en `grounding/temporal.py`.
   - **Implementación.** Las entradas de cada estado se preparan con NumPy. El Dijkstra
     tiene una versión de referencia en Python y otra en Numba
     (`compiled_deadlines`), con el mismo resultado; para en cuanto alcanza el objetivo.
-    Cuesta más o menos lo mismo que h_FF compilada (de 1 a 2 veces).
+    Cuesta más o menos lo mismo que h_FF compilada.
   - **Línea temporal.** Necesita la de cada estado evaluado: la calcula sin guardarla
     (`TemporalState.peek_timeline`), para no perder el ahorro de memoria de no guardarlas.
-  - **Aplazada en las búsquedas inmediatas.** Evaluar todos los sucesores con la
-    comprobación doblaba el tiempo en los casos en que no ahorraba expansiones: la
-    mayoría de los sucesores nunca se expanden. La búsqueda inmediata la pide a la
-    heurística (`Heuristic.defer_dead_end_check`) y la hace al sacar cada nodo de la
-    cola. Un nodo descartado así no gasta el turno de su cola (`retry`), así que el orden
-    de los nodos vivos es el mismo que si se hubiera descartado al generarlo, y la
-    búsqueda expande los mismos nodos. La perezosa ya evalúa al sacar de la cola.
+  - **Aplazada en las búsquedas inmediatas.** La mayoría de los sucesores nunca se
+    expanden, así que comprobarlos todos al generarlos costaría tanto como la heurística
+    sin ahorrar expansiones. La búsqueda inmediata la pide a la heurística
+    (`Heuristic.defer_dead_end_check`) y la hace al sacar cada nodo de la cola. Un nodo
+    descartado así no gasta el turno de su cola (`retry`), así que el orden de los nodos
+    vivos es el mismo que si se hubiera descartado al generarlo, y la búsqueda expande los
+    mismos nodos. La perezosa ya evalúa al sacar de la cola.
   - **Sin TIL pendientes** no se comprueba nada: ya no hay plazos y la relajación de la
     heurística base detecta los mismos callejones.
   - **Plan relajado que respeta los tiempos:** es h_TFF (ver la sección siguiente), una
@@ -373,13 +366,9 @@ el grafo de planificación temporal de POPF y OPTIC (Coles, Coles, Fox y Long, 2
   las ventanas usa los intervalos de cada estado en un tensor relleno.
 - **Solo con TIL.** Sin plazos, lo único que cambia frente a h_FF es elegir los soportadores
   por instante en lugar de por coste, y eso da peores planes relajados (como h_max frente
-  a h_add): zenotravel temporal pasaba de 17 a 13 instancias resueltas y driverlog de 16 a
-  14–15. Así que en las tareas sin TIL (temporales o no) `tff` crea h_FF, con sus
-  envoltorios, y sus configuraciones sirven para cualquier tarea. Quitar a h_FF solo las
-  acciones que no caben en el tiempo, manteniendo los soportadores por coste, no sirve:
-  casi nunca son las que elige (en satellite, las mismas expansiones que h_FF).
-- Cuesta más o menos lo mismo que h_FF compilada (satellite p02: 0,04 s por 1500 estados
-  cada una, más la preparación de las entradas).
+  a h_add). Así que en las tareas sin TIL (temporales o no) `tff` crea h_FF, con sus
+  envoltorios, y sus configuraciones sirven para cualquier tarea.
+- Cuesta más o menos lo mismo que h_FF compilada, más la preparación de las entradas.
 
 ## Restricciones de trayectoria
 
@@ -450,11 +439,9 @@ solo minimiza costes y el coste de un plan es su métrica.
   estáticos y los inalcanzables, sus fórmulas quedan en cierto o en falso (`always` de algo
   siempre cierto, `sometime-before` de algo imposible...) se descartan, duras o blandas.
   Un `forall` sobre `always`, `hold-*` o las que tienen disparador se instancia como una
-  acción: solo con las asignaciones que hacen alcanzables
-  los átomos necesarios para incumplirla o dispararla. En storage, la restricción de cajas
-  incompatibles en zonas contiguas recorre solo las zonas conectadas: en p20 pasa de 2,8
-  millones de instancias a las 37 000 que importan, y el grounding de 197 s y 2,7 GB a 6 s
-  y 350 MB.
+  acción: solo con las asignaciones que hacen alcanzables los átomos necesarios para
+  incumplirla o dispararla. En storage, la restricción de cajas incompatibles en zonas
+  contiguas recorre solo las zonas conectadas, no todos los pares de zonas.
 - **Preferencias de las precondiciones** (cuentan en cada aplicación). La acción se
   desdobla según qué instancias cumple: la variante que incumple unas cuesta además sus
   pesos y exige que se incumplan, así que el coste es exacto. Con más de 256 variantes por
@@ -507,9 +494,6 @@ alcanzar el límite de memoria.
   configuración, informa de cada plan mejor y todos comparten la mejor cota
   (`multiprocessing.Value`). Termina cuando se agota el tiempo, cuando todos han terminado
   o cuando uno demuestra el óptimo.
-- **Storage** (IPC 2006, preferencias cualitativas): p01 y p02 llegan al óptimo demostrado
-  (métricas 0 y 1) en menos de un segundo, con cualquier portfolio. Las métricas coinciden
-  con las de VAL.
 - **Métricas que se maximizan:** maximizar es minimizar la
   negación. Los costes son los de la negación y la métrica del plan se informa con su
   signo: `(maximize (+ (* 9.9 (- 1 (is-violated d1))) …))` es minimizar el peso 9,9 de
@@ -525,8 +509,7 @@ alcanzar el límite de memoria.
     `_end` exige además que no quede ninguna acción durativa en curso;
   - el orden de los pasos que cambian algo que vigila un monitor se calcula con un índice
     de hechos y variables vigilados hacia sus monitores, calculado una vez, en lugar de
-    recorrer todos los monitores para cada acción: en storage p10 (4139 monitores y 9546
-    acciones), el grounding tarda 1,3 s en lugar de 26 s;
+    recorrer todos los monitores para cada acción;
   - `total-time` en una métrica con preferencias es la duración del plan, que no es un
     coste de acción: la búsqueda no la optimiza (nota) y la métrica del plan la suma con
     su peso. Sin preferencias, la métrica de una tarea temporal sigue siendo solo
@@ -563,16 +546,15 @@ temporal.
   Si durante una espera se cumple la precondición de un evento (o cambia qué procesos están
   activos), el instante se busca por bisección sobre el flujo exacto, como hace VAL, y la
   espera sigue hasta completar δ. El cruce se busca sin la tolerancia de las comparaciones
-  (un TIL de las 7 llega a las 7), y los procesos se encienden y se apagan sin ella. Sin esto, un evento se detectaría al final de la espera:
-  en generator, un depósito quedaría con combustible negativo y el generador recibiría de
-  más, y la búsqueda acabaría aprovechando ese error (5 de 8 instancias de
-  generator-events; 8 de 8 con el instante exacto).
+  (un TIL de las 7 llega a las 7), y los procesos se encienden y se apagan sin ella. Sin
+  esto, un evento se detectaría al final de la espera: en generator, un depósito quedaría
+  con combustible negativo, el generador recibiría de más y la búsqueda acabaría
+  aprovechando ese error.
 - **Invariantes:** las condiciones `over all` de las acciones durativas en curso se
   comprueban tras cada cambio (no en mitad de una espera).
 - **Qué procesos y eventos mirar.** Cada uno se indexa por un hecho que exige toda su
   precondición: solo se evalúan los de los hechos ciertos (y los que no exigen ninguno). En un
-  dominio con un proceso de vuelo por dron y tramo, casi todos están apagados; así se expanden
-  tres veces más nodos por segundo.
+  dominio con un proceso de vuelo por dron y tramo, casi todos están apagados, y no se miran.
 - **Una acción instantánea** va seguida de una espera de ε = 0,01: VAL no admite dos
   acciones en el mismo instante, y durante ese ε los procesos siguen actuando, igual que en
   VAL.
@@ -580,8 +562,8 @@ temporal.
   cotas de su duración), un proceso `a@run` (el reloj y los efectos continuos) y un fin
   (el reloj dentro de la duración). Las condiciones `over all` son invariantes.
 - **Coste:** δ por espera y unos 2ε por acción (ε por el tiempo que pasa y ε por ser un
-  paso más; sin el segundo, A* devolvía planes con decenas de acciones inútiles que hacían
-  pasar el tiempo de ε en ε). Es 1/64, para que las sumas de costes sean exactas, y la
+  paso más: así A* no prefiere planes con acciones inútiles que dejan pasar el tiempo de ε
+  en ε). Es 1/64, para que las sumas de costes sean exactas, y la
   espera hasta el siguiente cambio cuesta lo que avanza. La métrica que se informa es la
   duración del plan.
 - **Heurística:** en la relajación, la espera es una acción con un efecto condicional por
@@ -591,15 +573,13 @@ temporal.
   temporizado. Lo que la relajación no ve, las invariantes y los ritmos que fijan las acciones,
   lo añaden las dos secciones siguientes.
 - **Novedad:** las variables que cambian de forma continua no cuentan. Toman un valor
-  nuevo en cada espera, así que todo estado parecía nuevo y la tabla crecía sin fin (en
-  generator-events p06, 85 000 átomos y 2 GB en 20 s). Limitar sus valores distintos (16,
-  64, 256, 1024) en lugar de ignorarlas da resultados que dependen del límite sin ninguna
-  tendencia.
+  nuevo en cada espera: todo estado parecería nuevo y la tabla de novedad crecería sin
+  fin.
 - **Validación con un paso más fino:** el plan se vuelve a simular con δ/10. Si falla (una
   invariante que se rompe en mitad de una espera, por ejemplo), `solve` busca otra vez con
   δ/2, hasta 3 veces, dentro del límite de tiempo. Es más estricto que VAL, que solo
-  comprueba las invariantes en los *happenings*: en generator p02, un plan que VAL daba
-  por válido dejaba la gasolina en −1,08 entre dos *happenings*. Cada espera se recorre a
+  comprueba las invariantes en los *happenings*: un plan puede dejar el combustible por
+  debajo de 0 entre dos *happenings* y VAL darlo por válido. Cada espera se recorre a
   trozos de δ/10 para comprobar los instantes de en medio, pero termina en el estado de la
   búsqueda: el redondeo de miles de trozos se acumularía, y un plan que agota el
   combustible justo al final de una espera larga quedaría en −10⁻⁹.
@@ -614,7 +594,7 @@ temporal.
   instantes de `within`, `hold-after` y `hold-during` son eventos del mismo reloj (TIL sin
   literales). Como VAL, se comprueban en los *happenings*: tras cada acción, y tras una
   espera solo si un evento o un TIL han cambiado los hechos. El final de una espera en la
-  que no pasa nada no es un *happening*: comprobarlas también ahí daba por buenos planes
+  que no pasa nada no es un *happening*: comprobarlas también ahí daría por buenos planes
   que VAL rechaza (un `within` que se cumple en mitad de una espera). La espera hasta el
   siguiente cambio también pasa por los monitores.
 - **Efectos condicionales en las acciones durativas.** Con condiciones `over all`, un
@@ -627,8 +607,9 @@ temporal.
   hecho `rate@a@k` recuerda si la condición se cumplía, y un proceso aparte, `a#k@run`, aplica el
   ritmo mientras la acción sigue en curso.
 - **Preferencias:** como en las tareas sin procesos, compiladas en costes. La fase final
-  (`_end`, `_collect`, `_forgo`) va detrás de las esperas y queda fuera del tiempo: no deja pasar ε ni dispara eventos. `_end` exige además que no haya acciones
-  durativas en curso. La métrica ya no es la duración: cada espera cuesta lo que un paso.
+  (`_end`, `_collect`, `_forgo`) va detrás de las esperas y queda fuera del tiempo: no deja
+  pasar ε ni dispara eventos. `_end` exige además que no haya acciones durativas en curso.
+  Con preferencias, la métrica no es la duración: cada espera cuesta lo que un paso.
   Las restricciones-preferencia son los monitores blandos de las preferencias, también en
   los *happenings*.
 - **Límites** (error claro): `always-within` con procesos y eventos.
@@ -644,8 +625,8 @@ tarde para repostar. Lo que falta lo añade `pyplanner.heuristics.projection`:
   cambie se comparan con el reloj tal cual, sin una función intermedia que la relajación
   no sabría cumplir. Asignar una constante (el reloj a 0 al empezar) no cuenta como lograr
   cualquier condición sobre esa variable (ver "Motor numérico"). Los relojes valen 0 desde
-  el estado inicial. Con esto, h(inicial) en generator es de unas 1000 esperas (sin ello,
-  0,04).
+  el estado inicial. Así, en generator, la heurística del estado inicial cuenta las esperas
+  que faltan para acabar.
 - **Proyección** (`DiscreteTask.shortfall`): se simula el paso del tiempo sin hacer nada
   hasta el final obligatorio (la duración mínima) de cada acción durativa en curso con
   invariante. Si la invariante se rompe antes, cuenta lo que faltaba, y la heurística le
@@ -654,11 +635,10 @@ tarde para repostar. Lo que falta lo añade `pyplanner.heuristics.projection`:
   se aplican los efectos de su fin aunque no se cumplan sus condiciones, para que deje de
   actuar también un proceso que dependa de ellos (un repostaje se detiene al llenarse el
   depósito). Sin máxima ni ruptura, una acción seguiría para siempre: repostar sin parar
-  tapaba cualquier faltante.
+  taparía cualquier faltante.
 - **Anticipación.** Si solo contaran las acciones en curso, empezar el generador subiría el
-  valor de golpe (de 1000 a 1040 en generator-toricelli p02), y la búsqueda perezosa se
-  quedaría explorando los estados anteriores: empezar y terminar un repostaje en ε da un
-  estado nuevo cada vez (93 000 estados sin pasar del estado inicial). Por eso también se
+  valor de golpe, y la búsqueda perezosa se quedaría explorando los estados anteriores:
+  empezar y terminar un repostaje en ε da un estado nuevo cada vez. Por eso también se
   simula empezar cada acción durativa con invariante y duración mínima que la base da como
   útil, y el valor es el mayor de los faltantes.
 - **Acciones útiles.** Las de la base no arreglan un faltante (para la relajación basta con
@@ -681,8 +661,7 @@ tarde para repostar. Lo que falta lo añade `pyplanner.heuristics.projection`:
   acción o un evento, solo los que cambian (los demás son los mismos objetos, ya
   redondeados). La comprobación de cambios durante una espera evalúa una vez lo del estado
   de partida, y solo los procesos con condiciones numéricas (los hechos no cambian mientras
-  pasa el tiempo). Así, la búsqueda de generator-toricelli p09 con `bfws-ff-pref` tarda la
-  mitad (de 13,1 a 6,2 s con el perfilador).
+  pasa el tiempo).
 
 ## Ritmos que fijan las acciones
 
@@ -693,8 +672,8 @@ de tiempo. Sin estos mecanismos, h_FF trataría la espera como si bastara una pa
 cantidad, la única acción útil sería esperar y la búsqueda no avanzaría:
 
 - **Incrementos variables en la relajación** (`pyplanner.heuristics.relaxation`): el efecto
-  de la espera, ritmo × δ, no es constante, y *h^hbd* lo trataba de forma optimista: una
-  espera bastaría para cualquier cantidad, aunque el ritmo fuera 0. La arista exige que
+  de la espera, ritmo × δ, no es constante, y tratarlo de forma optimista supondría que una
+  espera basta para cualquier cantidad, aunque el ritmo sea 0. La arista exige que
   el cambio sea positivo (un nodo más de la relajación, logrado por las acciones que
   suben el ritmo) y cuenta las esperas con el ritmo del estado o, si es menor, con el
   menor que le da una sola acción: ⌈déficit / max(ritmo·δ, ρ)⌉. Así, poner en marcha un
@@ -707,16 +686,17 @@ cantidad, la única acción útil sería esperar y la búsqueda no avanzaría:
   (`Flow.crossings`); una invariante que se rompe por el camino invalida el paso. Juntar
   150 unidades a ritmo constante es un paso en lugar de 150. Cuesta lo que
   avanza (`GroundTask.transition`), así que A* sigue minimizando la duración, y puede
-  mejorarla: en el depósito de los tests, de 2,02 a 1,67, porque no espera pasos enteros
-  de δ. No está en la relajación: es útil cuando lo es `_wait`.
+  mejorarla, porque no espera pasos enteros de δ. No está en la relajación: es útil cuando
+  lo es `_wait`.
 - **Costes exactos.** Con repeticiones de cientos o miles, unas sumas de costes de 0,02
   arrastrarían ruido de redondeo, y en CUDA (que suma en otro orden) los empates entre
   soportadores se romperían de otra forma: h_FF daría otro valor que la referencia. El
   coste de una acción instantánea es 1/64 (una fracción binaria cercana a 2ε) y las sumas
   son exactas: Python, Numba y PyTorch coinciden en todos los estados.
 - **Calidad.** La búsqueda voraz encuentra antes planes que esperan hasta la siguiente
-  condición, y no siempre son los más cortos: en car-nodrag, acelerar, esperar hasta
-  d ≥ 30 y frenar dura 15,50 (frenando antes, en la rejilla de δ, 11,03).
+  condición, y no siempre son los más cortos: en car-nodrag, esperar a llegar a la distancia
+  del objetivo antes de frenar da un plan más largo que frenar antes. `--improve` busca planes
+  más cortos (ver "Preferencias y búsqueda anytime").
 
 ## Heurísticas
 
@@ -745,7 +725,7 @@ aleatorias, con muchos empates y costes 0.
 
 - **Interfaz:** `evaluate_batch(states) -> list[Evaluation]`. Cada `Evaluation` lleva el
   valor (`inf` si es un callejón sin salida) y las acciones útiles.
-- **Tarea relajada** (`RelaxedTask`, compartida por las dos implementaciones):
+- **Tarea relajada** (`RelaxedTask`, compartida por las tres implementaciones):
   - **Hechos complementarios:** cada hecho que aparece negado tiene un hecho "no-p",
     cierto si p es falso y que hacen cierto las acciones que borran p. Así las negaciones
     pasan a ser positivas **solo dentro de la relajación**, como en FF.
@@ -872,8 +852,7 @@ plan sin ellos sigue siendo válido y no cuesta más. Con preferencias, la búsq
 *anytime* pasa de los paseos aleatorios directamente a WA*: no terminan sin plan, así que
 con la cota se quedarían con todo el tiempo.
 
-No están en los portfolios: en las 97 instancias medidas que el portfolio de 7 núcleos no
-resolvía no aportan ninguna.
+No están en los portfolios: no resuelven nada que no resuelvan ya sus miembros.
 
 ## Búsqueda por novedad
 
@@ -883,10 +862,9 @@ Lipovetzky y Geffner (2012, 2017); código en `search/novelty.py` y `search/engi
   estado anterior tenía, 2 si forma un par de átomos nunca visto junto, 3 en otro caso.
   Los átomos son los hechos ciertos; la falsedad de los hechos que aparecen negados en
   alguna precondición, condición u objetivo (si el objetivo pide una luz apagada, apagarla
-  es algo nuevo: sin esto, IW(2) no resolvía `lights`); y, para las variables numéricas,
-  los pares (variable, valor). En las tareas temporales se excluyen los hechos internos
-  `running@a`: con miles de acciones durativas, hacían la novedad cara y poco
-  discriminante (de 33 a 29 instancias resueltas).
+  es algo nuevo); y, para las variables numéricas, los pares (variable, valor). En las
+  tareas temporales se excluyen los hechos internos `running@a`: con miles de acciones
+  durativas, harían la novedad cara y poco discriminante.
 - **Bitsets:** los átomos de un estado forman un entero. Para los pares, cada átomo guarda
   el bitset de los átomos vistos junto a él, así que medir y registrar un estado cuesta
   O(átomos del estado) operaciones sobre enteros, en C.
@@ -910,8 +888,7 @@ Westphal, 2010).
 - **Cálculo**, una vez, desde el estado inicial: el punto fijo
   `LM(p) = {p} ∪ ⋂ₐ ⋃_{q ∈ pre(a)} LM(q)`, con `a` las acciones relajadas que consiguen `p`
   (Zhu y Givan; Keyder, Richter y Helmert, 2010). Los landmarks del objetivo son la unión
-  de los de sus hechos; con un objetivo disyuntivo, los comunes a sus cláusulas. En las
-  colecciones medidas tarda como mucho 0,13 s.
+  de los de sus hechos; con un objetivo disyuntivo, los comunes a sus cláusulas.
 - **Ordenaciones:** naturales (`l` va antes que `l'` si `l ∈ LM(l')`) y
   codiciosas-necesarias (`l` es precondición de todas las acciones que pueden conseguir
   `l'` por primera vez, así que tiene que cumplirse justo antes).
@@ -926,8 +903,6 @@ Westphal, 2010).
   siguientes (los que faltan con todos sus predecesores aceptados); estas se calculan al
   expandir el nodo, no al evaluarlo.
 - Si el objetivo no es alcanzable ni en la relajación, h_LM es un callejón sin salida.
-- **Coste:** del 5 % al 15 % del tiempo de búsqueda (perfilado en barman, openstacks,
-  parking y visit-all).
 - Solo con GBFS sin novedad, inmediata o perezosa.
 
 ## Lotes adaptativos y evaluación híbrida
@@ -943,39 +918,20 @@ Código en `search/engine.py` y `heuristics/hybrid.py`.
   Numba por estado no depende del lote pero crece con la tarea; el de la GPU tiene un
   coste fijo alto por llamada y crece menos. Al empezar se miden los dos en la propia
   tarea (paseo aleatorio) y se fija el tamaño a partir del cual la GPU es más rápida; si
-  no lo es nunca, todo va a Numba. Coste por estado de h_FF (µs) con una GTX 970:
-
-  | Tarea | Numba (cualquier lote) | GPU, lote 64 | GPU, lote 256 |
-  |-------|------------------------|--------------|---------------|
-  | slitherlink p02 (1920 acciones) | 45–59 | 253 | 158 |
-  | driverlog 15 (5184) | 550 | 445 | 280 |
-  | zenotravel 15 (20 160) | 1765 | 861 | 756 |
-
-  PyTorch en CPU no gana nunca a Numba.
+  no lo es nunca, todo va a Numba. La GPU solo compensa en las tareas grandes, con lotes
+  grandes. PyTorch en CPU no gana nunca a Numba.
 - **Trozos.** Los lotes de PyTorch se evalúan por trozos de como mucho 5·10⁷ elementos
   (estados × relaciones de la tarea relajada): en Windows, la GPU que dibuja la pantalla
   tiene un vigilante que aborta cualquier cálculo de más de unos 2 s
   (`cudaErrorLaunchTimeout`), y los lotes de miles de estados de una tarea grande lo
-  superaban.
-- **Una sola búsqueda por GPU.** Dos procesos compartiendo la GPU pierden toda la ventaja
-  (zenotravel 14: 17,5 s con dos, 3,4 s con uno).
+  superarían.
+- **Una sola búsqueda por GPU.** Dos procesos compartiendo la GPU pierden toda la ventaja.
 - **Portfolio mixto.** Los miembros con GPU arrancan con `spawn` y los demás con `fork`;
   si ya hay un plan, a los que siguen arrancando se les termina enseguida. Un miembro con
-  GPU cuesta unas décimas en las tareas pequeñas (gripper p01: 1,1 s frente a 0,9 s).
-
-Resultados (driverlog y zenotravel temporales 12–17, un proceso, 60 s):
-
-| Configuración | Tiempo total | Destacados |
-|---------------|--------------|------------|
-| `gbfs-ff-pref` (lote 1, Numba) | — | zenotravel 16: 34,2 s |
-| `gbfs-ff-pref-ab` (adaptativo, Numba) | 176 s | zenotravel 16: 25,2 s |
-| `gbfs-ff-pref-hybrid` (adaptativo, híbrido) | 136 s | zenotravel 16: 14,9 s; driverlog 17: 18,2 s |
-
-- **El lote adaptativo es neutro para la búsqueda** (con paciencia 4 perdía instancias;
-  con 8, no). Su valor es que habilita la GPU, que recorta un 30–55% en las tareas grandes.
-- **En el portfolio aporta poco en estas tareas** (la búsqueda perezosa ya resuelve
-  zenotravel en pocos segundos), pero es el miembro con GPU de los portfolios de 6 y 7
-  (ver "Portfolio").
+  GPU cuesta unas décimas de segundo en las tareas pequeñas.
+- **El lote adaptativo no cambia la búsqueda:** su valor es que permite usar la GPU en las
+  tareas grandes. Es el miembro con GPU de los portfolios de 6 y 7 núcleos (ver
+  "Portfolio").
 
 ## Portfolio
 
@@ -990,18 +946,14 @@ cada uno contiene al anterior:
 | 3 | + `gbfs-goalcount-rnd` | la más barata y aleatoria |
 | 4 | + `wastar-add-3` | WA*, que da los mejores planes con preferencias |
 | 5 | + `lazy-ff-pref` | la perezosa sin landmarks |
-| 6 | + `gbfs-tff-pref-hybrid` | lote adaptativo y evaluación híbrida CPU/GPU, el único miembro con GPU: casi empata con GBFS con exploración por tipos (una instancia menos, un 1 % más rápido) y se queda para las tareas grandes, donde la GPU rinde |
+| 6 | + `gbfs-tff-pref-hybrid` | lote adaptativo y evaluación híbrida CPU/GPU, el único miembro con GPU, para las tareas grandes, donde la GPU rinde |
 | 7 | + `gbfs-tff-pref-tb` | GBFS con exploración por tipos |
 
 - Elegidos midiendo en 475 instancias del catálogo PDDLDomains, clásicas y no clásicas.
-  Cada uno resuelve todos los problemas de prueba. Del de 2 al de 5 son la mejor
-  combinación posible de su tamaño; el de 6 y el de 7, por el miembro con GPU, quedan a una
-  instancia de la mejor.
+  Cada uno resuelve todos los problemas de prueba.
 - **Los miembros con h_FF usan `tff`** (h_TFF en las tareas con TIL y h_FF, con la misma
-  búsqueda, en las demás), salvo `lazy-ff-pref`: con h_FF resuelve satellite p10 y p14, y
-  con h_TFF no. La perezosa con landmarks no tiene versión con `tff`. En las tareas con
-  TIL (satellite y trucks, 22 instancias), el portfolio de 1 núcleo pasa de 6 resueltas a
-  8 y los de 6 y 7 de 11 a 12; en las demás no cambia nada.
+  búsqueda, en las demás), salvo `lazy-ff-pref`, que con h_FF resuelve más tareas con TIL
+  que con h_TFF. La perezosa con landmarks no tiene versión con `tff`.
 - Con más de 7 núcleos se usa el de 7. Nunca hay más búsquedas que núcleos.
 - Los portfolios de 1 a 5 núcleos no usan la GPU: funcionan igual en cualquier máquina y
   no pagan el arranque de PyTorch y CUDA en las tareas pequeñas. Sin GPU, el miembro
@@ -1029,8 +981,8 @@ cada uno contiene al anterior:
 - Los miembros de `spawn` leen la tarea de un fichero temporal, serializada una vez para
   todos. Por la tubería de arranque de cada hijo no sería seguro: CPython mantiene abierto
   el otro extremo mientras escribe, y si el hijo muere al arrancar y la tarea no cabe en la
-  tubería (64 KB; slitherlink p02 ocupa 589 KB), el padre se quedaría esperando para
-  siempre, aunque hubiera límite de tiempo.
+  tubería (64 KB), el padre se quedaría esperando para siempre, aunque hubiera límite de
+  tiempo.
 - **Precompilación de Numba:** antes de lanzar los hijos, el padre compila (o carga de la
   caché) los núcleos de Numba si algún miembro los va a usar. Sin esto, un hijo cancelado
   a mitad de compilar dejaría la caché incompleta, y cada ejecución pagaría la compilación
@@ -1135,8 +1087,8 @@ relajada.
   lo último al acabarla. Que dos estados guarden instantes de acciones distintas los distingue.
 - **Ventanas** (`grounding/htn_windows.py`, `grounding/windows.py`). Con pocas ventanas (hasta
   `UNFOLD_LIMIT` literales al desplegarlas) se despliegan todas: la heurística no ve los intervalos,
-  y sin ellos elige mal (por ejemplo, una brigada fuera de su turno), con planes hasta dos veces más
-  largos. Con más, los hechos que solo cambian con
+  y sin ellos elige mal (por ejemplo, una brigada fuera de su turno), con planes más largos. Con
+  más, los hechos que solo cambian con
   el tiempo, y que solo hay que cumplir, no están en el estado: la línea temporal retrasa cada paso
   hasta la primera ventana en que cabe. Es una restricción que solo retrasa, como las demás, así
   que la planificación más temprana sigue siendo única y no hay que elegir ventana. Las periódicas
@@ -1153,9 +1105,8 @@ relajada.
   presupuesto de nodos proporcional al de la primera; si lo agota, se queda la primera respuesta.
 - **Separación.** En HPDL es 0 (`epsilon`), como en SIADEX, y en PDDL 2.1, 0,01. Un dominio con
   efectos continuos (`#t`), que es HPDL+, usa la de PDDL 2.1, porque VAL la exige.
-- **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente, que
-  parte del plan escrito, y con un oráculo que prueba todos los planes pequeños
-  (`tests/htn_time.py`).
+- **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente y
+  con un oráculo (ver [Problemas de prueba](pruebas.md#las-pruebas-jerárquicas)).
 
 **Heurística** (`heuristics/htn.py`). La composición relajada como tarea clásica: además de
 los hechos del estado, `done` y `ok` por cada tarea. Las primitivas, las inlines y los métodos
@@ -1167,18 +1118,16 @@ distingue las descomposiciones largas de las cortas, y h_FF se pierde en dominio
 childsnack. Las admisibles (`hmax` y `blind`) usan su coste real, 0.
 
 **Portfolio.** Sin `-c`, las tareas jerárquicas usan sus propios portfolios
-(`HTN_PORTFOLIOS`), elegidos midiendo 7 configuraciones en las 38 colecciones HTN de orden
-total y parcial del catálogo (736 problemas traducidos a HPDL, de los que cargan 716; 60 s
-cada una). Cada uno contiene al anterior, y con cada número de núcleos es la mejor combinación
-de las siete:
+(`HTN_PORTFOLIOS`), elegidos midiendo 7 configuraciones en las colecciones HTN de orden total y
+parcial de las IPC 2020 y 2023, del catálogo, traducidas a HPDL. Cada uno contiene al anterior:
 
 | Núcleos | Búsquedas | Qué se añade |
 |---------|-----------|--------------|
-| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual: 451 problemas, y la única que resuelve todos los transport |
-| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve barman, towers y childsnack donde las demás se atascan (467) |
-| 3 | + `gbfs-add` | GBFS con h_add, sobre todo en multiarm-blocksworld (478) |
-| 4 | + `bfws-tff-pref` | BFWS con h_FF y acciones útiles (480) |
-| 5 | + `wastar-add-3` | WA* con h_add (481) |
+| 1 | `gbfs-tff-pref-tb` | GBFS con h_FF, acciones útiles y exploración por tipos, la mejor individual |
+| 2 | + `gbfs-goalcount-rnd` | la más barata y aleatoria: resuelve barman, towers y childsnack donde las demás se atascan |
+| 3 | + `gbfs-add` | GBFS con h_add, sobre todo en multiarm-blocksworld |
+| 4 | + `bfws-tff-pref` | BFWS con h_FF y acciones útiles |
+| 5 | + `wastar-add-3` | WA* con h_add |
 
 Con 5 núcleos se resuelve todo lo que resuelve alguna de las siete, así que con más se usa el
 de 5.
@@ -1209,8 +1158,8 @@ lleva la red pendiente y el estado del motor discretizado.
 - **Con restricciones de tiempo**, `_wait-until` se fija en lo que puede llevar cualquier tarea
   de la red, no solo las elegibles, y también se ofrece la espera de δ. Con un plazo, hay que
   actuar en cuanto lo de detrás se pueda hacer, y a veces retrasar algo un poco (que un evento
-  llegue después) sin un instante que lo marque. Sin restricciones, no: multiplicaría los estados
-  (por 20 en una jerarquía de prueba). A cambio, mirando solo lo elegible se pierden los planes
+  llegue después) sin un instante que lo marque. Sin restricciones, no: multiplicaría los estados.
+  A cambio, mirando solo lo elegible se pierden los planes
   que tienen que esperar, antes de una acción, a algo que pide una tarea de detrás: en
   `((abrir) (cerrar) (:inline (>= (nivel) 1) ()))`, cerrar no tiene nada que esperar, y cerrar
   enseguida deja la inline sin cumplir.
@@ -1219,8 +1168,7 @@ lleva la red pendiente y el estado del motor discretizado.
   toda la red y δ. Tiene el mismo presupuesto que la segunda pasada del motor temporal. Donde la
   primera encuentra plan, nada cambia. Los pasos son los mismos, pero la espera hasta el
   siguiente cambio no llega siempre al mismo instante: el plan se reconstruye y se comprueba con
-  la tarea ampliada (`SearchResult.widened`, `planned_task`). Con el oráculo, en problemas al
-  azar sin restricciones, ya no se pierde ninguno (`tests/test_hpdl_processes.py`).
+  la tarea ampliada (`SearchResult.widened`, `planned_task`).
 - **Cada paso.**
   - Una acción, el inicio o el fin de una durativa, o una inline con efectos: sus efectos, los
     eventos en cascada, las invariantes y ε.
@@ -1256,25 +1204,9 @@ lleva la red pendiente y el estado del motor discretizado.
   que este no admita sus efectos continuos (o un instante guardado con ellos). Entonces, como en
   lo clásico, va al tiempo discretizado, con una nota.
 
-El tiempo de HPDL se comprueba con problemas al azar (`tests/htn_clock.py`): un oráculo busca
-todos los planes con las esperas en una rejilla, sin la poda de las esperas, y la búsqueda tiene
-que encontrar uno si él lo encuentra; un comprobador independiente, que parte del plan escrito,
-busca instantes para los métodos que cumplan las restricciones de la red.
-
-Comprobado con las jerarquías planas (una tarea que hace cualquier acción y el objetivo en una
-inline final) de las colecciones de PDDL+ del catálogo, que escribe el propio catálogo (`translate
---to hpdl --flat`). En las que tienen procesos o eventos (car-nodrag, generator-events) y en
-generator-nonlinear, que pasa al tiempo discretizado, resuelven lo mismo que el motor de PDDL+, con
-planes válidos para VAL y la misma duración. En generator-toricelli se quedan cortas: la búsqueda
-reposta a trozos.
-
-Con las jerarquías que guían del catálogo (en `hpdl+/`; car: acelerar, esperar a mitad de camino,
-frenar y parar; generator: generar y repostar cada depósito una vez), las mismas colecciones se
-resuelven con muchos menos nodos. En car, con planes un 29 % más cortos que los del motor de PDDL+
-(la mitad con `--improve`); en toricelli, todo, porque una restricción de tiempo de HPDL (`(>=
-?duration …)`) impide repostar a trozos; y en generator-nonlinear, también los dos problemas con el
-combustible justo, gracias a la tolerancia de las comparaciones (repostando en serie, el redondeo
-dejaba −10⁻⁹ al final).
+Cómo se comprueba (problemas al azar con un oráculo y un comprobador independiente, y las
+colecciones HPDL+ del catálogo validadas con VAL) está en
+[Problemas de prueba](pruebas.md#las-pruebas-jerárquicas).
 
 ## Uso desde la terminal
 
@@ -1304,24 +1236,24 @@ pyplanner solve -t 30 dominio.pddl preferencias.pddl  # el mejor plan en 30 s
   `limit_reached`.
   - **Miembros del portfolio:** cada uno se lo pone en su proceso al arrancar, algo por
     encima de su parte (el mayor entre su parte y lo que ya ocupa, más 512 MB o el 25 %).
-    Antes de ponérselo carga PyTorch y CUDA, si los usa: importar PyTorch son unos 630 MB.
+    Antes de ponérselo carga PyTorch y CUDA, si los usa: solo importar PyTorch ocupa cientos
+    de MB.
   - **CLI:** se pone el total a sí misma antes del grounding. Si se agota al instanciar,
     termina con el código 4.
   - **Como librería**, no se limita al proceso que llama: el grounding y la búsqueda con
     una sola configuración solo tienen el límite blando.
 
   Se usa `RLIMIT_DATA` y no `RLIMIT_AS` porque CUDA reserva decenas de GB de memoria
-  virtual que no usa. Cuesta lo que una llamada al sistema por proceso. El miembro con GPU
-  resuelve slitherlink p02 igual con el límite (9 s), y con una parte de 300 MB, menos de lo
-  que ocupa CUDA (1 GB), para en la primera comprobación sin errores.
+  virtual que no usa. Cuesta lo que una llamada al sistema por proceso. Un miembro con GPU
+  cuya parte es menor que lo que ocupa CUDA para en la primera comprobación, sin errores.
 - Códigos de salida:
   - 0: plan encontrado;
   - 2: entrada no válida;
   - 3: se ha demostrado que no hay plan;
   - 4: no se ha encontrado plan: se ha llegado a un límite, o la búsqueda no puede
-    demostrar que no lo haya (IW, o una tarea temporal en la que se han descartado estados
-    repetidos con otra línea temporal; ver
-    [Motor temporal](#motor-temporal)).
+    demostrar que no lo haya (IW, una tarea temporal en la que se han descartado estados
+    repetidos con otra línea temporal, ver [Motor temporal](#motor-temporal), o una con el
+    tiempo discretizado, ver [Procesos y eventos](#procesos-y-eventos)).
 
 ## Uso como librería
 

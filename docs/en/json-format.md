@@ -49,9 +49,10 @@ PDDL file ──(phase 1: pyplanner.pddl)──► JSON ──(phase 2: pyplanne
   are case-sensitive.
 - **Each name is declared only once, anywhere:** the domain, the problem, the types
   (including `object`), the constants, the objects, the predicates, the functions, the
-  actions, the processes, the events and the compound tasks (v8) cannot share a name. The error says what the
-  repeated name was (`el nombre 'satellite' ya se ha definido previamente como nombre del
-  dominio`; the messages are in Spanish). The only exception are preferences, which may
+  actions, the processes, the events and the compound tasks (v8) cannot share a name. The
+  error says what the repeated name was
+  (`el nombre 'satellite' ya se ha definido previamente como nombre del dominio`; the messages
+  are in Spanish). The only exception are preferences, which may
   share a name among themselves (but not with anything else). Variables (`?x`) have their
   own scope.
 - The arguments of an atom are strings: a **variable** if it starts with `?` and an
@@ -181,14 +182,6 @@ Other restrictions:
 - A quantified variable cannot take the name of another variable already bound (a
   parameter or an outer quantifier). Two sibling quantifiers may use the same name.
 - The condition of `when` is evaluated on the state **before** the action.
-
-### Version 1 table (unchanged)
-
-| `op` | Fields | Where it can appear |
-|------|--------|---------------------|
-| `atom` | `predicate`, `args` | formulas, effects, `init` |
-| `and` | `args` (list of nodes) | formulas, effects |
-| `not` | `arg` (an atom) | effects only (delete) |
 
 ## Durative actions (v4)
 
@@ -483,11 +476,12 @@ of the blocks inside it:
 
 ## Plan (output)
 
-The planner returns plans with `"kind": "plan"` (`pyplanner solve -f json`):
+The planner returns plans with `"kind": "plan"` (`pyplanner solve -f json`), in the current
+version of the format:
 
 ```json
 {
-  "version": 3,
+  "version": 11,
   "kind": "plan",
   "domain": "blocks",
   "problem": "blocks-4-0",
@@ -509,6 +503,9 @@ The planner returns plans with `"kind": "plan"` (`pyplanner solve -f json`):
 - `violated` (optional, v6): instances of goal and constraint preferences that the plan
   violates, as `"name arg1 arg2"` (see
   [search-engine.md](search-engine.md#preferences-and-anytime-search)).
+- `makespan` (optional, v4): in a plan with time, its total duration. Each step then carries
+  its instant, `time`, and, if it is a durative action, its duration, `duration`:
+  `{"name": "drive", "args": ["t1", "a", "b"], "time": 0, "duration": 12.5}`.
 
 A hierarchical plan (HPDL, v9) also carries the identifier of each action (`id`) and the
 decomposition of the goal network, like the IPC hierarchical format (see
@@ -517,7 +514,7 @@ it starts and ends, in its format (`start_date` and, if it is durative, `end_dat
 
 ```json
 {
-  "version": 9,
+  "version": 11,
   "kind": "plan",
   "domain": "Taller",
   "problem": "Lunes",

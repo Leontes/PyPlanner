@@ -200,8 +200,7 @@ Para integrarlo en otro sistema:
 | `scripts/` | compilación de VAL y medidas de rendimiento (`benchmark.py`) |
 | `docs/es/`, `docs/en/` | documentación, en español y en inglés |
 
-`tools/` (VAL compilado en local), `salidas/` (salidas locales) y `privado/` (documentos de
-uso privado) no están en git.
+`tools/` (VAL compilado en local) no está en git.
 
 ## Documentación
 
@@ -210,7 +209,7 @@ uso privado) no están en git.
   configuraciones.
 - [HPDL](docs/es/hpdl.md): qué lee PyPlanner de HPDL, cómo lo comprueba y cómo lo resuelve.
 - [Problemas de prueba](docs/es/pruebas.md): los problemas de los tests, del catálogo
-  PDDLDomains y agrupados por versión de PDDL.
+  PDDLDomains y agrupados por versión de PDDL, y las pruebas jerárquicas.
 
 ## Desarrollo
 
@@ -226,10 +225,11 @@ ruff check . && ruff format --check . && mypy
 - **Problemas de prueba:** los tests usan problemas del catálogo
   [PDDLDomains](https://github.com/Leontes/PDDLDomains), en el submódulo
   `vendor/PDDLDomains` y fijado en un commit, con al menos dos colecciones por versión de
-  PDDL, de STRIPS a PDDL+ ([problemas de prueba](docs/es/pruebas.md)). Los tests resuelven
-  todos con cada portfolio y validan los planes con
-  [VAL](https://github.com/KCL-Planning/VAL). Si VAL no está compilado, esos tests se
-  saltan.
+  PDDL, de STRIPS a PDDL+, y sus colecciones HTN y HPDL+ para la búsqueda jerárquica, junto
+  con problemas al azar que se comprueban con un oráculo
+  ([problemas de prueba](docs/es/pruebas.md)). Los tests resuelven los de PDDL con cada
+  portfolio, y validan los planes con [VAL](https://github.com/KCL-Planning/VAL). Si VAL no
+  está compilado, esos tests se saltan.
 - **Medir el rendimiento:** `scripts/benchmark.py` mide configuraciones sobre una colección
   o un dataset del catálogo, con límites de tiempo y de memoria por búsqueda, y valida los
   planes con VAL (`python scripts/benchmark.py --help`).

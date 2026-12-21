@@ -13,7 +13,7 @@ Domain + Problem (AST) ──ground()──► GroundTask ──search() / run_p
 | Step | Module | What it does |
 |------|--------|--------------|
 | Grounding | `pyplanner.grounding` | Instantiates the actions reachable in the relaxation and removes the static facts |
-| Heuristics | `pyplanner.heuristics` | Evaluate batches of states; reference implementation and PyTorch |
+| Heuristics | `pyplanner.heuristics` | Evaluate batches of states: reference in Python, Numba and PyTorch |
 | Search | `pyplanner.search` | GBFS / A* / WA*, eager or lazy, with helpful actions and batches |
 | Portfolio | `pyplanner.portfolio` | Several configurations in parallel processes; the first one wins (with preferences, the best within the time limit) |
 | Plan | `pyplanner.plan` | IPC or JSON output and internal validation (simulation) |
@@ -52,8 +52,8 @@ The grounder (`grounding/grounder.py`) normalizes each action instance with
 - A **state** is a `State(facts, values)`: `facts` is an `int` used as a bitset over
   `GroundTask.facts`, and `values` the tuple of values of the numeric variables
   (`GroundTask.variables`; empty in propositional tasks, `None` if the value is undefined).
-  It is a `NamedTuple`: it is compared and used as a dictionary key like a tuple, at a
-  measured cost of about 0.3 µs per successor. An action is applicable if
+  It is a `NamedTuple`: it is compared and used as a dictionary key like a tuple. An action
+  is applicable if
   `facts & pre == pre`, `facts & neg == 0` (negative preconditions) and its numeric
   conditions hold.
 - **Conditional effects:** conditions are evaluated on the state **before** the action;
@@ -92,7 +92,7 @@ The grounder (`grounding/grounder.py`) normalizes each action instance with
   - They are compared with a **tolerance** of 10⁻⁶ (`numeric.TOLERANCE`): an expression less
     than that away from 0 counts as 0, so `>=` accepts −10⁻⁶ and `>` requires more than 10⁻⁶.
     Floating-point sums carry noise, and the PDDL+ engine rounds to 9 decimals at each step:
-    without it, a condition that holds just barely (exactly enough fuel to finish) could fail
+    with it, a condition that holds just barely (exactly enough fuel to finish) does not fail
     by 10⁻⁹. Everything that evaluates conditions uses it: the search, the compiled kernels,
     the heuristics and HPDL control. VAL also compares with a tolerance.
 - **Effect semantics** (`GroundAction.apply`):
@@ -148,31 +148,24 @@ happens. The code is in `grounding/temporal.py`.
   breaks its own invariant at once and is dropped. Requiring it already in `a@start` does
   not change the semantics, but grounding stops instantiating starts that can never end.
   In satellite, `take_image` has all its conditions in `over all`: without the guard, its
-  start would be instantiated for every satellite, direction, instrument and mode, and p17
-  would have 57 916 facts (almost all `running@a`) and 957 MB; with it, 11 262 and 138 MB,
-  with the same actions. In the IPC 2006 temporal preferences, storage p06 and pathways
-  p08 would exhaust 3 GB when grounding. In the discretized engine, the guard also
-  excludes what events change, since they fire at the same instant.
+  start would be instantiated for every satellite, direction, instrument and mode, and
+  almost all the facts of the task would be `running@a`. In the discretized engine, the
+  guard also excludes what events change, since they fire at the same instant.
 
-  The guard goes in the precondition of `a@start`, so both the search (it stops generating
+  The guard goes in the precondition of `a@start`, so both the search (it does not generate
   starts that the invariant would drop) and the heuristic (it asks for the `over all`
-  conditions already at the start, like POPF and TFD) see it. It changes the trajectory of
-  almost every search. Removing it from the relaxation was tried: with the same successor
-  order, BFWS made exactly the same searches, but with temporal preferences the portfolio
-  solved 3 fewer instances (with somewhat better plans).
+  conditions already at the start, like POPF and TFD) see it.
 - **Temporal state.** A `State` (facts and values) with an attached timeline. It is
   compared only by its logical part (POPF-style memoization), so duplicate detection works
   as in classical planning. It is incomplete: a repeated state with a different schedule
   is dropped, and with deadlines (TILs, timed constraints, maximum durations) that other
   schedule might have reached the goal. That is why, if the search empties the queue after
   dropping some repeated state, it ends with `failed` (no plan found), not with
-  `unsolvable` (there is none): trucks p01 with `lazy-ff-pref` would empty the queue and
-  claim it had no solution, and it does have one.
+  `unsolvable` (there is none).
 - **Timeline on demand.** When a successor is generated its timeline is checked, but not
   stored: the state only remembers where it comes from and recomputes it when it is
   expanded. The search generates many more states than it expands, and each timeline grows
-  with the plan length: storing them all cost 10 to 14 KB per state in large tasks
-  (3.5 GB in zenotravel 17 with only 3000 expansions), and this way, 2 to 4.
+  with the plan length: storing them all would multiply the memory of each state.
 - **Orderings.** For each fact and variable, the last step that changed it and the steps
   that have read it since are stored. A new step goes, with a separation ε, after the last
   change of what it reads or modifies and after the steps that read what it writes.
@@ -263,8 +256,7 @@ happens. The code is in `grounding/temporal.py`.
   - axioms are grouped by their first positive external fact, and only those of the true
     facts are checked.
 
-  Negation is closed-world: a derived fact is false if no axiom makes it true. In psr it
-  costs about 50 µs per state.
+  Negation is closed-world: a derived fact is false if no axiom makes it true.
 - **Heuristics.** Each axiom is a relaxed action of cost 0. They all share a dummy operator
   of cost 0 (index `len(task.actions)`) that is never a helpful action, so the Numba and
   PyTorch kernels do not change. Conditions that **negate** a derived fact are assumed true
@@ -302,7 +294,7 @@ happens. The code is in `grounding/temporal.py`.
   timelines. When it finds a better path to a known state, the eager search only changes
   its parent if it has not expanded it yet, and then it also stores the state of the new
   path, with its timeline. With TILs (cost 0) this happens often, and changing the parent
-  of an already expanded node gave plans that did not meet the deadlines when replayed
+  of an already expanded node could give plans that do not meet the deadlines when replayed
   from the start.
 - **Deadlines in the heuristic** (`pyplanner.heuristics.deadlines`). In tasks with TILs,
   the heuristic is wrapped in `DeadlineHeuristic`, which prunes the states that cannot meet
@@ -322,17 +314,17 @@ happens. The code is in `grounding/temporal.py`.
   - **Implementation.** The inputs of each state are prepared with NumPy. The Dijkstra has
     a reference version in Python and another one in Numba (`compiled_deadlines`), with the
     same result; it stops as soon as it reaches the goal. It costs about the same as the
-    compiled h_FF (1 to 2 times).
+    compiled h_FF.
   - **Timeline.** It needs the timeline of each evaluated state: it computes it without
     storing it (`TemporalState.peek_timeline`), so as not to lose the memory saving of not
     storing them.
-  - **Deferred in eager searches.** Evaluating every successor with the check doubled the
-    time in the cases where it saved no expansions: most successors are never expanded.
-    The eager search asks the heuristic for it (`Heuristic.defer_dead_end_check`) and runs
-    it when each node is popped from the queue. A node pruned that way does not use up its
-    queue's turn (`retry`), so the order of the live nodes is the same as if it had been
-    pruned when generated, and the search expands the same nodes. The lazy search already
-    evaluates when popping from the queue.
+  - **Deferred in eager searches.** Most successors are never expanded, so checking them
+    all when they are generated would cost as much as the heuristic without saving
+    expansions. The eager search asks the heuristic for it (`Heuristic.defer_dead_end_check`)
+    and runs it when each node is popped from the queue. A node pruned that way does not use
+    up its queue's turn (`retry`), so the order of the live nodes is the same as if it had
+    been pruned when generated, and the search expands the same nodes. The lazy search
+    already evaluates when popping from the queue.
   - **Without pending TILs** nothing is checked: there are no deadlines any more, and the
     relaxation of the base heuristic detects the same dead ends.
   - **A relaxed plan that respects times:** that is h_TFF (see the next section), a
@@ -366,14 +358,9 @@ temporal planning graph of POPF and OPTIC (Coles, Coles, Fox and Long, 2010):
   of each state in a padded tensor.
 - **Only with TILs.** Without deadlines, the only thing that changes with respect to h_FF
   is choosing supporters by instant instead of by cost, and that gives worse relaxed plans
-  (like h_max compared to h_add): temporal zenotravel went from 17 to 13 solved instances
-  and driverlog from 16 to 14–15. So in tasks without TILs (temporal or not) `tff` creates
-  h_FF, with its wrappers, and its configurations work for any task. Removing from h_FF
-  only the actions that do not fit in time, while keeping the supporters by cost, does not
-  help: they are almost never the ones it chooses (in satellite, the same expansions as
-  h_FF).
-- It costs about the same as the compiled h_FF (satellite p02: 0.04 s per 1500 states each,
-  plus preparing the inputs).
+  (like h_max compared to h_add). So in tasks without TILs (temporal or not) `tff` creates
+  h_FF, with its wrappers, and its configurations work for any task.
+- It costs about the same as the compiled h_FF, plus preparing the inputs.
 
 ## Trajectory constraints
 
@@ -445,8 +432,7 @@ costs and the cost of a plan is its metric.
   over `always`, `hold-*` or those with a trigger is instantiated like an action: only with
   the assignments that make reachable the atoms needed to violate or trigger it. In
   storage, the constraint on incompatible crates in adjacent areas only goes over the
-  connected areas: in p20 it goes from 2.8 million instances to the 37 000 that matter, and
-  grounding from 197 s and 2.7 GB to 6 s and 350 MB.
+  connected areas, not over every pair of areas.
 - **Precondition preferences** (they count at each application). The action is split
   according to which instances it satisfies: the variant that violates some costs their
   weights on top and requires them to be violated, so the cost is exact. With more than
@@ -500,8 +486,6 @@ when the memory limit is reached.
   configuration, reports each better plan and all of them share the best bound
   (`multiprocessing.Value`). It ends when time runs out, when all of them have finished or
   when one proves the optimum.
-- **Storage** (IPC 2006, qualitative preferences): p01 and p02 reach the proven optimum
-  (metrics 0 and 1) in less than a second, with any portfolio. The metrics match VAL's.
 - **Maximized metrics:** maximizing is minimizing the negation. The costs are those of the
   negation and the plan metric is reported with its sign:
   `(maximize (+ (* 9.9 (- 1 (is-violated d1))) …))` is minimizing the weight 9.9 of `d1`.
@@ -517,8 +501,7 @@ when the memory limit is reached.
     the plan), and `_end` also requires that no durative action is still running;
   - the order of the steps that change something a monitor watches is computed with an
     index from watched facts and variables to their monitors, computed once, instead of
-    going through all the monitors for each action: in storage p10 (4139 monitors and 9546
-    actions), grounding takes 1.3 s instead of 26 s;
+    going through all the monitors for each action;
   - `total-time` in a metric with preferences is the plan duration, which is not an action
     cost: the search does not optimize it (note) and the plan metric adds it with its
     weight. Without preferences, the metric of a temporal task is still only
@@ -554,24 +537,24 @@ temporal engine's.
   precondition of an event starts to hold during a wait (or the set of active processes
   changes), the instant is found by bisection on the exact flow, as VAL does, and the wait
   goes on until δ is completed. The crossing is found without the tolerance of comparisons (a
-  TIL at 7 arrives at 7), and processes switch on and off without it. Without this, an event would be detected at the end of the
-  wait: in generator, a tank would be left with negative fuel and the generator would
-  receive too much, and the search would end up exploiting that error (5 of 8
-  generator-events instances; 8 of 8 with the exact instant).
+  TIL at 7 arrives at 7), and processes switch on and off without it. Without this, an event
+  would be detected at the end of the wait: in generator, a tank would be left with negative
+  fuel, the generator would receive too much and the search would end up exploiting that
+  error.
 - **Invariants:** the `over all` conditions of the running durative actions are checked
   after each change (not in the middle of a wait).
 - **Which processes and events to look at.** Each one is indexed by a fact that its whole
   precondition requires: only those of true facts are evaluated (and those that require none).
-  In a domain with a flight process per drone and leg, almost all are off; this way three times
-  more nodes per second are expanded.
+  In a domain with a flight process per drone and leg, almost all are off, and they are not
+  looked at.
 - **An instantaneous action** is followed by a wait of ε = 0.01: VAL does not accept two
   actions at the same instant, and during that ε the processes keep acting, as in VAL.
 - **Durative actions:** they are compiled into a start (it starts a clock and sets the
   bounds of its duration), a process `a@run` (the clock and the continuous effects) and an
   end (the clock within the duration). `over all` conditions are invariants.
 - **Cost:** δ per wait and about 2ε per action (ε for the time that passes and ε for being
-  one more step; without the second, A* returned plans with dozens of useless actions that
-  made time pass ε by ε). It is 1/64, so that the sums of costs are exact, and the wait
+  one more step: that way A* does not prefer plans with useless actions that let time pass
+  ε by ε). It is 1/64, so that the sums of costs are exact, and the wait
   until the next change costs what it advances. The reported metric is the plan duration.
 - **Heuristic:** in the relaxation, the wait is an action with one conditional effect per
   process (its rates × δ); *h^hbd* counts the repetitions if the rate is constant, like the
@@ -580,14 +563,12 @@ temporal engine's.
   does not see, the invariants and the rates set by actions, is added by the
   next two sections.
 - **Novelty:** variables that change continuously do not count. They take a new value in
-  each wait, so every state looked new and the table grew endlessly (in generator-events
-  p06, 85 000 atoms and 2 GB in 20 s). Capping their distinct values (16, 64, 256, 1024)
-  instead of ignoring them gives results that depend on the cap with no trend.
+  each wait: every state would look new and the novelty table would grow endlessly.
 - **Validation with a finer step:** the plan is simulated again with δ/10. If it fails (an
   invariant that breaks in the middle of a wait, for instance), `solve` searches again
   with δ/2, up to 3 times, within the time limit. It is stricter than VAL, which only
-  checks invariants at *happenings*: in generator p02, a plan that VAL accepted left the
-  fuel at −1.08 between two *happenings*. Each wait is walked in chunks of δ/10 to check
+  checks invariants at *happenings*: a plan can leave the fuel below 0 between two
+  *happenings* and VAL still accept it. Each wait is walked in chunks of δ/10 to check
   the instants in between, but it ends in the search's state: the rounding of thousands of
   chunks would accumulate, and a plan that runs out of fuel just at the end of a long wait
   would be left at −10⁻⁹.
@@ -602,7 +583,7 @@ temporal engine's.
   `within`, `hold-after` and `hold-during` are events of the same clock (TILs without
   literals). As in VAL, they are checked at *happenings*: after each action, and after a
   wait only if an event or a TIL changed the facts. The end of a wait in which nothing
-  happens is not a *happening*: also checking them there accepted plans that VAL rejects
+  happens is not a *happening*: also checking them there would accept plans that VAL rejects
   (a `within` that holds in the middle of a wait). The wait until the next change also
   goes through the monitors.
 - **Conditional effects in durative actions.** With `over all` conditions, a watcher like
@@ -616,8 +597,8 @@ temporal engine's.
   rate while the action is running.
 - **Preferences:** as in the tasks without processes, compiled into costs. The final phase
   (`_end`, `_collect`, `_forgo`) goes after the waits and stays outside time: it does not
-  let ε pass or fire events. `_end` also requires that no durative action is running. The
-  metric is no longer the duration: each wait costs what a step costs. Constraint
+  let ε pass or fire events. `_end` also requires that no durative action is running. With
+  preferences, the metric is not the duration: each wait costs what a step costs. Constraint
   preferences are the soft monitors of preferences, also at *happenings*.
 - **Limits** (clear error): `always-within` with processes and events.
 
@@ -632,8 +613,8 @@ added by `pyplanner.heuristics.projection`:
   changes are compared with the clock directly, without an intermediate function the
   relaxation would not know how to satisfy. Assigning a constant (the clock to 0 at the
   start) does not count as achieving any condition on that variable (see "Numeric
-  engine"). Clocks are 0 from the initial state. With this, h(initial) in generator is
-  about 1000 waits (without it, 0.04).
+  engine"). Clocks are 0 from the initial state. That way, in generator, the heuristic of
+  the initial state counts the waits left until the end.
 - **Projection** (`DiscreteTask.shortfall`): the passing of time without doing anything is
   simulated until the mandatory end (the minimum duration) of each running durative
   action with an invariant. If the invariant breaks earlier, what was missing counts, and
@@ -644,9 +625,8 @@ added by `pyplanner.heuristics.projection`:
   tank is full). Without a maximum or a break, an action would go on forever: refuelling
   endlessly would cover any shortfall.
 - **Lookahead.** If only the running actions counted, starting the generator would raise
-  the value at once (from 1000 to 1040 in generator-toricelli p02), and the lazy search
-  would keep exploring the earlier states: starting and ending a refuelling within ε gives
-  a new state each time (93 000 states without getting past the initial state). That is
+  the value at once, and the lazy search would keep exploring the earlier states: starting
+  and ending a refuelling within ε gives a new state each time. That is
   why starting each durative action with an invariant and a minimum duration that the base
   gives as helpful is also simulated, and the value is the largest of the shortfalls.
 - **Helpful actions.** Those of the base do not fix a shortfall (for the relaxation,
@@ -670,8 +650,7 @@ added by `pyplanner.heuristics.projection`:
   action or an event, only those that change (the others are the same objects, already
   rounded). Checking for changes during a wait evaluates what belongs to the starting
   state once, and only the processes with numeric conditions (facts do not change while
-  time passes). That way, the search of generator-toricelli p09 with `bfws-ff-pref` takes
-  half the time (from 13.1 to 6.2 s with the profiler).
+  time passes).
 
 ## Rates set by actions
 
@@ -682,8 +661,8 @@ these mechanisms, h_FF would treat the wait as if a single one were enough for a
 the only helpful action would be waiting and the search would not move forward:
 
 - **Variable increments in the relaxation** (`pyplanner.heuristics.relaxation`): the effect
-  of the wait, rate × δ, is not constant, and *h^hbd* would treat it optimistically: one
-  wait would be enough for any amount, even with a rate of 0. The edge requires the change
+  of the wait, rate × δ, is not constant, and treating it optimistically would assume that
+  one wait is enough for any amount, even with a rate of 0. The edge requires the change
   to be positive (one more node of the relaxation, achieved by the actions that raise the
   rate) and counts the waits with the state's rate or, if smaller, with the smallest one a
   single action gives: ⌈deficit / max(rate·δ, ρ)⌉. That way, starting a rate does not
@@ -695,17 +674,18 @@ the only helpful action would be waiting and the search would not move forward:
   duration. The instants come from the exact roots of the flow (`Flow.crossings`); an
   invariant that breaks along the way invalidates the step. Collecting 150 units at a
   constant rate is one step instead of 150. It costs what it advances
-  (`GroundTask.transition`), so A* still minimizes the duration, and can improve it: in the
-  tank of the tests, from 2.02 to 1.67, because it does not wait whole steps of δ. It is
-  not in the relaxation: it is helpful whenever `_wait` is.
+  (`GroundTask.transition`), so A* still minimizes the duration, and can improve it, because
+  it does not wait whole steps of δ. It is not in the relaxation: it is helpful whenever
+  `_wait` is.
 - **Exact costs.** With repetitions in the hundreds or thousands, sums of costs of 0.02
   would accumulate rounding noise, and in CUDA (which adds in a different order) ties
   between supporters would be broken differently: h_FF would give a different value from
   the reference. The cost of an instantaneous action is 1/64 (a binary fraction close to
   2ε) and the sums are exact: Python, Numba and PyTorch agree in every state.
 - **Quality.** The greedy search finds sooner the plans that wait until the next
-  condition, and they are not always the shortest: in car-nodrag, accelerating, waiting
-  until d ≥ 30 and braking takes 15.50 (braking earlier, on the δ grid, 11.03).
+  condition, and they are not always the shortest: in car-nodrag, waiting until reaching
+  the goal distance before braking gives a longer plan than braking earlier. `--improve`
+  looks for shorter plans (see "Preferences and anytime search").
 
 ## Heuristics
 
@@ -734,7 +714,7 @@ zero costs.
 
 - **Interface:** `evaluate_batch(states) -> list[Evaluation]`. Each `Evaluation` carries the
   value (`inf` if it is a dead end) and the helpful actions.
-- **Relaxed task** (`RelaxedTask`, shared by both implementations):
+- **Relaxed task** (`RelaxedTask`, shared by the three implementations):
   - **Complementary facts:** each fact that appears negated has a "not-p" fact, true if p is
     false and made true by the actions that delete p. That way negations become positive
     **only inside the relaxation**, as in FF.
@@ -862,8 +842,8 @@ the end if the plan without them is still valid and does not cost more. With pre
 the *anytime* search goes from the random walks directly to WA*: they do not end without a
 plan, so with the bound they would take all the time.
 
-They are not in the portfolios: on the 97 measured instances that the 7-core portfolio did
-not solve, they add none.
+They are not in the portfolios: they solve nothing that their members do not solve
+already.
 
 ## Novelty search
 
@@ -873,10 +853,9 @@ Lipovetzky and Geffner (2012, 2017); code in `search/novelty.py` and `search/eng
   that no previous state had, 2 if it forms a pair of atoms never seen together, 3
   otherwise. The atoms are the true facts; the falsity of the facts that appear negated in
   some precondition, condition or goal (if the goal asks for a light switched off,
-  switching it off is something new: without this, IW(2) did not solve `lights`); and, for
-  numeric variables, the (variable, value) pairs. In temporal tasks the internal
-  `running@a` facts are excluded: with thousands of durative actions, they made novelty
-  expensive and not very discriminating (from 33 to 29 solved instances).
+  switching it off is something new); and, for numeric variables, the (variable, value)
+  pairs. In temporal tasks the internal `running@a` facts are excluded: with thousands of
+  durative actions, they would make novelty expensive and not very discriminating.
 - **Bitsets:** the atoms of a state form an integer. For the pairs, each atom keeps the
   bitset of the atoms seen together with it, so measuring and recording a state costs
   O(atoms of the state) operations on integers, in C.
@@ -901,8 +880,7 @@ Westphal, 2010).
 - **Computation**, once, from the initial state: the fixpoint
   `LM(p) = {p} ∪ ⋂ₐ ⋃_{q ∈ pre(a)} LM(q)`, with `a` the relaxed actions that achieve `p`
   (Zhu and Givan; Keyder, Richter and Helmert, 2010). The landmarks of the goal are the
-  union of those of its facts; with a disjunctive goal, those common to its clauses. In the
-  measured collections it takes at most 0.13 s.
+  union of those of its facts; with a disjunctive goal, those common to its clauses.
 - **Orderings:** natural (`l` goes before `l'` if `l ∈ LM(l')`) and greedy-necessary (`l` is
   a precondition of every action that can achieve `l'` for the first time, so it has to
   hold right before).
@@ -917,8 +895,6 @@ Westphal, 2010).
   landmarks (the missing ones with all their predecessors accepted); these are computed
   when the node is expanded, not when it is evaluated.
 - If the goal is not reachable even in the relaxation, h_LM is a dead end.
-- **Cost:** 5 % to 15 % of the search time (profiled in barman, openstacks, parking and
-  visit-all).
 - Only with GBFS without novelty, eager or lazy.
 
 ## Adaptive batches and hybrid evaluation
@@ -934,38 +910,19 @@ Code in `search/engine.py` and `heuristics/hybrid.py`.
   does not depend on the batch but grows with the task; the GPU has a high fixed cost per
   call and grows less. At the start both are measured on the task itself (random walk) and
   the size from which the GPU is faster is set; if it never is, everything goes to Numba.
-  Cost per state of h_FF (µs) with a GTX 970:
-
-  | Task | Numba (any batch) | GPU, batch 64 | GPU, batch 256 |
-  |------|-------------------|---------------|----------------|
-  | slitherlink p02 (1920 actions) | 45–59 | 253 | 158 |
-  | driverlog 15 (5184) | 550 | 445 | 280 |
-  | zenotravel 15 (20 160) | 1765 | 861 | 756 |
-
-  PyTorch on CPU never beats Numba.
+  The GPU only pays off on large tasks, with large batches. PyTorch on CPU never beats
+  Numba.
 - **Chunks.** PyTorch batches are evaluated in chunks of at most 5·10⁷ elements (states ×
   relations of the relaxed task): on Windows, the GPU that drives the display has a
   watchdog that aborts any computation longer than about 2 s (`cudaErrorLaunchTimeout`),
-  and batches of thousands of states of a large task exceeded it.
-- **A single search per GPU.** Two processes sharing the GPU lose all the advantage
-  (zenotravel 14: 17.5 s with two, 3.4 s with one).
+  and batches of thousands of states of a large task would exceed it.
+- **A single search per GPU.** Two processes sharing the GPU lose all the advantage.
 - **Mixed portfolio.** The GPU members start with `spawn` and the others with `fork`; if
   there is already a plan, those still starting are terminated right away. A GPU member
-  costs a few tenths of a second on small tasks (gripper p01: 1.1 s against 0.9 s).
-
-Results (temporal driverlog and zenotravel 12–17, one process, 60 s):
-
-| Configuration | Total time | Highlights |
-|---------------|------------|------------|
-| `gbfs-ff-pref` (batch 1, Numba) | — | zenotravel 16: 34.2 s |
-| `gbfs-ff-pref-ab` (adaptive, Numba) | 176 s | zenotravel 16: 25.2 s |
-| `gbfs-ff-pref-hybrid` (adaptive, hybrid) | 136 s | zenotravel 16: 14.9 s; driverlog 17: 18.2 s |
-
-- **The adaptive batch is neutral for the search** (with patience 4 it lost instances; with
-  8, it does not). Its value is that it enables the GPU, which cuts 30–55% on large tasks.
-- **In the portfolio it adds little on these tasks** (the lazy search already solves
-  zenotravel in a few seconds), but it is the GPU member of the 6- and 7-core portfolios
-  (see "Portfolio").
+  costs a few tenths of a second on small tasks.
+- **The adaptive batch does not change the search:** its value is that it lets the GPU be
+  used on large tasks. It is the GPU member of the 6- and 7-core portfolios (see
+  "Portfolio").
 
 ## Portfolio
 
@@ -980,18 +937,14 @@ predefined portfolio for each number of cores from 1 to 7 (`PORTFOLIOS` in
 | 3 | + `gbfs-goalcount-rnd` | the cheapest and random one |
 | 4 | + `wastar-add-3` | WA*, which gives the best plans with preferences |
 | 5 | + `lazy-ff-pref` | the lazy search without landmarks |
-| 6 | + `gbfs-tff-pref-hybrid` | adaptive batch and hybrid CPU/GPU evaluation, the only GPU member: it almost ties with GBFS with type-based exploration (one instance fewer, 1 % faster) and stays for large tasks, where the GPU pays off |
+| 6 | + `gbfs-tff-pref-hybrid` | adaptive batch and hybrid CPU/GPU evaluation, the only GPU member, for large tasks, where the GPU pays off |
 | 7 | + `gbfs-tff-pref-tb` | GBFS with type-based exploration |
 
 - Chosen by measuring on 475 instances of the PDDLDomains catalog, classical and
-  non-classical. Each one solves all the test problems. From 2 to 5 cores they are the best
-  possible combination of their size; the 6- and 7-core ones, because of the GPU member,
-  are one instance short of the best.
+  non-classical. Each one solves all the test problems.
 - **The h_FF members use `tff`** (h_TFF in tasks with TILs and h_FF, with the same search,
-  in the others), except `lazy-ff-pref`: with h_FF it solves satellite p10 and p14, and
-  with h_TFF it does not. The lazy search with landmarks has no `tff` version. In tasks
-  with TILs (satellite and trucks, 22 instances), the 1-core portfolio goes from 6 solved
-  to 8 and the 6- and 7-core ones from 11 to 12; in the others nothing changes.
+  in the others), except `lazy-ff-pref`, which solves more tasks with TILs with h_FF than
+  with h_TFF. The lazy search with landmarks has no `tff` version.
 - With more than 7 cores, the 7-core one is used. There are never more searches than
   cores.
 - The 1- to 5-core portfolios do not use the GPU: they work the same on any machine and do
@@ -1020,8 +973,7 @@ predefined portfolio for each number of cores from 1 to 7 (`PORTFOLIOS` in
 - `spawn` members read the task from a temporary file, serialized once for all of them.
   Sending it through each child's start-up pipe would not be safe: CPython keeps the other
   end open while it writes, and if the child dies at start-up and the task does not fit in
-  the pipe (64 KB; slitherlink p02 takes 589 KB), the parent would wait forever, even with
-  a time limit.
+  the pipe (64 KB), the parent would wait forever, even with a time limit.
 - **Numba precompilation:** before launching the children, the parent compiles (or loads
   from the cache) the Numba kernels if some member is going to use them. Without this, a
   child cancelled in the middle of compiling would leave the cache incomplete, and every
@@ -1127,8 +1079,8 @@ composition.
   when the task ends. Two states that store instants of different actions are told apart.
 - **Windows** (`grounding/htn_windows.py`, `grounding/windows.py`). With few windows (up to
   `UNFOLD_LIMIT` literals when unfolded) all of them are unfolded: the heuristic does not see the
-  intervals, and without them it chooses badly (a team outside its shift, for instance), with plans
-  up to twice as long. With more, the facts that only change with
+  intervals, and without them it chooses badly (a team outside its shift, for instance), with
+  longer plans. With more, the facts that only change with
   time, and that only have to be met, are not in the state: the timeline delays each step until the
   first window where it fits. It is a constraint that only delays, like the others, so the earliest
   schedule is still unique and there is no window to choose. The periodic ones are computed when
@@ -1145,8 +1097,8 @@ composition.
   proportional to that of the first pass; if it runs out, the first answer stands.
 - **Separation.** It is 0 in HPDL (`epsilon`), as in SIADEX, and 0.01 in PDDL 2.1. A domain with
   continuous effects (`#t`), which is HPDL+, uses that of PDDL 2.1, because VAL requires it.
-- **Checks.** The tests compare random problems with an independent checker, which starts from the
-  written plan, and with an oracle that tries every small plan (`tests/htn_time.py`).
+- **Checks.** The tests compare random problems with an independent checker and with an oracle
+  (see [Test problems](tests.md#the-hierarchical-tests)).
 
 **Heuristic** (`heuristics/htn.py`). The relaxed composition as a classical task: besides the
 state facts, `done` and `ok` for each task. Primitives, inlines and methods achieve both of
@@ -1158,18 +1110,16 @@ short ones, and h_FF gets lost in domains such as childsnack. The admissible one
 `blind`) use their real cost, 0.
 
 **Portfolio.** Without `-c`, hierarchical tasks use their own portfolios (`HTN_PORTFOLIOS`),
-chosen by measuring 7 configurations on the catalog's 38 total- and partial-order HTN
-collections (736 problems translated to HPDL, 716 of which load; 60 s each). Each one
-contains the previous one, and with each number of cores it is the best combination of the
-seven:
+chosen by measuring 7 configurations on the total- and partial-order HTN collections of IPC
+2020 and 2023, from the catalog, translated to HPDL. Each one contains the previous one:
 
 | Cores | Searches | What is added |
 |-------|----------|---------------|
-| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one: 451 problems, and the only one that solves every transport problem |
-| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves barman, towers and childsnack where the others get stuck (467) |
-| 3 | + `gbfs-add` | GBFS with h_add, mostly in multiarm-blocksworld (478) |
-| 4 | + `bfws-tff-pref` | BFWS with h_FF and preferred operators (480) |
-| 5 | + `wastar-add-3` | WA* with h_add (481) |
+| 1 | `gbfs-tff-pref-tb` | GBFS with h_FF, preferred operators and type-based exploration, the best single one |
+| 2 | + `gbfs-goalcount-rnd` | the cheapest one, randomized: it solves barman, towers and childsnack where the others get stuck |
+| 3 | + `gbfs-add` | GBFS with h_add, mostly in multiarm-blocksworld |
+| 4 | + `bfws-tff-pref` | BFWS with h_FF and preferred operators |
+| 5 | + `wastar-add-3` | WA* with h_add |
 
 With 5 cores, everything that any of the seven solves is solved, so with more cores the
 5-core one is used.
@@ -1199,7 +1149,7 @@ carries the pending network and the state of the discretized engine.
   not only the eligible ones, and the δ wait is offered too. With a deadline, it has to act as
   soon as what comes later can be done, and sometimes delay something a little (so that an event
   comes later) with no instant marking it. Without constraints, it does not: it would multiply the
-  states (by 20 in a test hierarchy). In exchange, looking only at the eligible tasks loses the
+  states. In exchange, looking only at the eligible tasks loses the
   plans that have to wait, before an action, for something a later task asks for: in
   `((abrir) (cerrar) (:inline (>= (nivel) 1) ()))`, cerrar has nothing to wait for, and closing
   right away leaves the inline unsatisfied.
@@ -1208,8 +1158,7 @@ carries the pending network and the state of the discretized engine.
   constraints: the whole network and δ. It has the same budget as the second pass of the temporal
   engine. Where the first pass finds a plan, nothing changes. The steps are the same, but the wait
   until the next change does not always reach the same instant: the plan is rebuilt and checked
-  with the widened task (`SearchResult.widened`, `planned_task`). With the oracle, on random
-  problems without constraints, none is lost any more (`tests/test_hpdl_processes.py`).
+  with the widened task (`SearchResult.widened`, `planned_task`).
 - **Each step.**
   - An action, the start or end of a durative one, or an inline with effects: its effects, the
     events in cascade, the invariants and ε.
@@ -1246,24 +1195,9 @@ carries the pending network and the state of the discretized engine.
   unless it does not accept its continuous effects (or a stored instant with them). Then, as in
   classical planning, it goes to discretized time, with a note.
 
-HPDL time is checked with random problems (`tests/htn_clock.py`): an oracle searches every plan
-with the waits on a grid, without the pruning of the waits, and the search has to find one if the
-oracle does; an independent checker, which starts from the written plan, looks for instants for
-the methods that satisfy the constraints of the network.
-
-Checked with the flat hierarchies (a task that does any action and the goal in a final inline) of
-the catalog's PDDL+ collections, which the catalog itself writes (`translate --to hpdl --flat`). In
-those with processes or events (car-nodrag, generator-events) and in generator-nonlinear, which goes
-to discretized time, they solve the same as the PDDL+ engine, with plans that VAL accepts and the
-same duration. In generator-toricelli they fall short: the search refuels in pieces.
-
-With the catalog's hierarchies that guide (in `hpdl+/`; car: accelerate, wait until halfway, brake
-and stop; generator: generate and refuel from each tank once), the same collections are solved with
-far fewer nodes. In car, with plans 29% shorter than those of the PDDL+ engine (half with
-`--improve`); in toricelli, all of them, because an HPDL time constraint (`(>= ?duration …)`)
-prevents refuelling in pieces; and in generator-nonlinear, also the two problems with just enough
-fuel, thanks to the tolerance of comparisons (refuelling in sequence, rounding left −10⁻⁹ at the
-end).
+How it is checked (random problems with an oracle and an independent checker, and the
+catalog's HPDL+ collections validated with VAL) is in
+[Test problems](tests.md#the-hierarchical-tests).
 
 ## Command-line usage
 
@@ -1292,24 +1226,24 @@ pyplanner solve -t 30 domain.pddl preferences.pddl  # the best plan in 30 s
   the search ends with `limit_reached`.
   - **Portfolio members:** each one sets it in its own process at start-up, slightly above
     its share (the larger of its share and what it already uses, plus 512 MB or 25 %).
-    Before setting it, it loads PyTorch and CUDA if it uses them: importing PyTorch takes
-    about 630 MB.
+    Before setting it, it loads PyTorch and CUDA if it uses them: importing PyTorch alone
+    takes hundreds of MB.
   - **CLI:** it sets the total on itself before grounding. If it runs out while grounding,
     it ends with exit code 4.
   - **As a library**, the calling process is not limited: grounding and a
     single-configuration search only have the soft limit.
 
   `RLIMIT_DATA` is used rather than `RLIMIT_AS` because CUDA reserves tens of GB of
-  virtual memory that it does not use. It costs one system call per process. The GPU
-  member solves slitherlink p02 just the same with the limit (9 s), and with a share of
-  300 MB, less than CUDA takes (1 GB), it stops at the first check without errors.
+  virtual memory that it does not use. It costs one system call per process. A GPU member
+  whose share is smaller than what CUDA takes stops at the first check, without errors.
 - Exit codes:
   - 0: plan found;
   - 2: invalid input;
   - 3: proven that there is no plan;
-  - 4: no plan found: a limit was reached, or the search cannot prove there is none (IW, or
-    a temporal task in which repeated states with another timeline were dropped; see
-    [Temporal engine](#temporal-engine)).
+  - 4: no plan found: a limit was reached, or the search cannot prove there is none (IW, a
+    temporal task in which repeated states with another timeline were dropped, see
+    [Temporal engine](#temporal-engine), or one with discretized time, see
+    [Processes and events](#processes-and-events)).
 
 ## Library usage
 

@@ -3,9 +3,11 @@
 **English** · [Español](../es/pruebas.md)
 
 The tests solve a set of problems that covers the whole language the planner accepts, from
-STRIPS to PDDL+, and validate every plan with [VAL](https://github.com/KCL-Planning/VAL).
-The problems come from the [PDDLDomains](https://github.com/Leontes/PDDLDomains) catalog,
-which is in the `vendor/PDDLDomains` submodule, pinned to a commit.
+STRIPS to PDDL+ and HPDL, and validate every plan with
+[VAL](https://github.com/KCL-Planning/VAL). The problems come from the
+[PDDLDomains](https://github.com/Leontes/PDDLDomains) catalog, which is in the
+`vendor/PDDLDomains` submodule, pinned to a commit, and, in the hierarchical tests, also from
+randomly generated problems (see [The hierarchical tests](#the-hierarchical-tests)).
 
 ## The dataset
 
@@ -50,6 +52,37 @@ tests. The pytest identifiers are `<group>/<problem>`, for example
 
 To add problems, extend `problems` or `collections` in `tests/dataset.toml`.
 
+## The hierarchical tests
+
+The HPDL ones ([HPDL](hpdl.md)) also come from the catalog, which translates its HTN collections
+to HPDL, and from randomly generated problems:
+
+- **The HTN collections** of IPC 2020 and 2023 and of HDDL 2.1, from the catalog's
+  `htn-smoke-test` dataset (the smallest problem of each collection), translated to HPDL with
+  its translator. `test_hpdl_corpus.py` reads them with both phases and compares the structure
+  with the catalog's HPDL reader; `test_htn_grounding.py` grounds them, and
+  `test_htn_temporal.py` solves transport, from HDDL 2.1, and satellite, with the turn times
+  of `propios/satellite-hddl21` (translated with `< >`).
+- **The HPDL+ collections** (`hpdl+/`: hierarchies that guide on PDDL+ collections).
+  `test_hpdl_processes.py` solves the first problem of each one and validates the primitive
+  part of the plan with VAL against the collection it is built on, with the catalog's
+  validator. It also solves the flat hierarchies that its translator writes (`--flat`) and
+  validates their plans with VAL.
+- **SIADEX's semantics:** the hierarchical search tests (`test_htn_search.py` and
+  `test_htn_temporal.py`, among others) record as cases what SIADEX does where the manual is
+  not precise.
+- **Random problems with an oracle and a checker**, for HPDL time (`tests/htn_time.py`) and
+  for HPDL+ (`tests/htn_clock.py`):
+  - the oracle searches every plan, without the search's pruning (in HPDL+, with the waits on
+    a grid), and the search has to find one if the oracle does;
+  - the checker uses neither the grounding nor the search: it starts from the domain, the
+    problem and the written plan, and looks for instants for the methods and the ends of the
+    compound tasks that satisfy the network;
+  - in HPDL+, the plan is also simulated again with a step ten times smaller.
+
+  The HPDL+ problems are generated with time constraints and without them, with an event that
+  a timed literal triggers, and on a bathtub with two magnitudes.
+
 ## The catalog in the submodule
 
 - **Initializing it:** `git clone --recursive`, or in an existing clone,
@@ -88,7 +121,7 @@ They are the catalog's (see its `docs/en/catalog.md`):
   PDDL 3 ones are from IPC 2006: storage combines preferences with untimed constraints
   (`sometime`, `at-most-once`) and a metric with `is-violated`; trucks, timed constraints
   (`within`) over durative actions.
-- The ENHSP PDDL+ benchmarks were discarded because they use `:constraint`, an extension
+- The ENHSP PDDL+ benchmarks are not included because they use `:constraint`, an extension
   of that planner that is not part of the standard.
 - (†) `greenhouse` **is not an official benchmark**. It was created for PyPlanner to test
   edge cases of temporal PDDL 2.1 expressiveness that do not appear in any public

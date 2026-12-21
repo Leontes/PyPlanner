@@ -6,9 +6,9 @@ PyPlanner reads **HPDL** (HTN-PDDL), the hierarchical language of the
 [SIADEX](https://github.com/UGR-IntelligentSystemsGroup/HPDL-Planner) planner. It converts it to
 JSON (phase 1), checks it and turns it into its AST (phase 2). Then it **solves** it with a
 hierarchical progression search, and the plan comes with its decomposition (see
-[Solving](#solving)). It does not accept all of HPDL yet: of time, the intermediate instants of an
-action are missing, and of Python code, `siadex.add_literal` (see
-[What is not accepted yet](#what-is-not-accepted-yet)). It also accepts HPDL+: HPDL with PDDL+
+[Solving](#solving)). It does not accept all of HPDL: what is missing (the intermediate
+instants of a durative action, `(:achieve …)`, `siadex.add_literal`…) is in
+[What is not accepted yet](#what-is-not-accepted-yet). It also accepts HPDL+: HPDL with PDDL+
 processes and events, which SIADEX does not have (see
 [Processes and events](#processes-and-events)).
 
@@ -86,7 +86,7 @@ as PDDL+ is PDDL with processes and events. They are not in the manual nor in SI
   networks nor in the plan. The hierarchy only decides the actions.
 - That is why they accept nothing of search control: no cut, `:sortby`, `bind`, `:print` or
   `:maintain`. Their variables have to be parameters or quantified, as in PDDL.
-- Continuous effects (`#t`) go in processes and, as before, in durative actions.
+- Continuous effects (`#t`) go in processes and in durative actions.
 
 **When solving**, time is discretized, as in the PDDL+ engine (see
 [Search engine](search-engine.md#hierarchical-search-with-processes-and-events)):
@@ -514,31 +514,34 @@ And when solving:
 
 ## JSON
 
-HPDL documents carry `"language": "hpdl"`; what HPDL adds to the format came in its version
-8, and the decomposition of plans in version 9. They are described in
+HPDL documents carry `"language": "hpdl"`; what HPDL adds to the format belongs to its
+version 8, and the decomposition of plans to version 9. They are described in
 [JSON format](json-format.md#hpdl-v8).
 
 ## Trying it with the catalog
 
-The [PDDLDomains](https://github.com/Leontes/PDDLDomains) catalog translates its HTN
-collections from HDDL to HPDL (`pddldomains translate --to hpdl`). PyPlanner's tests translate
-the smallest problem of each collection, read it with both phases, compare the structure with
-the catalog's HPDL reader (`tests/test_hpdl_corpus.py`) and ground it
-(`tests/test_htn_grounding.py`).
+The [PDDLDomains](https://github.com/Leontes/PDDLDomains) catalog translates its HTN collections
+from HDDL to HPDL, each one to `DIR/<collection>/`, with a `domain.hpdl` and one file per
+problem:
+
+```bash
+pddldomains translate --to hpdl ipc-2020-htn-total-order/transport -o hpdl
+pyplanner solve hpdl/ipc-2020-htn-total-order/transport/domain.hpdl \
+    hpdl/ipc-2020-htn-total-order/transport/p01.hpdl
+```
 
 By default, the translator writes HDDL's partial order as `[ ]`, which in HPDL is the written
 order. Some partial-order problems only have a solution with another order: to solve them as
-in HDDL, translate with `< >` (the translator's `parallel` option, `angles`).
+in HDDL, translate with `< >` (`--parallel angles`).
 
-The collections in HPDL+ are in `hpdl+/`: hierarchies that guide, written by hand on SMTPlan's
-PDDL+ collections (car-nodrag and the four generator ones) and on two own ones,
+The collections in HPDL+ are already in HPDL, in `hpdl+/`: hierarchies that guide, written by
+hand on SMTPlan's PDDL+ collections (car-nodrag and the four generator ones) and on
 `propios/drones` and `propios/settlers`. The card of each says which collection it is built on
-(`[origin] base`). The tests solve the first problem of each and validate the primitive part of
-the plan with VAL against its base, with the catalog's validator, like
-`pddldomains validate --task` (`tests/test_hpdl_processes.py`). The catalog's `hpdl+` dataset
-groups them with the flat hierarchies of their bases, to compare them.
-
-The catalog also writes the flat hierarchy of a PDDL+ domain (`translate --to hpdl --flat`: a
-task with one method per action and the goal in a final inline), which the tests use to compare
-with the PDDL+ engine, and translates HPDL+ to HDDL+, HDDL with the processes and events of PDDL+
+(`[origin] base`), and `pddldomains validate --task <collection>/<problem> <plan>` validates the
+primitive part of a plan against it with VAL. To compare, `translate --to hpdl --flat` writes
+the flat hierarchy of a PDDL+ domain: a task with one method per action and the goal in a final
+inline. The catalog also translates HPDL+ to HDDL+, HDDL with the processes and events of PDDL+
 (`translate --to hddl`).
+
+PyPlanner's tests use these collections (see
+[Test problems](tests.md#the-hierarchical-tests)).

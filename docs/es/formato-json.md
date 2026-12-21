@@ -50,7 +50,8 @@ fichero PDDL ──(fase 1: pyplanner.pddl)──► JSON ──(fase 2: pyplann
   las demás letras sí se distinguen.
 - **Cada nombre se declara una sola vez, en cualquier sitio:** el dominio, el problema, los
   tipos (incluido `object`), las constantes, los objetos, los predicados, las funciones,
-  las acciones, los procesos, los eventos y las tareas compuestas (v8) no pueden compartir nombre. El error dice qué era el nombre repetido
+  las acciones, los procesos, los eventos y las tareas compuestas (v8) no pueden compartir
+  nombre. El error dice qué era el nombre repetido
   (`el nombre 'satellite' ya se ha definido previamente como nombre del dominio`). La única
   excepción son las preferencias, que pueden compartir nombre entre sí (pero no con otra
   cosa). Las variables (`?x`) tienen su propio ámbito.
@@ -181,14 +182,6 @@ Otras restricciones:
   parámetro o un cuantificador exterior). Dos cuantificadores hermanos sí pueden usar el
   mismo nombre.
 - La condición de `when` se evalúa sobre el estado **anterior** a la acción.
-
-### Tabla de la versión 1 (sin cambios)
-
-| `op` | Campos | Dónde puede aparecer |
-|------|--------|----------------------|
-| `atom` | `predicate`, `args` | fórmulas, efectos, `init` |
-| `and` | `args` (lista de nodos) | fórmulas, efectos |
-| `not` | `arg` (un átomo) | solo efectos (borrado) |
 
 ## Acciones durativas (v4)
 
@@ -480,11 +473,12 @@ tareas, también las de los bloques que tiene dentro: `{"variable": "start" | "e
 
 ## Plan (salida)
 
-El planificador devuelve los planes con `"kind": "plan"` (`pyplanner solve -f json`):
+El planificador devuelve los planes con `"kind": "plan"` (`pyplanner solve -f json`), en la
+versión actual del formato:
 
 ```json
 {
-  "version": 3,
+  "version": 11,
   "kind": "plan",
   "domain": "blocks",
   "problem": "blocks-4-0",
@@ -506,6 +500,9 @@ El planificador devuelve los planes con `"kind": "plan"` (`pyplanner solve -f js
 - `violated` (opcional, v6): instancias de preferencias del objetivo y de las restricciones
   que el plan incumple, como `"nombre arg1 arg2"` (ver
   [motor-busqueda.md](motor-busqueda.md#preferencias-y-búsqueda-anytime)).
+- `makespan` (opcional, v4): en un plan con tiempo, su duración total. Cada paso lleva entonces
+  su instante, `time`, y, si es una acción durativa, su duración, `duration`:
+  `{"name": "drive", "args": ["t1", "a", "b"], "time": 0, "duration": 12.5}`.
 
 Un plan jerárquico (HPDL, v9) lleva además el identificador de cada acción (`id`) y la
 descomposición de la red objetivo, como el formato jerárquico de las IPC (ver
@@ -514,7 +511,7 @@ fechas en que empieza y acaba, en su formato (`start_date` y, si es durativa, `e
 
 ```json
 {
-  "version": 9,
+  "version": 11,
   "kind": "plan",
   "domain": "Taller",
   "problem": "Lunes",
