@@ -507,6 +507,37 @@ def val(domain: Path, problem: Path, plan: Plan, tmp_path: Path) -> str:
     ).stdout
 
 
+AMANECER = """
+(define (domain amanecer)
+  (:requirements :typing :fluents :time :negative-preconditions :timed-initial-literals)
+  (:predicates (sol) (dia) (hecho))
+  (:functions (e))
+  (:event amanece :parameters () :precondition (and (sol) (not (dia)))
+    :effect (and (dia) (increase (e) 5)))
+  (:action enviar :parameters () :precondition (>= (e) 5) :effect (hecho)))
+"""
+AMANECER_PROBLEM = """
+(define (problem uno) (:domain amanecer) (:init (= (e) 0) (at 10 (sol))) (:goal (hecho)))
+"""
+
+
+@pytest.mark.parametrize("config", ["gbfs-tff-pref-tb", "gbfs-add", "lazy-ff-pref", "astar-hmax"])
+def test_the_number_an_event_gives_counts_for_the_relaxation(config: str, tmp_path: Path) -> None:
+    # Un literal temporizado dispara un evento que da el número que pide la acción. La relajación
+    # tomaba los eventos sin sus efectos numéricos: el estado inicial era un callejón sin salida.
+    task = build(AMANECER, AMANECER_PROBLEM)
+    assert isinstance(task, DiscreteTask)
+    result = search(task, PRESETS[config])
+    assert result.plan is not None, result.message
+    plan = Plan.from_indices(task, result.plan)
+    assert [(s.time, s.name) for s in plan.steps] == [(10.01, "enviar")]
+    if VALIDATE.exists():
+        (tmp_path / "domain.pddl").write_text(AMANECER)
+        (tmp_path / "problem.pddl").write_text(AMANECER_PROBLEM)
+        output = val(tmp_path / "domain.pddl", tmp_path / "problem.pddl", plan, tmp_path)
+        assert "Plan valid" in output, output
+
+
 @pytest.mark.parametrize("collection", ["smtplan/car-nodrag", "smtplan/generator-events"])
 @pytest.mark.parametrize("problem", ["p01", "p02"])
 def test_pddlplus_collections(collection: str, problem: str, tmp_path: Path) -> None:

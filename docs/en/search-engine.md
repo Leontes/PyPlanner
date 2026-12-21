@@ -575,8 +575,9 @@ temporal engine's.
   until the next change costs what it advances. The reported metric is the plan duration.
 - **Heuristic:** in the relaxation, the wait is an action with one conditional effect per
   process (its rates × δ); *h^hbd* counts the repetitions if the rate is constant, like the
-  clock of a durative action. Events are relaxed rules of cost 0 over facts. What the
-  relaxation does not see, the invariants and the rates set by actions, is added by the
+  clock of a durative action. Events are relaxed rules of cost 0, with their numeric effects:
+  the number an event gives counts, also if a timed literal triggers it. What the relaxation
+  does not see, the invariants and the rates set by actions, is added by the
   next two sections.
 - **Novelty:** variables that change continuously do not count. They take a new value in
   each wait, so every state looked new and the table grew endlessly (in generator-events
@@ -1233,7 +1234,9 @@ carries the pending network and the state of the discretized engine.
     `_wait-until` also jumps to the instants that the constraints wait for (`jump_length`),
     including those of the tasks that the decomposition of a compound task of the network can
     lead to;
-  - timed literals are clock events, at their exact instant, and windows are unfolded into them;
+  - timed literals are clock events, at their exact instant, and windows are unfolded into them.
+    A timed fact that processes or events read always goes this way, in the state, even if no
+    action consults it;
   - a stored instant is the value of the clock (`points_on_clock`, in
     `grounding/htn_points.py`), and the `?start` of an inline, the instant of the method, which
     the network carries as a captured value.

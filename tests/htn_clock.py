@@ -74,7 +74,15 @@ DOMAIN = """
 PRIMITIVES = ("abrir", "cerrar", "servir", "calentar")
 
 
-def random_clock_problem(seed: int, constraints: bool = True) -> tuple[str, str]:
+#: El evento que añade ``til_event``: al encenderse la luz (un literal temporizado), el nivel sube
+#: 2 de golpe, una vez.
+DAWN = """(:event amanece :parameters () :precondition (and (luz) (not (dia)))
+    :effect (and (dia) (increase (nivel) 2)))"""
+
+
+def random_clock_problem(
+    seed: int, constraints: bool = True, til_event: bool = False
+) -> tuple[str, str]:
     """Un dominio con un proceso que llena mientras está abierto, un evento que lo cierra al
     rebosar, tres acciones y una durativa, y dos tareas compuestas (``A`` usa ``B``). Las redes
     llevan restricciones de tiempo, tareas inmediatas, inlines que esperan y bloques ``[ ]``; ``A``
@@ -83,7 +91,9 @@ def random_clock_problem(seed: int, constraints: bool = True) -> tuple[str, str]
     de 1 del oráculo no cruce un umbral que el tiempo exacto no cruza.
 
     Sin ``constraints``, sin las restricciones de tiempo: sin ellas, la búsqueda espera de otra
-    forma (ver :meth:`DiscreteHTNTask._watched_conditions`)."""
+    forma (ver :meth:`DiscreteHTNTask._watched_conditions`). Con ``til_event``, el literal
+    temporizado de la luz dispara además un evento que sube el nivel (:data:`DAWN`): el mundo
+    mira un hecho temporizado, y lo que da un evento cuenta para la relajación."""
     r = random.Random(seed)
     b_methods = " ".join(
         f"(:method b{k} :precondition () :tasks {_network_b(r, constraints)})"
@@ -99,6 +109,10 @@ def random_clock_problem(seed: int, constraints: bool = True) -> tuple[str, str]
         .replace("DURATION", str(r.choice([2, 3, 5])))
         .replace("TASKS", tasks)
     )
+    if til_event:
+        domain = domain.replace("(luz))", "(luz) (dia))").replace(
+            "  (:action abrir", f"  {DAWN}\n  (:action abrir"
+        )
     goal = [_call(r, "A", True, constraints=constraints)]
     if r.random() < 0.5:
         name = r.choice(["servir", "B"])

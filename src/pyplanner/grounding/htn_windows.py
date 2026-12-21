@@ -11,14 +11,16 @@ los literales temporizados (``(at t p)``). Cada predicado se trata de una de est
   Es exacto y no necesita horizonte, pero la heurística no ve las ventanas: con pocas, desplegarlas
   da planes mejores (abrir una ventana es un paso del plan relajado).
 * **Como literales temporizados,** los de PDDL 2.2 (ver :mod:`pyplanner.grounding.temporal`), si su
-  valor decide algo: la condición de un efecto, un corte, un derivado, el objetivo, o qué método
-  se elige en una tarea con corte. También si hay efectos continuos o duraciones variables, que
-  van por programación lineal. Las ventanas periódicas se despliegan hasta el horizonte o, si no lo
-  hay, hasta :data:`DEFAULT_HORIZON` unidades después del último instante escrito.
-* **Con dos hechos,** si además lo cambia una acción. Como en SIADEX, ``p`` es cierto porque lo ha
-  hecho cierto el estado inicial o una acción, o porque está abierta su ventana (otro hecho,
-  ``p@window``): que se cierre la ventana no borra lo primero. Borrar ``p`` borra los dos, hasta que
-  se abra la siguiente ventana. Si ninguna acción lo borra, la ventana va por sus intervalos.
+  valor decide algo: la condición de un efecto, un corte, un derivado, el objetivo, qué método
+  se elige en una tarea con corte, o un proceso o un evento, que suceden solos y tienen que
+  verlo en el estado. También si hay efectos continuos o duraciones variables, que van por
+  programación lineal. Las ventanas periódicas se despliegan hasta el horizonte o, si no lo hay,
+  hasta :data:`DEFAULT_HORIZON` unidades después del último instante escrito.
+* **Con dos hechos,** si además lo cambia una acción (o un evento). Como en SIADEX, ``p`` es
+  cierto porque lo ha hecho cierto el estado inicial o una acción, o porque está abierta su
+  ventana (otro hecho, ``p@window``): que se cierre la ventana no borra lo primero. Borrar ``p``
+  borra los dos, hasta que se abra la siguiente ventana. Si ninguna acción lo borra, la ventana
+  va por sus intervalos.
 
 Los que no consulta nadie no se miran.
 
@@ -298,8 +300,11 @@ def _predicates(node: object) -> set[str]:
 
 
 def _effects(domain: Domain, problem: Problem) -> Iterator[Effect]:
+    """Los efectos que cambian hechos: los de las acciones, las inlines y los eventos (los
+    procesos solo cambian números)."""
     yield from (action.effect for action in domain.actions)
     yield from (cast(Effect, action.effect) for action in domain.durative_actions)
+    yield from (event.effect for event in domain.events)
     for inline in _nodes((domain.tasks, problem.tasks_goal)):
         if isinstance(inline, Inline):
             yield inline.effect
@@ -401,8 +406,11 @@ def _decisive(domain: Domain, problem: Problem) -> set[str]:
 
 def _deciding(domain: Domain, problem: Problem) -> set[str]:
     """Los predicados de los que depende qué hace un paso, o cuáles se pueden dar, tanto si son
-    ciertos como si son falsos."""
+    ciertos como si son falsos. También los de los procesos y los eventos: suceden solos, y su
+    condición decide qué pasa, así que sus hechos tienen que estar en el estado."""
     found = _predicates([rule.condition for rule in domain.derived])
+    found |= _predicates([process.precondition for process in domain.processes])
+    found |= _predicates([event.precondition for event in domain.events])
     for effect in _effects(domain, problem):
         for node in _nodes(effect):
             if isinstance(node, (When, DurativeWhen)):

@@ -586,8 +586,9 @@ temporal.
   duración del plan.
 - **Heurística:** en la relajación, la espera es una acción con un efecto condicional por
   proceso (sus ritmos × δ); *h^hbd* cuenta las repeticiones si el ritmo es constante, como
-  el reloj de una acción durativa. Los eventos son reglas relajadas de coste 0 sobre
-  hechos. Lo que la relajación no ve, las invariantes y los ritmos que fijan las acciones,
+  el reloj de una acción durativa. Los eventos son reglas relajadas de coste 0, con sus
+  efectos numéricos: el número que da un evento cuenta, también si lo dispara un literal
+  temporizado. Lo que la relajación no ve, las invariantes y los ritmos que fijan las acciones,
   lo añaden las dos secciones siguientes.
 - **Novedad:** las variables que cambian de forma continua no cuentan. Toman un valor
   nuevo en cada espera, así que todo estado parecía nuevo y la tabla crecía sin fin (en
@@ -1244,7 +1245,8 @@ lleva la red pendiente y el estado del motor discretizado.
     salta también a los instantes que esperan las restricciones (`jump_length`), incluidas las de
     las tareas a las que puede llevar la descomposición de una compuesta de la red;
   - los literales temporizados son eventos del reloj, en su instante exacto, y las ventanas se
-    despliegan en ellos;
+    despliegan en ellos. Un hecho temporizado que miran los procesos o los eventos va siempre
+    así, en el estado, aunque ninguna acción lo consulte;
   - un instante guardado es el valor del reloj (`points_on_clock`, en
     `grounding/htn_points.py`), y el `?start` de una inline, el instante del método, que la red
     lleva como un valor capturado.

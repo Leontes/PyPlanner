@@ -523,6 +523,119 @@ def test_a_small_economy() -> None:
     assert task.is_goal(state) and round(total) == 32
 
 
+# --- Literales temporizados que mira el mundo -------------------------------------------------
+
+AMANECER = """
+(define (domain amanecer)
+  (:requirements :typing :fluents :time :negative-preconditions :timed-initial-literals
+    :htn-expansion)
+  (:predicates (sol) (dia) (hecho))
+  (:functions (e))
+  MUNDO
+  (:action enviar :parameters () :precondition PRE :effect (hecho)))
+"""
+EVENTO = """(:event amanece :parameters () :precondition (and (sol) (not (dia)))
+    :effect (and (dia) (increase (e) 5)))"""
+PROCESO = "(:process carga :parameters () :precondition (sol) :effect (increase (e) (* #t 1)))"
+
+
+def amanecer(mundo: str, pre: str, init: str) -> tuple[Domain, Problem]:
+    domain = load_domain(parse_hpdl(AMANECER.replace("MUNDO", mundo).replace("PRE", pre)))
+    problem = load_problem(
+        parse_hpdl(
+            f"(define (problem uno) (:domain amanecer) (:init (= (e) 0) {init}) (:goal (hecho))"
+            " (:tasks-goal :tasks ((enviar))))"
+        ),
+        domain,
+    )
+    return domain, problem
+
+
+@pytest.mark.parametrize(
+    ("mundo", "pre", "init", "instante"),
+    [
+        (EVENTO, "(>= (e) 5)", "(at 10 (sol))", 10.01),
+        (EVENTO, "(>= (e) 5)", "(between 10 and 1000 (sol))", 10.01),
+        (EVENTO, "(dia)", "(at 10 (sol))", 10.01),
+        (PROCESO, "(>= (e) 5)", "(at 10 (sol))", 15),
+    ],
+    ids=["evento-numero", "ventana", "evento-hecho", "proceso"],
+)
+@pytest.mark.parametrize(
+    "config", ["astar-blind", "gbfs-goalcount-rnd", "gbfs-tff-pref-tb", "astar-hmax"]
+)
+def test_timed_literals_the_world_reads(
+    mundo: str, pre: str, init: str, instante: float, config: str
+) -> None:
+    # Un hecho temporizado que solo miran un evento o un proceso se quitaba por no consultarlo
+    # ninguna acción, y el evento quedaba sin instanciar. Y la relajación no veía el número que
+    # da un evento: con ella, el estado inicial era un callejón sin salida.
+    plan = solve(*amanecer(mundo, pre, init), [PRESETS[config]], time_limit=60).plan
+    assert pasos(plan) == [(instante, "enviar", None)]  # los instantes del plan van redondeados
+
+
+def test_timed_literals_the_world_reads_are_valid_for_val(tmp_path: Path) -> None:
+    plan = solve(
+        *amanecer(EVENTO, "(>= (e) 5)", "(at 10 (sol))"),
+        [PRESETS["gbfs-tff-pref-tb"]],
+        time_limit=60,
+    ).plan
+    assert plan is not None
+    if VALIDATE.exists():
+        domain = AMANECER.replace("MUNDO", EVENTO).replace("PRE", "(>= (e) 5)")
+        (tmp_path / "domain.pddl").write_text(domain.replace(":htn-expansion", ""))
+        (tmp_path / "problem.pddl").write_text(
+            "(define (problem uno) (:domain amanecer) (:init (= (e) 0) (at 10 (sol)))"
+            " (:goal (hecho)))"
+        )
+        result = validate_primitive(
+            plan.to_ipc(), tmp_path / "domain.pddl", tmp_path / "problem.pddl"
+        )
+        assert result.verdict == "valid", result.message
+
+
+ECLIPSE = """
+(define (domain eclipse)
+  (:requirements :typing :fluents :time :negative-preconditions :timed-initial-literals REQ)
+  (:predicates (sol) (dia) (eclipsado) (hecho))
+  (:functions (e))
+  (:event amanece :parameters () :precondition (and (sol) (not (dia)))
+    :effect (and (dia) (increase (e) 5)))
+  (:event tapa :parameters () :precondition (and (dia) (not (eclipsado)))
+    :effect (and (eclipsado) (not (sol))))
+  (:action enviar :parameters () :precondition (and (sol) (>= (e) 5)) :effect (hecho)))
+"""
+
+
+@pytest.mark.parametrize("config", ["astar-blind", "gbfs-tff-pref-tb", "astar-hmax"])
+def test_a_window_on_a_fact_an_event_deletes(config: str, tmp_path: Path) -> None:
+    # La ventana del sol abre a las 10, el evento lo borra en ese instante y, como cuando lo
+    # borra una acción, la ventana queda cerrada hasta que se abre la siguiente, a las 30. VAL,
+    # con los literales temporizados de las dos ventanas, da el mismo plan por válido.
+    domain = load_domain(parse_hpdl(ECLIPSE.replace("REQ", ":htn-expansion")))
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain eclipse) (:init (= (e) 0)"
+            " (between 10 and 20 (sol)) (between 30 and 40 (sol))) (:goal (hecho))"
+            " (:tasks-goal :tasks ((enviar))))"
+        ),
+        domain,
+    )
+    plan = solve(domain, problem, [PRESETS[config]], time_limit=60).plan
+    assert pasos(plan) == [(30.01, "enviar", None)]
+    if VALIDATE.exists():
+        assert plan is not None
+        (tmp_path / "domain.pddl").write_text(ECLIPSE.replace("REQ", ""))
+        (tmp_path / "problem.pddl").write_text(
+            "(define (problem uno) (:domain eclipse) (:init (= (e) 0) (at 10 (sol))"
+            " (at 20 (not (sol))) (at 30 (sol)) (at 40 (not (sol)))) (:goal (hecho)))"
+        )
+        result = validate_primitive(
+            plan.to_ipc(), tmp_path / "domain.pddl", tmp_path / "problem.pddl"
+        )
+        assert result.verdict == "valid", result.message
+
+
 # --- Las jerarquías del catálogo: la plana, lo mismo que el motor de PDDL+; las que guían -------
 
 
@@ -706,13 +819,15 @@ def test_checking_with_a_finer_step() -> None:
 SEEDS = 60
 
 
-def test_random_plans_on_the_clock_are_valid_and_none_is_missed() -> None:
+@pytest.mark.parametrize("til_event", [False, True], ids=["", "amanecer"])
+def test_random_plans_on_the_clock_are_valid_and_none_is_missed(til_event: bool) -> None:
     # Si el oráculo (las esperas en una rejilla de 1, hasta el 30) encuentra un plan, la búsqueda
     # también. Los planes de los dos cumplen la red según el comprobador, y el de la búsqueda, el
-    # mundo con un paso menor.
+    # mundo con un paso menor. Con el amanecer, el literal temporizado de la luz dispara un evento
+    # que sube el nivel.
     found = 0
     for seed in range(SEEDS):
-        domain_text, problem_text = random_clock_problem(seed)
+        domain_text, problem_text = random_clock_problem(seed, til_event=til_event)
         domain = load_domain(parse_hpdl(domain_text))
         problem = load_problem(parse_hpdl(problem_text), domain)
         task = HTNTask.from_grounding(ground_htn(domain, problem))
@@ -770,16 +885,20 @@ def dos_magnitudes(seed: int) -> tuple[str, str]:
     return BANERA.replace("TAREAS", ""), problem
 
 
-@pytest.mark.parametrize("generator", ["reloj", "dos magnitudes"])
+@pytest.mark.parametrize("generator", ["reloj", "reloj con amanecer", "dos magnitudes"])
 def test_random_plans_without_time_constraints_none_is_missed(generator: str) -> None:
     # Sin restricciones, la espera mira solo lo elegible, y se perdían planes (abrir, esperar y
     # cerrar para algo que pide una inline posterior): la segunda pasada, con la tarea ampliada,
-    # los recupera. El comprobador de la red no admite acciones repetidas en una red: en las de
-    # dos magnitudes, solo el mundo con un paso menor.
+    # los recupera. Con el amanecer, la relajación tiene que ver el nivel que da el evento que
+    # dispara un literal temporizado: si no, daba por perdidos problemas con solución. El
+    # comprobador de la red no admite acciones repetidas en una red: en las de dos magnitudes,
+    # solo el mundo con un paso menor.
     found = widened = 0
     for seed in range(SEEDS_WITHOUT_CONSTRAINTS):
-        if generator == "reloj":
-            domain_text, problem_text = random_clock_problem(seed, constraints=False)
+        if generator != "dos magnitudes":
+            domain_text, problem_text = random_clock_problem(
+                seed, constraints=False, til_event=generator == "reloj con amanecer"
+            )
         else:
             domain_text, problem_text = dos_magnitudes(seed)
         domain = load_domain(parse_hpdl(domain_text))
@@ -794,7 +913,7 @@ def test_random_plans_without_time_constraints_none_is_missed(generator: str) ->
         if result.plan is not None:
             searched = cast(DiscreteHTNTask, planned_task(task, result))
             widened += result.widened
-            if generator == "reloj":
+            if generator != "dos magnitudes":
                 plan = Plan.from_indices(searched, result.plan)
                 assert check_times(domain, problem, plan) is None, seed
             assert searched.check(result.plan, task.delta / 10) is None, seed

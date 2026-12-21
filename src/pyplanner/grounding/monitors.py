@@ -62,7 +62,7 @@ y deja de actualizarse: ya no importa qué pase después.
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from pyplanner.grounding.numeric import variables_of
+from pyplanner.grounding.numeric import NumericAssignment, variables_of
 from pyplanner.grounding.task import Condition, State, bits, mask_of
 
 #: Operadores de las restricciones sin tiempo que vigila un monitor (``at end`` va al objetivo).
@@ -118,11 +118,15 @@ class Monitor:
 @dataclass(frozen=True)
 class MonitorRule:
     """Regla relajada de un monitor (para la heurística): si ``condition`` se cumple, añade
-    ``add_facts`` y quita ``del_facts`` (en la relajación, hace cierto su complementario)."""
+    ``add_facts`` y quita ``del_facts`` (en la relajación, hace cierto su complementario). Las
+    de los eventos de PDDL+ (ver :meth:`DiscreteTask.world_relaxation
+    <pyplanner.grounding.discrete.DiscreteTask.world_relaxation>`) aplican además sus efectos
+    numéricos, ``numeric``."""
 
     condition: Condition
     add_facts: tuple[int, ...] = ()
     del_facts: tuple[int, ...] = ()
+    numeric: tuple[NumericAssignment, ...] = ()
 
 
 def _holds(conditions: Sequence[Condition], state: State) -> bool:

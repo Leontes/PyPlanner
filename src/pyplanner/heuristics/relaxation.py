@@ -43,9 +43,10 @@ para cada objetivo pendiente elige su mejor *soportador* y repite con sus precon
   tiempo que falta, poner en marcha el ritmo no hace subir el valor y acelerarlo lo baja.
   Sin ningún ρ, la arista sigue siendo optimista.
 * **Objetivo disyuntivo.** El valor es el mínimo entre las cláusulas.
-* **Restricciones de trayectoria**: las reglas de los monitores (``done`` de
-  ``sometime``, quitar ``pending`` de ``sometime-after``) son acciones relajadas de coste 0
-  con el mismo operador ficticio que los axiomas.
+* **Restricciones de trayectoria y eventos**: las reglas de los monitores (``done`` de
+  ``sometime``, quitar ``pending`` de ``sometime-after``) y las de los eventos de PDDL+, con
+  sus efectos numéricos, son acciones relajadas de coste 0 con el mismo operador ficticio que
+  los axiomas.
 * **Predicados derivados.** Cada axioma es una acción relajada de coste 0
   que añade su hecho derivado. Todas comparten un **operador ficticio** (el de índice
   ``len(task.actions)``, de coste 0), que nunca es una acción útil. Las condiciones que
@@ -181,7 +182,7 @@ class RelaxedTask:
             self.add.append(adds(rule.add_facts, rule.del_facts))
             self.cost.append(0.0)
             self.operator.append(self.axiom_operator)
-            self._numeric_effects.append(())
+            self._numeric_effects.append(rule.numeric)
         self.goal = [literals(c.pos_facts, c.neg_facts, c.numeric) for c in task.goal]
         self.numeric = list(numeric)
         self.edges: list[tuple[int, int, int, float]] = []

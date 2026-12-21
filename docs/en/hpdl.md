@@ -130,7 +130,10 @@ as PDDL+ is PDDL with processes and events. They are not in the manual nor in SI
 - An immediate task (`! t`) starts right after what precedes it (ε later), but does not delay
   it: if `t` cannot start then, that path is not valid.
 - Timed initial literals and the windows of the initial state happen at their instant, as
-  events. What reads what they change goes ε later.
+  events. What reads what they change goes ε later. Processes and events are triggered by them
+  too: a timed literal can switch a process on or trigger an event, even if no action consults
+  it. An event that deletes a fact with a window closes it, like an action, until the next one
+  opens.
 - A stored instant is a number, the value of the clock: in an action, when it happens; in a
   durative action, at start, `?end` is its start plus its duration, and at end, `?start` is its
   end minus it. In an inline, `?start` is the instant of the method of its compound task, and

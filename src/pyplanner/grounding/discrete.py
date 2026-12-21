@@ -895,16 +895,20 @@ class DiscreteTask(GroundTask):
         actions[self.wait.index] = replace(self.wait, conditional=tuple(effects))
         rules = []
         for event in self.events:
+            # Un evento es una regla relajada, con sus efectos numéricos: el número que da un
+            # evento que activa un literal temporizado también cuenta para la relajación.
             base = Condition(event.pre_facts, event.neg_facts, event.numeric_pre)
-            if event.add_facts or event.del_facts:
-                rules.append(MonitorRule(base, event.add_facts, event.del_facts))
+            if event.add_facts or event.del_facts or event.numeric:
+                rules.append(MonitorRule(base, event.add_facts, event.del_facts, event.numeric))
             for effect in event.conditional:
                 merged = Condition(
                     tuple(sorted({*base.pos_facts, *effect.condition.pos_facts})),
                     tuple(sorted({*base.neg_facts, *effect.condition.neg_facts})),
                     (*base.numeric, *effect.condition.numeric),
                 )
-                rules.append(MonitorRule(merged, effect.add_facts, effect.del_facts))
+                rules.append(
+                    MonitorRule(merged, effect.add_facts, effect.del_facts, effect.numeric)
+                )
         return GroundTask(
             self.domain_name,
             self.problem_name,

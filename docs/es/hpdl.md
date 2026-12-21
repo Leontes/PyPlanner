@@ -129,7 +129,10 @@ PyPlanner añade a HPDL los procesos y los eventos de PDDL+, con su sintaxis tal
 - Una tarea inmediata (`! t`) empieza justo tras lo anterior (ε después), pero no lo retrasa: si
   `t` no puede empezar entonces, ese camino no vale.
 - Los literales temporizados y las ventanas del estado inicial ocurren en su instante, como
-  eventos. Lo que lee lo que cambian va ε después.
+  eventos. Lo que lee lo que cambian va ε después. También los disparan los procesos y los
+  eventos: un literal temporizado puede encender un proceso o disparar un evento, aunque
+  ninguna acción lo consulte. Un evento que borra un hecho con ventana la cierra, como una
+  acción, hasta que se abre la siguiente.
 - Un instante guardado es un número, el valor del reloj: en una acción, cuándo se hace; en una
   durativa, al empezar, `?end` es su inicio más su duración, y al acabar, `?start` es su fin menos
   ella. En una inline, `?start` es el instante del método de su tarea compuesta, y `?end` todavía
