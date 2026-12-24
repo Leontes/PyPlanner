@@ -375,8 +375,10 @@ root 1
 ; cost = 3 (unit cost)
 ```
 
-With durative actions, each action carries its time and its duration, and the plan, its total
-duration:
+With time (durative actions, or processes and events), each action carries its time and its
+duration, and the plan, its total duration. After `<==` there is also a section of comments,
+which pandaPIparser and VAL ignore, with the instants of the decomposition: with them, an
+external checker can check the preconditions of the methods and the conditions of the inlines.
 
 ```text
 ==>
@@ -385,8 +387,21 @@ duration:
 root 1
 1 Fabricar P1 -> en-torno 3 4
 <==
+; instants
+; method 1 0.000
+; end 1 7.000
+; inline 2 1 0 0.000
 ; makespan = 7
 ```
+
+- `method <id> <t>`: the instant of the method of compound task `<id>`.
+- `end <id> <t>`: its end, the first instant that is not before the end of anything inside nor
+  before the lower bounds of its end: those of its time constraints and those that other tasks
+  that read it through a stored instant require.
+- `inline <id> <parent> <k> <t>`: inline `<id>`, the `k`-th one (from 0, in written order, with
+  or without effects) of the network of the method of `<parent>` (`root`: the goal network), at
+  instant `<t>`. Inlines have an identifier, but they do not go in the decomposition lines.
+- The instants, with three decimals, like the actions. A plan without time has no such section.
 
 If the problem has a calendar (`:time-format`, `:time-start` and `:time-unit`), the plan also
 gives, in one comment per action, the dates when it starts and ends:

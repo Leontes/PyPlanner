@@ -56,10 +56,10 @@
   ],
   "$defs": {
     "version": {
-      "description": "Versión del formato (1 a 11). Las versiones nuevas solo añaden construcciones, así que un documento de una versión anterior sigue siendo válido.",
+      "description": "Versión del formato (1 a 12). Las versiones nuevas solo añaden construcciones, así que un documento de una versión anterior sigue siendo válido.",
       "type": "integer",
       "minimum": 1,
-      "maximum": 11
+      "maximum": 12
     },
     "loc": {
       "description": "Posición opcional en el fichero PDDL original (el fichero va en 'source' a nivel de documento).",
@@ -1221,7 +1221,7 @@
       }
     },
     "plan": {
-      "description": "Plan secuencial: la salida del planificador. v9: un plan jerárquico (HPDL) lleva además el identificador de cada acción y la descomposición de la red objetivo.",
+      "description": "Plan secuencial: la salida del planificador. v9: un plan jerárquico (HPDL) lleva además el identificador de cada acción y la descomposición de la red objetivo. v12: con tiempo, los instantes de los métodos, los fines de las tareas compuestas y las inlines.",
       "type": "object",
       "required": [
         "version",
@@ -1358,6 +1358,53 @@
                       "type": "integer",
                       "minimum": 1
                     }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "methods": {
+              "description": "v12 (plan jerárquico con tiempo): el instante del método de cada tarea compuesta, por su identificador.",
+              "$ref": "#/$defs/plan_instants"
+            },
+            "ends": {
+              "description": "v12: el fin de cada tarea compuesta, por su identificador: el primer instante que no es anterior al fin de nada de lo de dentro, ni a las cotas inferiores de su fin que dan sus restricciones de tiempo, ni a lo que le piden otras tareas que lo consultan a través de un instante guardado.",
+              "$ref": "#/$defs/plan_instants"
+            },
+            "inlines": {
+              "description": "v12: las inlines aplicadas, en el orden del plan: su identificador (que no va en 'root' ni en 'subtasks'), la tarea compuesta en cuya red está ('root': la red objetivo), su posición entre las inlines de esa red (en el orden escrito, desde 0) y su instante.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "parent",
+                  "position",
+                  "time"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "parent": {
+                    "oneOf": [
+                      {
+                        "const": "root"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    ]
+                  },
+                  "position": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "time": {
+                    "type": "number",
+                    "minimum": 0
                   }
                 },
                 "additionalProperties": false
@@ -4323,6 +4370,17 @@
         }
       },
       "additionalProperties": false
+    },
+    "plan_instants": {
+      "description": "Instantes por identificador (v12).",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[1-9][0-9]*$"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0
+      }
     }
   }
 }

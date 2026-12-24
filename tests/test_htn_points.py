@@ -246,10 +246,10 @@ def test_random_stored_points(timed_networks: bool) -> None:
         if plan is None:
             assert best is None, (seed, best)
         else:
-            assert checked(*texts, plan), (seed, plan.to_ipc())
+            assert checked(*texts, plan, written=True), (seed, plan.to_ipc())
             found += 1
     assert found > 2
     for seed in range(400):
         texts = random_problem(seed, ["()", "<>", "[]", "[]"], timed_networks, False, True)
         plan = solved(temporal_task(*texts))
-        assert plan is None or checked(*texts, plan), (seed, plan.to_ipc())
+        assert plan is None or checked(*texts, plan, written=True), (seed, plan.to_ipc())

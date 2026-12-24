@@ -1100,9 +1100,12 @@ relajada.
   y agotar la búsqueda no demuestra que no haya plan (`failed`).
 - **Segunda pasada.** Dos estados iguales con distinta línea temporal son el mismo nodo, y al
   descartar uno se puede perder un plan. Si la cola se agota tras descartar alguno, `search` repite
-  con `TemporalHTNTask.distinguishing`: los estados se comparan también por las distancias mínimas entre
-  los pasos que todavía cuentan. Entonces agotar la cola demuestra que no hay plan. Tiene un
-  presupuesto de nodos proporcional al de la primera; si lo agota, se queda la primera respuesta.
+  con `TemporalHTNTask.distinguishing`: los estados se comparan también por las distancias
+  mínimas entre los pasos que todavía cuentan. Entonces agotar la cola demuestra que no hay plan.
+  Si la búsqueda tiene un límite de tiempo o de expansiones, la segunda pasada no tiene otro; si
+  no, o si la búsqueda lleva cota (la *anytime*, para no quitar el tiempo a las siguientes), tiene
+  un presupuesto de nodos proporcional al de la primera. Si lo agota, el resultado es `failed`, y
+  el detalle lo dice: puede haber plan.
 - **Separación.** En HPDL es 0 (`epsilon`), como en SIADEX, y en PDDL 2.1, 0,01. Un dominio con
   efectos continuos (`#t`), que es HPDL+, usa la de PDDL 2.1, porque VAL la exige.
 - **Comprobación.** Las pruebas comparan problemas al azar con un comprobador independiente y
@@ -1165,10 +1168,11 @@ lleva la red pendiente y el estado del motor discretizado.
   enseguida deja la inline sin cumplir.
 - **Segunda pasada con la tarea ampliada.** Por eso, si la búsqueda agota la cola sin plan, se
   repite con la tarea ampliada (`DiscreteHTNTask.widened`), que espera como con restricciones:
-  toda la red y δ. Tiene el mismo presupuesto que la segunda pasada del motor temporal. Donde la
-  primera encuentra plan, nada cambia. Los pasos son los mismos, pero la espera hasta el
-  siguiente cambio no llega siempre al mismo instante: el plan se reconstruye y se comprueba con
-  la tarea ampliada (`SearchResult.widened`, `planned_task`).
+  toda la red y δ. Tiene el mismo límite que la segunda pasada del motor temporal: con un límite
+  de tiempo, solo ese; si no, un presupuesto de nodos, y si lo agota, el detalle dice que puede
+  haber plan con ese δ. Donde la primera encuentra plan, nada cambia. Los pasos son los mismos,
+  pero la espera hasta el siguiente cambio no llega siempre al mismo instante: el plan se
+  reconstruye y se comprueba con la tarea ampliada (`SearchResult.widened`, `planned_task`).
 - **Cada paso.**
   - Una acción, el inicio o el fin de una durativa, o una inline con efectos: sus efectos, los
     eventos en cascada, las invariantes y ε.

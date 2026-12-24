@@ -30,7 +30,7 @@ from pyplanner.search.config import PRESETS, SearchConfig
 from pyplanner.search.engine import EagerSearch, search
 from pyplanner.search.result import SearchResult, SearchStatus
 from tests.catalog import translated_htn, translated_htn_problems, translated_problem
-from tests.htn_time import Checker, Node, Step, best_makespan
+from tests.htn_time import Checker, Node, Step, Written, best_makespan
 
 # --- La red -------------------------------------------------------------------------------------
 
@@ -384,11 +384,15 @@ def test_plan_output() -> None:
     assert plan is not None
     assert plan.to_ipc() == (
         "==>\n3 0.000: (a) [5.000]\n4 5.000: (b) [5.000]\n2 10.000: (x)\n"
-        "root 1 2\n1 Seguidas -> m1 3 4\n<==\n; makespan = 10\n"
+        "root 1 2\n1 Seguidas -> m1 3 4\n<==\n"
+        "; instants\n; method 1 0.000\n; end 1 10.000\n; makespan = 10\n"
     )
     document = plan.to_dict()
     validate_document(document)
     assert document["steps"][1] == {"name": "b", "args": [], "id": 4, "time": 5, "duration": 5}
+    decomposition = document["decomposition"]
+    assert (decomposition["methods"], decomposition["ends"]) == ({"1": 0}, {"1": 10})
+    assert decomposition["inlines"] == []
 
 
 def test_identifiers_follow_the_order_in_time() -> None:
@@ -477,6 +481,16 @@ def test_satellite_with_turn_times() -> None:
     result = search(task, PRESETS["gbfs-tff-pref-tb"])
     assert result.plan is not None and simulate(task, result.plan) is None
     assert checked(*pair, Plan.from_indices(task, result.plan))
+
+
+def test_the_plan_writes_the_instants_of_its_decomposition() -> None:
+    # Las restricciones alargan Llevar hasta 12, aunque lo de dentro acaba en 7: su fin es 12, y
+    # gastado va detrás. El método de cada Llevar va cuando acaba lo anterior.
+    plan = solved(reparto("( ((>= ?duration 12) (Llevar c1 s3)) (gastado) )"))
+    assert plan is not None and plan.instants is not None
+    assert plan.instants.methods == {1: 0, 4: 3, 6: 7}
+    assert plan.instants.ends == {1: 12, 4: 7, 6: 7}
+    assert "<==\n; instants\n; method 1 0.000\n; end 1 12.000\n" in plan.to_ipc()
 
 
 def test_undefined_durations_cannot_be_used() -> None:
@@ -994,7 +1008,10 @@ def random_problem(
     return domain, f"(define (problem p) (:domain azar) {limit} (:init {init}) {goal})"
 
 
-def checked(domain_text: str, problem_text: str, plan: Plan) -> bool:
+def checked(domain_text: str, problem_text: str, plan: Plan, written: bool = False) -> bool:
+    """Si el comprobador independiente acepta el plan: buscando los instantes de los métodos, de
+    los fines de las tareas compuestas y de las inlines o, con ``written``, con los que escribe el
+    plan."""
     domain = load_domain(parse_hpdl(domain_text))
     problem = load_problem(parse_hpdl(problem_text), domain)
     tree = plan.decomposition
@@ -1008,7 +1025,19 @@ def checked(domain_text: str, problem_text: str, plan: Plan) -> bool:
         for n in tree.tasks
     ]
     assert plan.makespan is not None
-    return Checker(domain, problem, plan.makespan + 20).check(steps, nodes, tree.root)
+    instants = None
+    if written:
+        assert plan.instants is not None, "el plan no escribe sus instantes"
+        instants = Written(
+            plan.instants.methods,
+            plan.instants.ends,
+            {
+                (-1 if i.parent is None else i.parent, i.position): plan.instants.inlines[i.ident]
+                for i in tree.inlines
+            },
+        )
+    checker = Checker(domain, problem, plan.makespan + 20)
+    return checker.check(steps, nodes, tree.root, instants)
 
 
 def test_random_plans_are_valid_and_none_is_missed() -> None:
@@ -1022,7 +1051,7 @@ def test_random_plans_are_valid_and_none_is_missed() -> None:
         assert (plan is None) == (best is None), seed
         if plan is not None:
             assert best is not None and plan.makespan is not None
-            assert plan.makespan >= best and checked(*texts, plan), seed
+            assert plan.makespan >= best and checked(*texts, plan, written=True), seed
             found += 1
     assert found > 5
 
@@ -1038,7 +1067,7 @@ def test_random_constraints_and_immediate_tasks(windows: bool) -> None:
         if plan is None:
             assert best is None, seed
             continue
-        assert plan.makespan is not None and checked(*texts, plan), seed
+        assert plan.makespan is not None and checked(*texts, plan, written=True), seed
         assert best is None or plan.makespan >= best, seed
         found += 1
     assert found > 5

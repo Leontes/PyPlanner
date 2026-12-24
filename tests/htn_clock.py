@@ -254,9 +254,10 @@ def grid_plan(
 Edge = tuple[str, str, float]  # (u, v, w): v - u <= w
 
 
-def check_times(domain: Domain, problem: Problem, plan: Plan) -> str | None:
+def check_times(domain: Domain, problem: Problem, plan: Plan, written: bool = False) -> str | None:
     """``None`` si hay unos instantes para los métodos y los fines de las tareas compuestas con
-    los que el plan cumple la red (ver el módulo); si no, por qué."""
+    los que el plan cumple la red (ver el módulo); si no, por qué. Con ``written``, los instantes
+    no se buscan: son los que escribe el plan (``Plan.instants``), y tienen que cumplirla."""
     tree = plan.decomposition
     assert tree is not None and problem.tasks_goal is not None
     steps = dict(zip(tree.actions, plan.steps, strict=True))
@@ -274,6 +275,10 @@ def check_times(domain: Domain, problem: Problem, plan: Plan) -> str | None:
     edges: list[Edge] = []
     stored = {"m": ("Z", 0.0)}  # (m): un punto y un desplazamiento (al principio, 0)
     counter = [0]
+    #: Las inlines: su punto, la tarea en cuya red están (``None``: la red objetivo) y su
+    #: posición entre las de esa red; y cuántas lleva cada red (por el punto de su método).
+    inline_points: list[tuple[str, int | None, int]] = []
+    inlines_in: dict[str, int] = {}
 
     def at_least(v: str, u: str, w: float) -> None:  # v - u >= w
         edges.append((v, u, -w))
@@ -317,6 +322,9 @@ def check_times(domain: Domain, problem: Problem, plan: Plan) -> str | None:
         if isinstance(network, Inline):
             counter[0] += 1
             point = f"I{counter[0]}"
+            k = inlines_in.get(method, 0)
+            inlines_in[method] = k + 1
+            inline_points.append((point, None if method == "Z" else int(method[1:]), k))
             at_least(point, method, 0.0)
             if end is not None:
                 at_most(point, end, 0.0)
@@ -389,6 +397,24 @@ def check_times(domain: Domain, problem: Problem, plan: Plan) -> str | None:
         return f"la descomposición no sigue la red: {error}"
     if root:
         return f"tareas de más en la red objetivo: {sorted(root)}"
+    if written:
+        instants = plan.instants
+        assert instants is not None, "el plan no escribe sus instantes"
+
+        def pin(point: str, value: float) -> None:
+            at_least(point, "Z", value - TOLERANCE)
+            at_most(point, "Z", value + TOLERANCE)
+
+        for ident in nodes:
+            pin(f"S{ident}", instants.methods[ident])
+            pin(f"E{ident}", instants.ends[ident])
+        where = {(i.parent, i.position): instants.inlines[i.ident] for i in tree.inlines}
+        for point, parent, k in inline_points:
+            if (parent, k) not in where:
+                return f"el plan no da el instante de la inline {k} de {parent or 'root'}"
+            pin(point, where[parent, k])
+        if len(where) != len(inline_points):
+            return "el plan da instantes de inlines que no están en la red"
     return _inconsistent(edges)
 
 

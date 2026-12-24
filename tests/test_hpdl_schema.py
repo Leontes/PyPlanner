@@ -24,7 +24,7 @@ PDDL_DOMAIN = """
 @pytest.mark.parametrize("locations", [True, False])
 def test_hpdl_documents_follow_the_schema(text: str, locations: bool) -> None:
     document = parse_hpdl(text, "f.hpdl", locations=locations)
-    assert document["version"] == SCHEMA_VERSION == 11
+    assert document["version"] == SCHEMA_VERSION == 12
     validate_document(document)
 
 

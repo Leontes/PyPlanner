@@ -798,6 +798,46 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         ends = (item.step.time + (item.step.duration or 0.0) for item in steps)
         return steps, max(ends, default=0.0)
 
+    def step_instants(self, plan: tuple[int, ...]) -> tuple[list[float], dict[int, float]]:
+        """El instante de cada paso del plan, también los que no salen en él (los métodos, las
+        inlines y los literales temporizados), y, de cada paso que aplica el método de una tarea
+        compuesta, la cota inferior de su fin: la de ``?end``, la de su inicio más la de
+        ``?duration`` y las que la cuentan desde otros puntos. Si su fin es un punto de la línea
+        temporal (lo nombra algo: ver :meth:`_names_end`), su instante, que pueden retrasar
+        también las restricciones de otras tareas que lo consultan a través de un instante
+        guardado. El plan tiene que ser válido."""
+        state: State = self.init
+        nodes: list[int] = []
+        limits_at: dict[int, Limits] = {}
+        closings: dict[int, int] = {}
+        size = len(self.actions)
+        for position, index in enumerate(plan):
+            timeline = state.timeline if isinstance(state, TemporalState) else Timeline()
+            nodes.append(len(timeline.earliest))
+            base = self.actions[index % size]
+            if base.index in self.instances and isinstance(state, HTNState):
+                _, leaf = self.locate(state.network, base.index, index // size)
+                limits = self._limits(leaf, state.values, timeline.points)
+                if limits is not None:
+                    if limits is not UNLIMITED:
+                        limits_at[position] = limits
+                    if self._names_end(base.index, limits):
+                        closings[position] = len(timeline.earliest) + 1  # ver _advance
+            successor = self.apply(state, self.action_at(index))
+            assert successor is not None, "el plan no es aplicable"
+            state = successor
+        instants, _ = self.step_times(state)
+        times = [instants[node] for node in nodes]
+        bounds: dict[int, float] = {}
+        for position, limits in limits_at.items():
+            low = max(limits.end[0], times[position] + limits.duration[0])
+            for node, earliest, _ in limits.relative_end:
+                low = max(low, instants[node] + earliest)
+            bounds[position] = low
+        for position, closing in closings.items():
+            bounds[position] = max(bounds.get(position, -math.inf), instants[closing])
+        return times, bounds
+
 
 def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> TemporalHTNTask:
     """La tarea de búsqueda de un grounding jerárquico con acciones durativas."""

@@ -23,9 +23,11 @@ from pyplanner.loader.ast import ContinuousEffect, Domain, Problem
 from pyplanner.pddl import parse_pddl
 from pyplanner.plan import Plan
 from pyplanner.planner import solve
+from pyplanner.schema import SCHEMA_VERSION, validate_document
 from pyplanner.search.anytime import path_cost
 from pyplanner.search.config import PRESETS
 from pyplanner.search.engine import planned_task, search
+from pyplanner.search.result import SearchStatus
 from tests.catalog import (
     VALIDATE,
     base_of,
@@ -449,6 +451,52 @@ def test_waits_go_to_what_the_network_needs() -> None:
     assert not [a for a in quieta.applicable(quieta.init) if "wait" in a.name]
 
 
+BREVE = (
+    "(:task Breve :parameters () (:method m :precondition () :tasks ((servir) (:inline () ()))))"
+)
+
+
+def test_the_plan_writes_the_instants_of_its_decomposition() -> None:
+    # Para un comprobador externo: el instante de cada inline y de cada método, y el fin de cada
+    # tarea compuesta, en comentarios detrás de <== (ver pyplanner.plan.htn). La inline (la 3)
+    # se cumple cuando el nivel llega a 5, con la temperatura ya por encima de 37.
+    red = "(([ (calentar) (abrir) ] (:inline (and (>= (nivel) 5) (>= (temp) 37)) ()) (cerrar)))"
+    plan = resuelve(red)
+    assert plan is not None
+    assert "<==\n; instants\n; inline 3 root 0 10.010\n; makespan = 10.01" in plan.to_ipc()
+    document = plan.to_dict()
+    assert document["version"] == SCHEMA_VERSION
+    inline = {"id": 3, "parent": "root", "position": 0, "time": 10.01}
+    assert document["decomposition"]["inlines"] == [inline]
+    validate_document(document)
+    # Una tarea compuesta que alargan sus restricciones acaba en su cota, y lo de detrás espera.
+    plan = resuelve("( ((>= ?duration 4) (Breve)) (abrir) )", tareas=BREVE)
+    assert "; method 1 0.000\n; end 1 4.000\n; inline 4 1 0 0.010" in cast(Plan, plan).to_ipc()
+    assert pasos(plan) == [(0, "servir", None), (4, "abrir", None)]
+
+
+def test_a_second_pass_out_of_budget_says_so() -> None:
+    # Sin límite de tiempo, la segunda pasada (la de la tarea ampliada) tiene un presupuesto de
+    # nodos. Si lo agota, no está demostrado que no haya plan con ese δ, y lo dice.
+    domain = banera(tareas="")
+    problem = load_problem(
+        parse_hpdl(
+            "(define (problem uno) (:domain banera)"
+            " (:init (= (nivel) 0) (= (temp) 20) (= (inicio) 0)) (:tasks-goal :tasks"
+            " (([ (calentar) (abrir) ] (:inline (and (>= (nivel) 5) (>= (temp) 37)) ()) (cerrar))))"
+            ")"
+        ),
+        domain,
+    )
+    config = [PRESETS["gbfs-tff-pref-tb"]]
+    result = solve(domain, problem, config, delta=0.1)
+    assert result.status is SearchStatus.FAILED
+    assert "ha agotado su presupuesto" in result.search.message
+    assert "puede haber plan con este δ" in result.search.message
+    # Con un límite de tiempo, la segunda pasada no tiene más límite que ese, y lo encuentra.
+    assert solve(domain, problem, config, delta=0.1, time_limit=60).plan is not None
+
+
 def test_waiting_for_what_a_later_task_needs() -> None:
     # Sin restricciones de tiempo, la espera mira solo lo elegible: tras abrir, cerrar no tiene
     # nada que esperar y la búsqueda cerraba enseguida, con lo que la inline de detrás ya no se
@@ -836,13 +884,15 @@ def test_random_plans_on_the_clock_are_valid_and_none_is_missed(til_event: bool)
         result = search(task, PRESETS["gbfs-tff-pref-tb"])
         if oracle is not None:
             grid, indices = oracle
-            assert check_times(domain, problem, Plan.from_indices(grid, indices)) is None, seed
+            oracle_plan = Plan.from_indices(grid, indices)
+            assert check_times(domain, problem, oracle_plan, written=True) is None, seed
             assert result.plan is not None, seed
             found += 1
         if result.plan is not None:
             searched = cast(DiscreteHTNTask, planned_task(task, result))
             plan = Plan.from_indices(searched, result.plan)
-            assert check_times(domain, problem, plan) is None, seed
+            # Con los instantes que escribe el plan, no con unos que busque el comprobador.
+            assert check_times(domain, problem, plan, written=True) is None, seed
             assert searched.check(result.plan, task.delta / 10) is None, seed
     assert found >= SEEDS // 8
 
@@ -915,6 +965,6 @@ def test_random_plans_without_time_constraints_none_is_missed(generator: str) ->
             widened += result.widened
             if generator != "dos magnitudes":
                 plan = Plan.from_indices(searched, result.plan)
-                assert check_times(domain, problem, plan) is None, seed
+                assert check_times(domain, problem, plan, written=True) is None, seed
             assert searched.check(result.plan, task.delta / 10) is None, seed
     assert found >= SEEDS_WITHOUT_CONSTRAINTS // 8 and widened > 0

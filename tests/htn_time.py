@@ -95,6 +95,17 @@ class Node:
     subtasks: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class Written:
+    """Los instantes que escribe el plan (``Plan.instants``): el del método y el fin de cada tarea
+    compuesta, por identificador, y el de cada inline, por la tarea en cuya red está (-1: la red
+    objetivo) y su posición entre las inlines de esa red."""
+
+    methods: Mapping[int, float]
+    ends: Mapping[int, float]
+    inlines: Mapping[tuple[int, int], float]
+
+
 @dataclass
 class Event:
     time: float | None
@@ -225,8 +236,21 @@ class Checker:
 
     # --- El plan ------------------------------------------------------------------------------
 
-    def check(self, steps: list[Step], nodes: list[Node], root: tuple[int, ...]) -> bool:
-        """``True`` si el plan es válido."""
+    def check(
+        self,
+        steps: list[Step],
+        nodes: list[Node],
+        root: tuple[int, ...],
+        written: Written | None = None,
+    ) -> bool:
+        """``True`` si el plan es válido. Con ``written``, los instantes de los métodos, de los
+        fines de las tareas compuestas y de las inlines no se buscan: son esos, y tienen que
+        valer."""
+        self._pinned = [
+            bound
+            for ident, end in (written.ends.items() if written is not None else ())
+            for bound in (("origen", ("fin", ident), end), (("fin", ident), "origen", -end))
+        ]
         events: list[Event] = []
         invariants: dict[int, list[tuple[Any, Binding]]] = {}
         durations: list[tuple[Any, Binding, float, int]] = []
@@ -273,8 +297,11 @@ class Checker:
         def store(parent: int, network: Any, binding: Binding, start: Any) -> set[int]:
             """Los sucesos de las inlines de una red que guardan instantes."""
             found = set()
+            # Su posición entre todas las inlines de la red, la que da el plan.
+            positions = [k for k, item in enumerate(_inlines(network)) if item.effect != And()]
             for k, inline in enumerate(_storing(network)):
-                events.append(Event(None, effect=[(inline.effect, binding)], inline=True))
+                time = None if written is None else written.inlines[parent, positions[k]]
+                events.append(Event(time, effect=[(inline.effect, binding)], inline=True))
                 events[-1].opens = _inline(parent, k)
                 events[-1].scope = (start, ("fin", parent))
                 inside[_inline(parent, k)] = {len(events) - 1}
@@ -284,7 +311,8 @@ class Checker:
         def descend(ident: int) -> set[int]:
             if ident not in inside:
                 node = by_ident[ident]
-                events.append(Event(None, opens=ident))
+                time = None if written is None else written.methods[ident]
+                events.append(Event(time, opens=ident))
                 point = len(events) - 1
                 found = {point}
                 for child in node.subtasks:
@@ -726,6 +754,15 @@ def _storing(network: Any) -> Iterator[Inline]:
             yield from _storing(child)
 
 
+def _inlines(network: Any) -> Iterator[Inline]:
+    """Todas las inlines de una red, en el orden escrito."""
+    if isinstance(network, Inline):
+        yield network
+    elif not isinstance(network, TaskCall):
+        for child in network.children:
+            yield from _inlines(child)
+
+
 def _inline(parent: int, k: int) -> int:
     """Un número para la inline ``k`` de la red de ``parent``, que el plan no nombra."""
     return -1000 * (parent + 2) - k
@@ -919,8 +956,10 @@ def _times(
                 for b, _, _ in found
                 if a in order[b]
             ]
+            pinned = getattr(checker, "_pinned", [])
             for tie in product(*ties):
-                times = _Times(checker, events, inside, points, choice, references, [*extra, *tie])
+                bounds = [*extra, *tie, *pinned]
+                times = _Times(checker, events, inside, points, choice, references, bounds)
                 times.order, times.logical = (order if references else None), logical
                 yield times
 
@@ -984,4 +1023,4 @@ def _decompositions(checker: Checker) -> Iterator[tuple[Any, list[Node], tuple[i
             yield calls, nodes, root
 
 
-__all__ = ["Checker", "Node", "Step", "best_makespan"]
+__all__ = ["Checker", "Node", "Step", "Written", "best_makespan"]

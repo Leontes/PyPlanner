@@ -651,6 +651,34 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         ends = (item.step.time + (item.step.duration or 0.0) for item in steps)
         return steps, max(ends, default=0.0)
 
+    def step_instants(self, plan: Sequence[int]) -> tuple[list[float], dict[int, float]]:
+        """El instante de cada paso del plan, también los que no salen en él (los métodos y las
+        inlines), y, de cada paso que aplica el método de una tarea con restricciones de tiempo,
+        la cota inferior de su fin (la de su intervalo: ver :meth:`placed`). El plan tiene que
+        ser válido."""
+        state: State = self.init
+        time = 0.0
+        times: list[float] = []
+        bounds: dict[int, float] = {}
+        size = len(self.actions)
+        for position, index in enumerate(plan):
+            base = self.actions[index % size]
+            times.append(time)
+            if base.index in self.instances and isinstance(state, HTNState):
+                _, leaf = self.locate(state.network, base.index, index // size)
+                if isinstance(leaf, GroundTaskLeaf) and leaf.timing >= 0:
+                    found = self._limits(leaf.timing, state)
+                    clock = self._clock(state)
+                    if found is not None:
+                        _, _, (low_end, _), (low_duration, _) = found
+                        start = time if clock is None else clock
+                        bounds[position] = max(low_end, start + low_duration)
+            successor, _, elapsed = self.timed_transition(state, self.action_at(index))
+            assert successor is not None, "el plan no es aplicable"
+            time = round(time + elapsed, 9)
+            state = successor
+        return times, bounds
+
     def schedule(self, plan: Sequence[int]) -> tuple[list[TemporalStep], float]:
         steps, makespan = self.timed_steps(plan)
         return [item.step for item in steps], makespan

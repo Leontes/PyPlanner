@@ -20,7 +20,14 @@ from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.grounding.htn_temporal import TemporalHTNTask
 from pyplanner.grounding.preferences import final_state
 from pyplanner.grounding.temporal import TemporalTask
-from pyplanner.plan.htn import Decomposition, decompose, ipc_lines
+from pyplanner.plan.htn import (
+    Decomposition,
+    Instants,
+    decompose,
+    instants_lines,
+    instants_of,
+    ipc_lines,
+)
 from pyplanner.schema import SCHEMA_VERSION
 
 
@@ -70,6 +77,9 @@ class Plan:
     violated: tuple[str, ...] = ()
     #: Cómo se descompone la red objetivo en un plan jerárquico (``None`` en los demás).
     decomposition: Decomposition | None = None
+    #: En un plan jerárquico con tiempo, los instantes de su descomposición: los métodos, los
+    #: fines de las tareas compuestas y las inlines (ver :mod:`pyplanner.plan.htn`).
+    instants: Instants | None = None
 
     @property
     def is_temporal(self) -> bool:
@@ -187,6 +197,16 @@ class Plan:
         # del tiempo.
         order = sorted(range(len(timed)), key=lambda i: timed[i].position)
         idents = dict(zip(order, decomposition.actions, strict=True))
+        times, bounds = task.step_instants(indices)
+        ends = {
+            idents[i]: item.step.time + (item.step.duration or 0.0) for i, item in enumerate(timed)
+        }
+        found = instants_of(decomposition, times, bounds, ends)
+        instants = Instants(
+            {ident: _clean(value) for ident, value in found.methods.items()},
+            {ident: _clean(value) for ident, value in found.ends.items()},
+            {ident: _clean(value) for ident, value in found.inlines.items()},
+        )
         steps = []
         for item in timed:
             start, duration = item.step.time, item.step.duration
@@ -210,6 +230,7 @@ class Plan:
             decomposition=replace(
                 decomposition, actions=tuple(idents[i] for i in range(len(timed)))
             ),
+            instants=instants,
         )
 
     def __len__(self) -> int:
@@ -223,6 +244,8 @@ class Plan:
             if not self.is_temporal:
                 lines = [" ".join([step.name, *step.args]) for step in self.steps]
             lines = list(ipc_lines(self.decomposition, lines))
+            if self.instants is not None:
+                lines += instants_lines(self.decomposition, self.instants)
         if self.makespan is not None:
             lines.append(f"; makespan = {_number(self.makespan)}")
         else:
@@ -285,6 +308,21 @@ class Plan:
                     for item in self.decomposition.tasks
                 ],
             }
+            if self.instants is not None:
+                instants = self.instants
+                document["decomposition"] |= {
+                    "methods": {str(i): _number(t) for i, t in instants.methods.items()},
+                    "ends": {str(i): _number(t) for i, t in instants.ends.items()},
+                    "inlines": [
+                        {
+                            "id": inline.ident,
+                            "parent": "root" if inline.parent is None else inline.parent,
+                            "position": inline.position,
+                            "time": _number(instants.inlines[inline.ident]),
+                        }
+                        for inline in self.decomposition.inlines
+                    ],
+                }
         return document
 
     def to_json(self, indent: int | None = 2) -> str:

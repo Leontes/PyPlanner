@@ -107,7 +107,9 @@ BOUND_TOLERANCE = 1e-9
 
 
 #: Cuántos nodos expande como mucho la segunda pasada de una tarea jerárquica con tiempo o con
-#: procesos (ver :func:`search`): un mínimo y, además, tantas veces los de la primera.
+#: procesos (ver :func:`search`): un mínimo y, además, tantas veces los de la primera. Solo si la
+#: búsqueda no tiene un límite de tiempo ni de expansiones propio, o lleva cota (en la búsqueda
+#: *anytime*, para no quitarles el tiempo a las siguientes).
 SECOND_PASS_MINIMUM = 2_000
 SECOND_PASS_FACTOR = 10
 
@@ -164,17 +166,39 @@ def search(
             reported = on_plan
             on_plan = lambda found: reported(replace(found, widened=True))  # noqa: E731
         first = result.statistics
-        budget = SECOND_PASS_MINIMUM + SECOND_PASS_FACTOR * first.expanded
+        limited = config.max_time is not None or config.max_expansions is not None
+        cap = None if limited and bound is None else _second_pass_budget(first.expanded)
+        budget = cap
         if config.max_expansions is not None:
-            budget = min(budget, config.max_expansions - first.expanded)
-        config = config.with_changes(max_expansions=max(0, budget))
+            left = config.max_expansions - first.expanded
+            budget = left if budget is None else min(budget, left)
+        if budget is not None:
+            config = config.with_changes(max_expansions=max(0, budget))
         if config.max_time is not None:
             config = config.with_changes(max_time=max(config.max_time - first.time, 1e-9))
         again = engine_class(exact, config, heuristic, stop, bound, on_plan).run()
+        spent = again.statistics.expanded
         again.statistics.add(first)
         again.statistics.time += first.time
         if again.status is SearchStatus.LIMIT_REACHED:
-            return replace(result, statistics=again.statistics)  # no la ha mejorado
+            what = "con todas las esperas" if widened else "distinguiendo las líneas temporales"
+            if cap is not None and spent >= cap:
+                # Sin plan, pero tampoco demuestra nada: no ha acabado por falta de presupuesto.
+                maybe = "puede haber plan con este δ" if widened else "puede haber plan"
+                message = (
+                    f"la segunda pasada ({what}) ha agotado su presupuesto de {cap} nodos; "
+                    f"{maybe} (con un límite de tiempo, la segunda pasada solo tiene ese)"
+                )
+                if not widened and result.message:
+                    # Por qué la primera no lo demostraba (las ventanas cortadas, por ejemplo)
+                    # sigue siendo cierto. Con la tarea ampliada no: decía que no había plan con
+                    # este δ, y la segunda pasada podría encontrarlo.
+                    message = f"{result.message}; {message}"
+                return replace(result, statistics=again.statistics, message=message)
+            # El límite de tiempo, de memoria o de expansiones de la propia búsqueda.
+            detail = f"la segunda pasada ({what}) no ha terminado"
+            message = f"{again.message}; {detail}" if again.message else detail
+            return replace(again, message=message)
         return replace(again, widened=True) if widened else again
     except MemoryError:
         pass  # el resultado se crea fuera: la traza retiene la memoria de la búsqueda
@@ -189,6 +213,12 @@ def search(
         config_name=config.name,
         message="límite de memoria: se ha agotado la memoria permitida (límite duro)",
     )
+
+
+def _second_pass_budget(expanded: int) -> int:
+    """Los nodos que puede expandir la segunda pasada si no hay otro límite (ver
+    :data:`SECOND_PASS_MINIMUM`)."""
+    return SECOND_PASS_MINIMUM + SECOND_PASS_FACTOR * expanded
 
 
 def planned_task(task: GroundTask, result: SearchResult) -> GroundTask:

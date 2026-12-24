@@ -1,4 +1,4 @@
-# JSON input format (version 11)
+# JSON input format (version 12)
 
 **English** · [Español](../es/formato-json.md)
 
@@ -39,8 +39,10 @@ PDDL file ──(phase 1: pyplanner.pddl)──► JSON ──(phase 2: pyplanne
   - v9: hierarchical plans, with their decomposition;
   - v10: `maintain` and `release` in the effects of a durative action, and the dates of the steps
     of a plan with a calendar;
-  - v11 (current): numbers as arguments of a function, in HPDL (those of the functions with Python
-    code, like `(doble 21)`).
+  - v11: numbers as arguments of a function, in HPDL (those of the functions with Python code,
+    like `(doble 21)`);
+  - v12 (current): the instants of the decomposition of a hierarchical plan with time (see
+    [Plan](#plan-output)).
 
   Each version only **adds** constructs, so a v1 document is still valid.
 - Names start with a letter and go on with letters, digits, `-` or `_`. Up to v7, letters are
@@ -538,6 +540,26 @@ it starts and ends, in its format (`start_date` and, if it is durative, `end_dat
 - `tasks`: each compound task of the plan, with the method that decomposes it and its
   subtasks (actions or other compound tasks), by identifier. Inlines are not tasks: they do
   not appear. Names keep their declared spelling.
+
+A hierarchical plan with time (v12) also carries, in `decomposition`, the instants that the plan
+does not give otherwise, so that an external checker can check the preconditions of the methods
+and the conditions of the inlines (the same as the `; instants` section of the text plan: see
+[HPDL](hpdl.md#solving)):
+
+```json
+"methods": {"1": 0},
+"ends": {"1": 7},
+"inlines": [{"id": 2, "parent": 1, "position": 0, "time": 0}]
+```
+
+- `methods`: the instant of the method of each compound task, by its identifier.
+- `ends`: the end of each compound task: the first instant that is not before the end of
+  anything inside nor before the lower bounds of its end (those of its time constraints and
+  those that other tasks that read it through a stored instant require).
+- `inlines`: the inlines, in plan order: their identifier (which does not go in `root` or
+  `subtasks`), the compound task in whose network they are (`"root"`: the goal network), their
+  position among the inlines of that network (from 0, in written order, with or without
+  effects) and their instant.
 
 ## Errors
 

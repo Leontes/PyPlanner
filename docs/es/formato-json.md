@@ -1,4 +1,4 @@
-# Formato JSON de entrada (versión 11)
+# Formato JSON de entrada (versión 12)
 
 [English](../en/json-format.md) · **Español**
 
@@ -39,8 +39,10 @@ fichero PDDL ──(fase 1: pyplanner.pddl)──► JSON ──(fase 2: pyplann
   - v9: planes jerárquicos, con su descomposición;
   - v10: `maintain` y `release` en los efectos de una acción durativa, y las fechas de los pasos
     de un plan con calendario;
-  - v11 (actual): números como argumentos de una función, en HPDL (los de las funciones con
-    código Python, como `(doble 21)`).
+  - v11: números como argumentos de una función, en HPDL (los de las funciones con código
+    Python, como `(doble 21)`);
+  - v12 (actual): los instantes de la descomposición de un plan jerárquico con tiempo (ver
+    [Plan](#plan-salida)).
 
   Cada versión solo **añade** construcciones, así que un documento v1 sigue siendo
   válido.
@@ -535,6 +537,26 @@ fechas en que empieza y acaba, en su formato (`start_date` y, si es durativa, `e
 - `tasks`: cada tarea compuesta del plan, con el método que la descompone y sus subtareas
   (acciones u otras tareas compuestas), por identificador. Las inlines no son tareas: no
   salen. Los nombres van con su grafía declarada.
+
+Un plan jerárquico con tiempo (v12) lleva además, en `decomposition`, los instantes que el plan
+no dice de otra forma, para que un comprobador externo pueda comprobar las precondiciones de
+los métodos y las condiciones de las inlines (los mismos que la sección `; instants` del plan
+en texto: ver [HPDL](hpdl.md#resolver)):
+
+```json
+"methods": {"1": 0},
+"ends": {"1": 7},
+"inlines": [{"id": 2, "parent": 1, "position": 0, "time": 0}]
+```
+
+- `methods`: el instante del método de cada tarea compuesta, por su identificador.
+- `ends`: el fin de cada tarea compuesta: el primer instante que no es anterior al fin de nada
+  de lo de dentro ni a las cotas inferiores de su fin (las de sus restricciones de tiempo y las
+  que le piden otras tareas que lo consultan a través de un instante guardado).
+- `inlines`: las inlines, en el orden del plan: su identificador (que no va en `root` ni en
+  `subtasks`), la tarea compuesta en cuya red están (`"root"`: la red objetivo), su posición
+  entre las inlines de esa red (desde 0, en el orden escrito, con efectos o sin ellos) y su
+  instante.
 
 ## Errores
 

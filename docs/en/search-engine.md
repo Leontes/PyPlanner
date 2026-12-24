@@ -1092,9 +1092,12 @@ composition.
   is no plan (`failed`).
 - **Second pass.** Two equal states with different timelines are the same node, and dropping one of
   them can lose a plan. If the queue is exhausted after dropping some, `search` starts again with
-  `TemporalHTNTask.distinguishing`: states are compared also by the minimum distances between the steps that
-  still matter. Exhausting the queue then proves that there is no plan. It has a node budget
-  proportional to that of the first pass; if it runs out, the first answer stands.
+  `TemporalHTNTask.distinguishing`: states are compared also by the minimum distances between
+  the steps that still matter. Exhausting the queue then proves that there is no plan. If the
+  search has a time or expansion limit, the second pass has no other one; if not, or if the
+  search has a bound (the anytime one, so as not to take the time of the next ones), it has a
+  node budget proportional to that of the first pass. If it runs out, the result is `failed`,
+  and the detail says so: there may be a plan.
 - **Separation.** It is 0 in HPDL (`epsilon`), as in SIADEX, and 0.01 in PDDL 2.1. A domain with
   continuous effects (`#t`), which is HPDL+, uses that of PDDL 2.1, because VAL requires it.
 - **Checks.** The tests compare random problems with an independent checker and with an oracle
@@ -1155,8 +1158,10 @@ carries the pending network and the state of the discretized engine.
   right away leaves the inline unsatisfied.
 - **Second pass with the widened task.** So, if the search exhausts the queue without a plan, it
   starts again with the widened task (`DiscreteHTNTask.widened`), which waits as with
-  constraints: the whole network and δ. It has the same budget as the second pass of the temporal
-  engine. Where the first pass finds a plan, nothing changes. The steps are the same, but the wait
+  constraints: the whole network and δ. It has the same limit as the second pass of the temporal
+  engine: with a time limit, only that one; otherwise a node budget, and if it runs out, the
+  detail says that there may be a plan with that δ. Where the first pass finds a plan, nothing
+  changes. The steps are the same, but the wait
   until the next change does not always reach the same instant: the plan is rebuilt and checked
   with the widened task (`SearchResult.widened`, `planned_task`).
 - **Each step.**

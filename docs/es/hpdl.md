@@ -373,8 +373,11 @@ root 1
 ; cost = 3 (unit cost)
 ```
 
-Con acciones durativas, cada acción lleva su instante y su duración, y el plan, su duración
-total:
+Con tiempo (acciones durativas, o procesos y eventos), cada acción lleva su instante y su
+duración, y el plan, su duración total. Detrás de `<==` va además una sección de comentarios,
+que pandaPIparser y VAL ignoran, con los instantes de la descomposición: con ellos, un
+comprobador externo puede comprobar las precondiciones de los métodos y las condiciones de las
+inlines.
 
 ```text
 ==>
@@ -383,8 +386,22 @@ total:
 root 1
 1 Fabricar P1 -> en-torno 3 4
 <==
+; instants
+; method 1 0.000
+; end 1 7.000
+; inline 2 1 0 0.000
 ; makespan = 7
 ```
+
+- `method <id> <t>`: el instante del método de la tarea compuesta `<id>`.
+- `end <id> <t>`: su fin, el primer instante que no es anterior al fin de nada de lo de dentro
+  ni a las cotas inferiores de su fin: las de sus restricciones de tiempo y las que le piden
+  otras tareas que lo consultan a través de un instante guardado.
+- `inline <id> <padre> <k> <t>`: la inline `<id>`, la `k`-ésima (desde 0, en el orden escrito,
+  con efectos o sin ellos) de la red del método de `<padre>` (`root`: la red objetivo), en el
+  instante `<t>`. Las inlines tienen identificador, pero no van en las líneas de la
+  descomposición.
+- Los instantes, con tres decimales, como las acciones. Un plan sin tiempo no lleva la sección.
 
 Si el problema tiene un calendario (`:time-format`, `:time-start` y `:time-unit`), el plan da
 también, en un comentario por acción, las fechas en que empieza y acaba:
