@@ -2,8 +2,8 @@
 
 El formato IPC (una acción por línea, ``(accion arg1 arg2)``) es el que leen VAL y el resto
 de herramientas de la comunidad. En un plan temporal cada línea lleva además el tiempo de
-inicio y la duración: ``12.010: (accion arg1 arg2) [20.000]``. Un plan jerárquico (HPDL) va en
-el formato de la competición jerárquica, con su descomposición (ver
+inicio y la duración, con seis decimales: ``12.010000: (accion arg1 arg2) [20.000000]``. Un plan
+jerárquico (HPDL) va en el formato de la competición jerárquica, con su descomposición (ver
 :mod:`pyplanner.plan.htn`). El JSON sigue el esquema de
 :mod:`pyplanner.schema` (``"kind": "plan"``) y es el que usará el proyecto en el que se
 integre el planificador.
@@ -51,11 +51,12 @@ class PlanStep:
         return f"({' '.join([self.name, *self.args])})"
 
     def to_ipc(self) -> str:
-        """La línea del plan en formato IPC."""
+        """La línea del plan en formato IPC: en un plan con tiempo, su instante y su duración con
+        seis decimales (con tres, un instante como 5,477226 cambiaría lo que se cumple en él)."""
         if self.time is None:
             return str(self)
-        line = f"{self.time:.3f}: {self}"
-        return line if self.duration is None else f"{line} [{self.duration:.3f}]"
+        line = f"{self.time:.6f}: {self}"
+        return line if self.duration is None else f"{line} [{self.duration:.6f}]"
 
 
 @dataclass(frozen=True)

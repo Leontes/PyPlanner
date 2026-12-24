@@ -383,9 +383,9 @@ def test_plan_output() -> None:
     plan = solved(taller("( (Seguidas) (x) )"))
     assert plan is not None
     assert plan.to_ipc() == (
-        "==>\n3 0.000: (a) [5.000]\n4 5.000: (b) [5.000]\n2 10.000: (x)\n"
+        "==>\n3 0.000000: (a) [5.000000]\n4 5.000000: (b) [5.000000]\n2 10.000000: (x)\n"
         "root 1 2\n1 Seguidas -> m1 3 4\n<==\n"
-        "; instants\n; method 1 0.000\n; end 1 10.000\n; makespan = 10\n"
+        "; instants\n; method 1 0.000000\n; end 1 10.000000\n; makespan = 10\n"
     )
     document = plan.to_dict()
     validate_document(document)
@@ -490,7 +490,7 @@ def test_the_plan_writes_the_instants_of_its_decomposition() -> None:
     assert plan is not None and plan.instants is not None
     assert plan.instants.methods == {1: 0, 4: 3, 6: 7}
     assert plan.instants.ends == {1: 12, 4: 7, 6: 7}
-    assert "<==\n; instants\n; method 1 0.000\n; end 1 12.000\n" in plan.to_ipc()
+    assert "<==\n; instants\n; method 1 0.000000\n; end 1 12.000000\n" in plan.to_ipc()
 
 
 def test_undefined_durations_cannot_be_used() -> None:

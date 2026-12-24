@@ -222,7 +222,7 @@ def test_instant_actions_in_temporal_plans() -> None:
     plan = solve(task)
     strike = next(s for s in plan.steps if s.name == "strike")
     assert strike.time == 0 and strike.duration is None
-    assert plan.to_ipc().splitlines()[0] == "0.000: (strike)"
+    assert plan.to_ipc().splitlines()[0] == "0.000000: (strike)"
 
 
 # --- Numérico, ?duration y efectos condicionales --------------------------------------
@@ -546,8 +546,8 @@ def test_limits_of_linear_programming(change: tuple[str, str], message: str) -> 
 def test_temporal_plan_output() -> None:
     plan = solve(light())
     assert plan.to_ipc().splitlines() == [
-        "0.000: (light-match) [10.000]",
-        "0.010: (fix-fuse) [4.000]",
+        "0.000000: (light-match) [10.000000]",
+        "0.010000: (fix-fuse) [4.000000]",
         "; makespan = 10",
     ]
     document = plan.to_dict()

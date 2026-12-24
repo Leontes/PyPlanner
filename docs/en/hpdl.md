@@ -382,15 +382,15 @@ external checker can check the preconditions of the methods and the conditions o
 
 ```text
 ==>
-3 0.000: (cargar P1 T1) [2.000]
-4 2.000: (tornear P1) [5.000]
+3 0.000000: (cargar P1 T1) [2.000000]
+4 2.000000: (tornear P1) [5.000000]
 root 1
 1 Fabricar P1 -> en-torno 3 4
 <==
 ; instants
-; method 1 0.000
-; end 1 7.000
-; inline 2 1 0 0.000
+; method 1 0.000000
+; end 1 7.000000
+; inline 2 1 0 0.000000
 ; makespan = 7
 ```
 
@@ -401,7 +401,7 @@ root 1
 - `inline <id> <parent> <k> <t>`: inline `<id>`, the `k`-th one (from 0, in written order, with
   or without effects) of the network of the method of `<parent>` (`root`: the goal network), at
   instant `<t>`. Inlines have an identifier, but they do not go in the decomposition lines.
-- The instants, with three decimals, like the actions. A plan without time has no such section.
+- The instants, with six decimals, like the actions. A plan without time has no such section.
 
 If the problem has a calendar (`:time-format`, `:time-start` and `:time-unit`), the plan also
 gives, in one comment per action, the dates when it starts and ends:

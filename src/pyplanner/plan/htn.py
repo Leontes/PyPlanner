@@ -22,16 +22,16 @@ objetivo y una línea por tarea compuesta: ``id tarea args -> método subtareas`
 son tareas: no salen. Los nombres van con su grafía declarada.
 
 En un plan con acciones durativas, cada acción lleva además su instante y su duración, como en
-el formato temporal: ``2 0.000: (cargar P1 T1) [5.000]``.
+el formato temporal: ``2 0.000000: (cargar P1 T1) [5.000000]``.
 
 **Los instantes de la descomposición.** En un plan con tiempo, detrás de ``<==`` va una sección de
 comentarios (pandaPIparser y VAL los ignoran) con lo que el plan no dice de otra forma, para que
 un comprobador externo pueda comprobar las condiciones de los métodos y de las inlines::
 
     ; instants
-    ; method 1 0.000
-    ; end 1 7.000
-    ; inline 6 1 0 7.000
+    ; method 1 0.000000
+    ; end 1 7.000000
+    ; inline 6 1 0 7.000000
 
 ``method <id> <t>``: el instante del método de la tarea compuesta ``<id>``; ``end <id> <t>``: su
 fin; ``inline <id> <padre> <k> <t>``: la inline ``<id>``, la ``k``-ésima (desde 0, en el orden
@@ -232,16 +232,16 @@ def instants_of(
 
 
 def instants_lines(decomposition: Decomposition, instants: Instants) -> Iterator[str]:
-    """La sección de los instantes, en comentarios (ver el módulo), con tres decimales, como las
+    """La sección de los instantes, en comentarios (ver el módulo), con seis decimales, como las
     acciones."""
     yield "; instants"
     for item in decomposition.tasks:
-        yield f"; method {item.ident} {instants.methods[item.ident]:.3f}"
-        yield f"; end {item.ident} {instants.ends[item.ident]:.3f}"
+        yield f"; method {item.ident} {instants.methods[item.ident]:.6f}"
+        yield f"; end {item.ident} {instants.ends[item.ident]:.6f}"
     for inline in decomposition.inlines:
         parent = "root" if inline.parent is None else inline.parent
         time = instants.inlines[inline.ident]
-        yield f"; inline {inline.ident} {parent} {inline.position} {time:.3f}"
+        yield f"; inline {inline.ident} {parent} {inline.position} {time:.6f}"
 
 
 def ipc_lines(decomposition: Decomposition, steps: Iterable[str]) -> Iterator[str]:

@@ -281,7 +281,7 @@ def test_the_decomposition(capsys: pytest.CaptureFixture[str], tmp_path: Path) -
     problem.write_text(PROBLEMA, encoding="utf-8")
     assert main(["solve", "-q", "-c", "gbfs-tff-pref-tb", str(domain), str(problem)]) == 0
     out = capsys.readouterr().out
-    assert "0.000: (abrir)" in out and "5.000: (cerrar)" in out
+    assert "0.000000: (abrir)" in out and "5.000000: (cerrar)" in out
     assert "Rellenar -> m" in out
 
 
@@ -463,7 +463,7 @@ def test_the_plan_writes_the_instants_of_its_decomposition() -> None:
     red = "(([ (calentar) (abrir) ] (:inline (and (>= (nivel) 5) (>= (temp) 37)) ()) (cerrar)))"
     plan = resuelve(red)
     assert plan is not None
-    assert "<==\n; instants\n; inline 3 root 0 10.010\n; makespan = 10.01" in plan.to_ipc()
+    assert "<==\n; instants\n; inline 3 root 0 10.010000\n; makespan = 10.01" in plan.to_ipc()
     document = plan.to_dict()
     assert document["version"] == SCHEMA_VERSION
     inline = {"id": 3, "parent": "root", "position": 0, "time": 10.01}
@@ -471,7 +471,8 @@ def test_the_plan_writes_the_instants_of_its_decomposition() -> None:
     validate_document(document)
     # Una tarea compuesta que alargan sus restricciones acaba en su cota, y lo de detrás espera.
     plan = resuelve("( ((>= ?duration 4) (Breve)) (abrir) )", tareas=BREVE)
-    assert "; method 1 0.000\n; end 1 4.000\n; inline 4 1 0 0.010" in cast(Plan, plan).to_ipc()
+    instants = "; method 1 0.000000\n; end 1 4.000000\n; inline 4 1 0 0.010000"
+    assert instants in cast(Plan, plan).to_ipc()
     assert pasos(plan) == [(0, "servir", None), (4, "abrir", None)]
 
 

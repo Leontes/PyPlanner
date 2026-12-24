@@ -381,15 +381,15 @@ inlines.
 
 ```text
 ==>
-3 0.000: (cargar P1 T1) [2.000]
-4 2.000: (tornear P1) [5.000]
+3 0.000000: (cargar P1 T1) [2.000000]
+4 2.000000: (tornear P1) [5.000000]
 root 1
 1 Fabricar P1 -> en-torno 3 4
 <==
 ; instants
-; method 1 0.000
-; end 1 7.000
-; inline 2 1 0 0.000
+; method 1 0.000000
+; end 1 7.000000
+; inline 2 1 0 0.000000
 ; makespan = 7
 ```
 
@@ -401,7 +401,7 @@ root 1
   con efectos o sin ellos) de la red del método de `<padre>` (`root`: la red objetivo), en el
   instante `<t>`. Las inlines tienen identificador, pero no van en las líneas de la
   descomposición.
-- Los instantes, con tres decimales, como las acciones. Un plan sin tiempo no lleva la sección.
+- Los instantes, con seis decimales, como las acciones. Un plan sin tiempo no lleva la sección.
 
 Si el problema tiene un calendario (`:time-format`, `:time-start` y `:time-unit`), el plan da
 también, en un comentario por acción, las fechas en que empieza y acaba:
