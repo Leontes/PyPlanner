@@ -57,16 +57,19 @@ To add problems, extend `problems` or `collections` in `tests/dataset.toml`.
 The HPDL ones ([HPDL](hpdl.md)) also come from the catalog, which translates its HTN collections
 to HPDL, and from randomly generated problems:
 
-- **The HTN collections** of IPC 2020 and 2023 and of HDDL 2.1, from the catalog's
+- **The HTN collections** of IPC 2020 and 2023, of HDDL 2.1 and of Klimax, from the catalog's
   `htn-smoke-test` dataset (the smallest problem of each collection), translated to HPDL with
   its translator. `test_hpdl_corpus.py` reads them with both phases and compares the structure
   with the catalog's HPDL reader; `test_htn_grounding.py` grounds them, and
   `test_htn_temporal.py` solves transport, from HDDL 2.1, and satellite, with the turn times
-  of `propios/satellite-hddl21` (translated with `< >`).
+  of `propios/satellite-hddl21` (translated with `< >`), and checks with VAL that with
+  `--separation 0.01` it accepts the plan of Klimax's transport.
 - **The HPDL+ collections** (`hpdl+/`: hierarchies that guide on PDDL+ collections).
   `test_hpdl_processes.py` solves the first problem of each one and validates the primitive
   part of the plan with VAL against the collection it is built on, with the catalog's
-  validator. It also solves the flat hierarchies that its translator writes (`--flat`) and
+  validator, and its decomposition with the catalog's HPDL+ checker (`pddldomains validate
+  --hierarchy`), with the instants the plan writes. It also solves the flat hierarchies that its
+  translator writes (`--flat`) and
   validates their plans with VAL.
 - **SIADEX's semantics:** the hierarchical search tests (`test_htn_search.py` and
   `test_htn_temporal.py`, among others) record as cases what SIADEX does where the manual is
@@ -78,10 +81,14 @@ to HPDL, and from randomly generated problems:
   - the checker uses neither the grounding nor the search: it starts from the domain, the
     problem and the written plan, and looks for instants for the methods and the ends of the
     compound tasks that satisfy the network;
-  - in HPDL+, the plan is also simulated again with a step ten times smaller.
+  - in HPDL+, the plan is also simulated again with a step ten times smaller, and the catalog's
+    HPDL+ checker checks it: it shares the semantics with PyPlanner, but not the code (neither
+    the reader nor the idea of what changes something).
 
   The HPDL+ problems are generated with time constraints and without them, with an event that
-  a timed literal triggers, and on a bathtub with two magnitudes.
+  a timed literal triggers, and on a bathtub with two magnitudes. Those of HPDL time are also
+  generated with a continuous effect, which makes them HPDL+, and go through the catalog's
+  checker.
 
 ## The catalog in the submodule
 

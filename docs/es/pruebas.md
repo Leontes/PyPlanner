@@ -58,15 +58,19 @@ Para añadir problemas basta con ampliar `problems` o `collections` en
 Las de HPDL ([HPDL](hpdl.md)) salen también del catálogo, que traduce sus colecciones HTN a HPDL,
 y de problemas generados al azar:
 
-- **Las colecciones HTN** de las IPC 2020 y 2023 y de HDDL 2.1, del dataset `htn-smoke-test` del
-  catálogo (el problema más pequeño de cada colección), traducidas a HPDL con su traductor.
+- **Las colecciones HTN** de las IPC 2020 y 2023, de HDDL 2.1 y de Klimax, del dataset
+  `htn-smoke-test` del catálogo (el problema más pequeño de cada colección), traducidas a HPDL
+  con su traductor.
   `test_hpdl_corpus.py` las lee con las dos fases y compara la estructura con el lector de HPDL
   del catálogo; `test_htn_grounding.py` las instancia, y `test_htn_temporal.py` resuelve
   transport, de HDDL 2.1, y satellite, con los tiempos de giro de `propios/satellite-hddl21`
-  (traducido con `< >`).
+  (traducido con `< >`), y comprueba con VAL que con `--separation 0.01` acepta el plan de
+  transport de Klimax.
 - **Las colecciones HPDL+** (`hpdl+/`: jerarquías que guían sobre colecciones PDDL+).
   `test_hpdl_processes.py` resuelve el primer problema de cada una y valida con VAL la parte
-  primitiva del plan contra la colección sobre la que va, con el validador del catálogo. También
+  primitiva del plan contra la colección sobre la que va, con el validador del catálogo, y su
+  descomposición, con el comprobador de HPDL+ del catálogo (`pddldomains validate --hierarchy`),
+  con los instantes que escribe el plan. También
   resuelve las jerarquías planas que escribe su traductor (`--flat`) y valida sus planes con
   VAL.
 - **La semántica de SIADEX:** las pruebas de la búsqueda jerárquica (`test_htn_search.py` y
@@ -79,10 +83,14 @@ y de problemas generados al azar:
   - el comprobador no usa ni el grounding ni la búsqueda: parte del dominio, del problema y del
     plan escrito, y busca instantes para los métodos y los fines de las tareas compuestas que
     cumplan la red;
-  - en HPDL+, el plan se vuelve a simular además con un paso diez veces menor.
+  - en HPDL+, el plan se vuelve a simular además con un paso diez veces menor, y lo comprueba el
+    comprobador de HPDL+ del catálogo, que comparte con PyPlanner la semántica, pero no el código
+    (ni el lector ni la idea de qué cambia algo).
 
   Los problemas de HPDL+ se generan con restricciones de tiempo y sin ellas, con un evento que
-  dispara un literal temporizado, y sobre una bañera con dos magnitudes.
+  dispara un literal temporizado, y sobre una bañera con dos magnitudes. Los del tiempo de HPDL
+  se generan también con un efecto continuo, que los hace HPDL+, y pasan por el comprobador del
+  catálogo.
 
 ## El catálogo en el submódulo
 

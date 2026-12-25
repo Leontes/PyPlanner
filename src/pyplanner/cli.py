@@ -103,8 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
         "-t",
         "--time-limit",
         type=float,
-        help="límite de tiempo en segundos (con preferencias, la búsqueda devuelve el mejor "
-        "plan que encuentre en ese tiempo; por defecto, 60)",
+        help="límite de tiempo en segundos, contando la instanciación: la búsqueda tiene lo "
+        "que queda (la instanciación no se interrumpe: si lo agota, no se busca). Con "
+        "preferencias, la búsqueda devuelve el mejor plan que encuentre en ese tiempo; por "
+        "defecto, 60",
     )
     solve_cmd.add_argument(
         "-m",
@@ -117,6 +119,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--delta",
         type=float,
         help="paso de tiempo de las tareas con procesos y eventos (PDDL+; por defecto, 1)",
+    )
+    solve_cmd.add_argument(
+        "--separation",
+        type=float,
+        default=0.0,
+        metavar="SEPARACION",
+        help="en HPDL con tiempo sin efectos continuos, la separación entre los pasos que "
+        "dependen uno de otro (por defecto, 0, como SIADEX; con 0.01, la de PDDL 2.1, y VAL "
+        "acepta los planes). Con efectos continuos (HPDL+), siempre 0.01",
     )
     solve_cmd.add_argument(
         "--improve",
@@ -239,6 +250,8 @@ def _solve(args: argparse.Namespace) -> int:
     problem = read_problem(args.problem, domain)
     if args.delta is not None and args.delta <= 0:
         raise ConfigError("--delta tiene que ser positivo")
+    if args.separation < 0:
+        raise ConfigError("--separation no puede ser negativa")
     if args.config:
         names = list(dict.fromkeys(args.config))  # sin repetidos, en orden
         if len(names) > cores:
@@ -276,6 +289,7 @@ def _solve(args: argparse.Namespace) -> int:
             delta=args.delta,
             python=args.python,
             improve=args.improve,
+            separation=args.separation,
         )
     except MemoryError:
         limit = "" if total is None else f" ({total:.0f} MB)"
@@ -338,7 +352,8 @@ def _report(result: PlanningResult) -> None:
                 f" {mark} {name:22s} {member.status.value:14s} "
                 f"exp={member.statistics.expanded} t={member.statistics.time:.3f} s"
             )
-    err(f"Resultado: {search.status.value} ({search.config_name})")
+    by = f" ({search.config_name})" if search.config_name else ""
+    err(f"Resultado: {search.status.value}{by}")
     err(
         f"Expandidos {stats.expanded}, generados {stats.generated}, "
         f"evaluados {stats.evaluated} en {stats.evaluation_batches} lotes, "

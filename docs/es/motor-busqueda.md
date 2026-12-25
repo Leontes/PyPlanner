@@ -1228,6 +1228,10 @@ pyplanner solve -t 30 dominio.pddl preferencias.pddl  # el mejor plan en 30 s
 
 - El plan sale por la salida estándar y las estadísticas por la de error; `-q` las
   suprime.
+- **Límite de tiempo** (`-t`, o `time_limit` en `solve`): cuenta desde que empieza, con la
+  instanciación, y la búsqueda tiene lo que queda. La instanciación no se interrumpe: si agota
+  el límite, no se busca, y el resultado es `limit_reached`, con el tiempo que ha tardado en el
+  detalle.
 - **Límite de memoria** (`-m`, o `memory_limit` en `solve`): se reparte a partes iguales
   entre los miembros del portfolio. Por defecto es el 80% de la memoria disponible, así
   que una búsqueda larga nunca agota la de la máquina (una búsqueda voraz puede generar

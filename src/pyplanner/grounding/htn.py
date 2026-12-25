@@ -361,12 +361,17 @@ def leaves(network: GroundNetwork) -> Iterator[GroundTaskLeaf | GroundInlineLeaf
 
 @dataclass(frozen=True)
 class MethodInstance:
-    """Un método instanciado: de qué tarea, cuál, con qué ligadura y su red."""
+    """Un método instanciado: de qué tarea, cuál, con qué ligadura y su red.
+
+    ``written``: la posición en la red escrita de cada tarea de ``network``, en el orden de
+    :func:`leaves`, si no es la misma (``< >`` ordena sus elementos de otra forma). El plan da las
+    subtareas en el orden escrito (ver :mod:`pyplanner.plan.htn`)."""
 
     task: TaskKey
     name: str
     binding: tuple[tuple[str, str], ...]
     network: GroundNetwork
+    written: tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -392,6 +397,8 @@ class HTNGrounding:
             están escritos (barajado, con una semilla fija, en las tareas ``:random``).
         instances: cada método, por índice de su acción.
         inlines: los índices de las acciones de las inlines.
+        writing: las de las inlines con un efecto escrito. Cambian algo, aunque la instanciación
+            les quite los efectos que nadie lee: con separación, van seguidas de ella.
         root: la tarea raíz, cuyos métodos son las formas de ligar las variables de la red
             objetivo.
         spelling: la grafía declarada de los nombres que no están en minúsculas, para
@@ -430,6 +437,7 @@ class HTNGrounding:
     methods: dict[TaskKey, tuple[int, ...]]
     instances: dict[int, MethodInstance]
     inlines: frozenset[int]
+    writing: frozenset[int] = frozenset()
     root: TaskKey = (ROOT, ())
     spelling: Mapping[str, str] = field(default_factory=dict)
     cut: frozenset[str] = frozenset()
@@ -981,6 +989,8 @@ class _Builder:
         self.controlled: dict[str, Controlled] = {}
         #: Los parámetros y los átomos que añade, en el orden escrito, cada acción e inline.
         self.added: dict[str, tuple[tuple[str, ...], tuple[Atom, ...]]] = {}
+        #: Las inlines con un efecto escrito (no vacío), por nombre de esquema.
+        self.writing: set[str] = set()
         #: Las variables numéricas auxiliares de los bind que capturan los métodos.
         self.captured_functions: list[Function] = []
         #: Las tareas con corte de métodos y las de métodos en orden aleatorio.
@@ -1307,6 +1317,8 @@ class _Builder:
                     captured=tuple((v, term.function) for v, term in captured.items()),
                 )
             self.added[inline_name] = (names, added_atoms(inline.effect))
+            if _writes(inline.effect):
+                self.writing.add(inline_name)
             reads_in = tuple(search.reads)
             if inline.cut:  # :!inline nunca falla: sin precondición, con el efecto condicionado
                 schema = _Schema(
@@ -1913,6 +1925,7 @@ class _Builder:
         assert schema.network is not None
         binding = dict(zip((p.name for p in schema.parameters), args, strict=True))
         inlines = iter(schema.inlines)
+        calls: list[GroundTaskLeaf] = []  # las tareas, en el orden escrito
 
         def instantiate(network: Network) -> GroundNetwork | None:
             if isinstance(network, TaskCall):
@@ -1932,6 +1945,7 @@ class _Builder:
                 leaf = self.leaves.get(same)
                 if leaf is None:
                     leaf = self.leaves[same] = GroundTaskLeaf(key, network.immediate, timing=timing)
+                calls.append(leaf)
                 return leaf
             if isinstance(network, Inline):
                 indices = by_key.get((next(inlines)[0], args))
@@ -1954,7 +1968,8 @@ class _Builder:
         if network is None:
             return None
         task = (schema.task, args[: schema.task_arity])
-        return MethodInstance(task, schema.method, tuple(binding.items()), network)
+        written = _written_positions(network, calls)
+        return MethodInstance(task, schema.method, tuple(binding.items()), network, written)
 
     def assemble(
         self,
@@ -2008,6 +2023,9 @@ class _Builder:
             {key: tuple(indices) for key, indices in methods.items()},
             instances,
             frozenset(renumber[i] for i in selection.inlines),
+            writing=frozenset(
+                renumber[i] for i in selection.inlines if ground.actions[i].name in self.writing
+            ),
             spelling=dict((*self.domain.spelling, *self.problem.spelling)),
             cut=frozenset(self.cut),
             control=self.search_control(task),
@@ -2384,6 +2402,30 @@ def _calls(network: Network) -> Iterator[TaskCall]:
     elif isinstance(network, (Sequence, Parallel, Permutation)):
         for child in network.children:
             yield from _calls(child)
+
+
+def _written_positions(network: GroundNetwork, calls: list[GroundTaskLeaf]) -> tuple[int, ...]:
+    """La posición en ``calls`` (las tareas en el orden escrito) de cada tarea de ``network``,
+    o ``()`` si están en el mismo orden. Dos tareas iguales (con las mismas restricciones y la
+    misma ``!``) se pueden intercambiar."""
+    found = [leaf for leaf in leaves(network) if isinstance(leaf, GroundTaskLeaf)]
+    if found == calls:
+        return ()
+    free = list(range(len(calls)))
+    positions = []
+    for leaf in found:
+        position = next(i for i in free if calls[i] == leaf)
+        free.remove(position)
+        positions.append(position)
+    return tuple(positions)
+
+
+def _writes(effect: Effect) -> bool:
+    """Si un efecto escrito cambia algo: si no es vacío (``()``, ``(and)``, ``(and (and))``),
+    aunque la instanciación le quite lo que nadie lee."""
+    if isinstance(effect, And):
+        return any(_writes(cast(Effect, part)) for part in effect.args)
+    return True
 
 
 def _inlines(network: Network) -> Iterator[Inline]:

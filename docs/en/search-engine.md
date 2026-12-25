@@ -1220,6 +1220,10 @@ pyplanner solve -t 30 domain.pddl preferences.pddl  # the best plan in 30 s
 
 - The plan goes to standard output and the statistics to standard error; `-q` suppresses
   them.
+- **Time limit** (`-t`, or `time_limit` in `solve`): it counts from the start, with the
+  grounding, and the search gets what is left. The grounding is not interrupted: if it uses up
+  the limit, there is no search, and the result is `limit_reached`, with the time it took in the
+  detail.
 - **Memory limit** (`-m`, or `memory_limit` in `solve`): it is split equally among the
   portfolio members. By default it is 80% of the available memory, so a long search never
   exhausts the machine's (a greedy search can generate hundreds of thousands of states per

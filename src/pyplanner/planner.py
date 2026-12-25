@@ -93,6 +93,7 @@ def solve(
     delta: float | None = None,
     python: bool = False,
     improve: bool = False,
+    separation: float = 0.0,
 ) -> PlanningResult:
     """Resuelve una tarea con una configuración o, si hay varias, con un portfolio paralelo.
 
@@ -108,7 +109,9 @@ def solve(
     de paso, hasta :data:`MAX_REFINEMENTS` veces, dentro del límite de tiempo.
 
     Args:
-        time_limit: límite de tiempo en segundos para cada búsqueda.
+        time_limit: límite de tiempo en segundos, desde que empieza: cuenta la instanciación,
+            y cada búsqueda tiene lo que queda. La instanciación no se interrumpe: si agota el
+            límite, no se busca.
         memory_limit: memoria total (MB) que pueden usar las búsquedas; se reparte a
             partes iguales entre los miembros del portfolio. Por defecto, el 80% de la
             memoria disponible, para que una búsqueda larga nunca agote la de la máquina.
@@ -117,6 +120,10 @@ def solve(
         python: si se puede ejecutar el código Python de una tarea HPDL (ver
             :mod:`pyplanner.hpdl.python`). Sin él, una tarea con código da un error.
         improve: mejorar el plan hasta el límite de tiempo, aunque no haya preferencias.
+        separation: en HPDL con tiempo sin efectos continuos, la separación entre los pasos
+            que dependen uno de otro: 0, como SIADEX, o la de PDDL 2.1 (0,01), para que VAL
+            acepte el plan (ver :func:`pyplanner.grounding.htn_temporal.temporal_htn_task`).
+            En lo demás no cuenta.
 
     Si es HPDL, la búsqueda es jerárquica (:mod:`pyplanner.grounding.htn_task`), y el plan
     lleva su descomposición.
@@ -127,13 +134,15 @@ def solve(
     """
     if not configs:
         raise ValueError("hace falta al menos una configuración de búsqueda")
+    if separation < 0:
+        raise ValueError("la separación entre pasos no puede ser negativa")
     start = time.perf_counter()
     hierarchical = domain.language == "hpdl" or problem.language == "hpdl"
 
     def grounded(step: float | None) -> GroundTask:
         if hierarchical:
             found = ground_htn(domain, problem, python, DELTA if step is None else step)
-            return HTNTask.from_grounding(found)
+            return HTNTask.from_grounding(found, separation)
         return ground(domain, problem, step)
 
     task = grounded(delta)
@@ -150,8 +159,13 @@ def solve(
     anytime = task.preferences is not None or improve
     if anytime and time_limit is None:
         time_limit = DEFAULT_ANYTIME_LIMIT
-    deadline = None if time_limit is None else time.perf_counter() + time_limit
-    result, portfolio = _search(task, configs, time_limit, anytime)
+    deadline = None if time_limit is None else start + time_limit
+    left = None if deadline is None else deadline - time.perf_counter()
+    if left is not None and left <= 0:
+        message = f"el límite de tiempo se ha agotado al instanciar ({grounding_time:.1f} s)"
+        stopped = SearchResult(SearchStatus.LIMIT_REACHED, message=message)
+        return PlanningResult(stopped.status, None, stopped, None, task, grounding_time)
+    result, portfolio = _search(task, configs, left, anytime)
     task = planned_task(task, result)  # la ampliada, si el plan es suyo
     notes: list[str] = []
     refinements = 0

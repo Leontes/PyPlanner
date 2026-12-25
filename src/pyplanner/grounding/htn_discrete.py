@@ -541,7 +541,7 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
             return self._released(after), cost, 0.0  # un método: un instante
         if not self._deadlines_met(after):  # en su instante, antes de ε: lo que acaba con él
             return None, cost, 0.0
-        if base.index in self.inlines and not self._changes_state(base):
+        if base.index in self.inlines and not self.writes(base):
             return self._released(after), cost, 0.0  # una inline sin efectos: un instante
         settled = self.settle(State(after.facts, _round(after.values, state)))
         if settled is None:
@@ -569,15 +569,6 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
             if facts >> flag & 1 and not facts >> atom & 1:
                 return None
         return settled
-
-    def _changes_state(self, action: GroundAction) -> bool:
-        return bool(
-            action.add_facts
-            or action.del_facts
-            or action.numeric
-            or action.conditional
-            or action.index in self.when_effects
-        )
 
     def _reordered(self, state: HTNState, facts: int) -> tuple[int, ...]:
         """El orden de los hechos (ver :attr:`HTNState.order`) cuando los cambian los eventos:
@@ -757,6 +748,7 @@ def discrete_htn_task(grounding: HTNGrounding) -> DiscreteHTNTask:
         methods=grounding.methods,
         instances=grounding.instances,
         inlines=grounding.inlines,
+        writing=grounding.writing,
         spelling=grounding.spelling,
         cut=grounding.cut,
         control=grounding.control,

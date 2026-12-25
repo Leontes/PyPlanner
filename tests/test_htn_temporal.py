@@ -3,6 +3,7 @@
 import pickle
 import random
 import re
+from typing import cast
 
 import pytest
 
@@ -25,11 +26,19 @@ from pyplanner.hpdl.parser import parse_hpdl
 from pyplanner.loader import load_domain, load_problem
 from pyplanner.names import fold
 from pyplanner.plan import Plan, simulate
+from pyplanner.plan.htn import Decomposition, Instants
+from pyplanner.planner import solve
 from pyplanner.schema import validate_document
 from pyplanner.search.config import PRESETS, SearchConfig
 from pyplanner.search.engine import EagerSearch, search
 from pyplanner.search.result import SearchResult, SearchStatus
-from tests.catalog import translated_htn, translated_htn_problems, translated_problem
+from tests.catalog import (
+    check_hierarchy,
+    translated_htn,
+    translated_htn_problems,
+    translated_problem,
+    validate_hpdl,
+)
 from tests.htn_time import Checker, Node, Step, Written, best_makespan
 
 # --- La red -------------------------------------------------------------------------------------
@@ -94,10 +103,10 @@ def test_leaves_remember_the_steps_before_them() -> None:
 # --- Planes ---------------------------------------------------------------------------------------
 
 
-def temporal_task(domain_text: str, problem_text: str) -> TemporalHTNTask:
+def temporal_task(domain_text: str, problem_text: str, separation: float = 0.0) -> TemporalHTNTask:
     domain = load_domain(parse_hpdl(domain_text))
     problem = load_problem(parse_hpdl(problem_text), domain)
-    task = HTNTask.from_grounding(ground_htn(domain, problem))
+    task = HTNTask.from_grounding(ground_htn(domain, problem), separation)
     assert isinstance(task, TemporalHTNTask)
     return task
 
@@ -878,8 +887,126 @@ def test_state_goal_waits_for_a_window() -> None:
         """(define (problem uno) (:domain tienda) (:init (between 20 and 30 (reparto)))
              (:tasks-goal :tasks ((esperar))) (:goal (reparto)))""",
     )
+    # El plan acaba con su red, y el objetivo se mira entonces: esperar acaba cuando se abre la
+    # ventana (antes acababa en 12, fuera de ella, con el reparto del literal de después).
     plan = solved(temporal_task(text, problem))
-    assert timed(plan) == {"esperar": (0, 12)} and plan is not None and plan.makespan == 12
+    assert timed(plan) == {"esperar": (8, 12)} and plan is not None and plan.makespan == 20
+
+
+# --- La separación: HPDL+ y --separation ------------------------------------------------------
+
+#: HPDL+ sin procesos, que va al motor temporal: ``llenar`` tiene un efecto continuo.
+SEPARA = """
+(define (domain separa)
+  (:requirements :typing :fluents :durative-actions :htn-expansion :negative-preconditions
+    :timed-initial-literals)
+  (:predicates (pa) (pb) (pc) (w))
+  (:functions (nivel) (m))
+  (:durative-action llenar :parameters () :duration (= ?duration 2) :condition ()
+    :effect (and (at end (pa)) (increase (nivel) (* #t 1))))
+  (:action uno :parameters () :precondition () :effect (pb))
+  (:action dos :parameters () :precondition () :effect (pc))
+  (:action usa :parameters () :precondition (pa) :effect (pb))
+  (:task Despues :parameters () (:method m :precondition () :tasks ((uno)))))
+"""
+
+
+def separa(tasks: str, init: str = "", goal: str = "") -> tuple[Plan, str]:
+    """El plan de una red en :data:`SEPARA` y el texto de su problema."""
+    problem = (
+        f"(define (problem p) (:domain separa) (:init (= (nivel) 0) (= (m) 0) {init})"
+        f" (:tasks-goal :tasks {tasks}) {goal})"
+    )
+    task = temporal_task(SEPARA, problem)
+    assert task.plus and task.epsilon == pytest.approx(0.01)
+    plan = solved(task)
+    assert plan is not None
+    return plan, problem
+
+
+def assert_hpdl_plus(plan: Plan, problem: str, domain: str = SEPARA) -> None:
+    """El comprobador de HPDL+ del catálogo acepta el plan, con VAL (S0 a S5)."""
+    found = check_hierarchy(domain, problem, plan.to_ipc(), observe=True)
+    assert found.verdict == "valid", (found.problems, found.unchecked)
+
+
+def test_in_hpdl_plus_a_method_goes_after_what_changes_something() -> None:
+    # En [ ], lo segundo va detrás del inicio de lo primero, y con ε si cambia algo; un método,
+    # también (en generator-linear, el método de Repostar iba en el instante del inicio de
+    # generate). Y nunca dos pasos que cambian algo a la vez.
+    plan, problem = separa("[ (llenar) (Despues) ]")
+    steps = cast(dict[str, tuple[float, float | None]], timed(plan))
+    method = cast(Instants, plan.instants).methods[2]
+    assert method >= 0.01 and steps["uno"][0] >= method and steps["llenar"][0] == 0
+    assert_hpdl_plus(plan, problem)
+    plan, problem = separa("< (uno) (dos) >")
+    times = sorted(t for t, _ in cast(dict[str, tuple[float, None]], timed(plan)).values())
+    assert times == [0, 0.01]
+    assert_hpdl_plus(plan, problem)
+
+
+def test_in_hpdl_plus_an_immediate_task_goes_epsilon_after() -> None:
+    # usa depende de llenar: va ε después de su fin, y como mucho ε por ser inmediata. Antes, la
+    # cota de la ! era 0 y no había plan.
+    plan, problem = separa("((llenar) !(usa) (dos))")
+    assert timed(plan) == {"llenar": (0, 2), "usa": (2.01, None), "dos": (2.02, None)}
+    assert_hpdl_plus(plan, problem)
+
+
+def test_in_hpdl_plus_an_inline_that_changes_what_nobody_reads_leaves_epsilon() -> None:
+    plan, problem = separa("((uno) (:inline () (assign (m) 3)) (dos))")
+    assert timed(plan) == {"uno": (0, None), "dos": (0.02, None)}
+    assert cast(Instants, plan.instants).inlines == {2: 0.01}
+    assert_hpdl_plus(plan, problem)
+
+
+def test_the_plan_gives_the_subtasks_in_the_written_order() -> None:
+    # < > guarda sus elementos en un orden canónico, pero el plan los da en el escrito: si no,
+    # dos tareas iguales con restricciones distintas se emparejan mal al comprobarlo.
+    plan, problem = separa("< !(Despues) ((= ?start 6) (Despues)) >")
+    tree = cast(Decomposition, plan.decomposition)
+    methods = cast(Instants, plan.instants).methods
+    assert [methods[ident] for ident in tree.root] == [0, 6]
+    assert_hpdl_plus(plan, problem)
+
+
+def test_the_plan_ends_with_its_network_and_the_goal_is_seen_then() -> None:
+    # El objetivo lo da un literal temporizado en 5: lo último de la red no va antes, porque el
+    # plan acaba con ella (antes, uno iba en 0 y el estado final tenía (w), pero el plan no).
+    plan, problem = separa("((uno))", "(at 5 (w))", "(:goal (w))")
+    assert timed(plan) == {"uno": (5, None)} and plan.makespan == 5
+    assert_hpdl_plus(plan, problem)
+    # Con una inline que espera al final, el plan acaba con ella.
+    plan, problem = separa("((uno) (:inline (w) ()))", "(at 5 (w))", "(:goal (w))")
+    assert timed(plan) == {"uno": (0, None)} and plan.makespan == 5.01
+    assert_hpdl_plus(plan, problem)
+
+
+def test_a_separation_without_continuous_effects() -> None:
+    # HPDL sin efectos continuos va sin separación, como SIADEX; con ella, como en PDDL 2.1.
+    problem = "(define (problem uno) (:domain taller) (:init) (:tasks-goal :tasks ((a) (tras-a))))"
+    task = temporal_task(TALLER, problem)
+    assert not task.plus and task.epsilon == 0
+    assert timed(solved(task)) == {"a": (0, 5), "tras-a": (5, 5)}
+    task = temporal_task(TALLER, problem, separation=0.01)
+    assert not task.plus and task.epsilon == pytest.approx(0.01)
+    assert timed(solved(task)) == {"a": (0, 5), "tras-a": (5.01, 5)}
+    with pytest.raises(ValueError, match="separación"):
+        temporal_task(TALLER, problem, separation=-1)
+
+
+def test_with_a_separation_val_accepts_the_plans() -> None:
+    # En klimax/transport (HDDL 2.1, traducido), VAL rechaza el plan sin separación: una acción
+    # empieza en el instante en que acaba la que consigue su condición.
+    domain_text, problem_text = translated_problem("klimax/transport", "p01")
+    domain = load_domain(parse_hpdl(domain_text))
+    problem = load_problem(parse_hpdl(problem_text), domain)
+    config = [PRESETS["gbfs-tff-pref-tb"]]
+    for separation, valid in ((0.0, False), (0.01, True)):
+        result = solve(domain, problem, config, time_limit=60, separation=separation)
+        assert result.plan is not None, result.search.message
+        found = validate_hpdl(result.plan.to_ipc(), domain_text, problem_text)
+        assert found.valid is valid, found.message
 
 
 # --- Al azar, contra el comprobador y el oráculo -------------------------------------------------
@@ -1086,6 +1213,53 @@ def test_random_plans_with_overlapping_blocks_are_valid(
         if plan is not None:
             assert checked(*texts, plan), seed
             found += 1
+    assert found > 20
+
+
+def with_continuous_effects(texts: tuple[str, str]) -> tuple[str, str]:
+    """El mismo problema en HPDL+: ``d0`` aumenta ``(c)`` de forma continua."""
+    domain, problem = texts
+    domain = domain.replace(":negative-preconditions", ":negative-preconditions :fluents", 1)
+    if "(:functions (m) (n))" in domain:
+        domain = domain.replace("(:functions (m) (n))", "(:functions (m) (n) (c))", 1)
+    else:
+        end = domain.index("))", domain.index("(:predicates ")) + 2  # (:predicates (f) … (h))
+        domain = f"{domain[:end]} (:functions (c)){domain[end:]}"
+    head = "(:durative-action d0 "
+    start = domain.index(":effect (and ", domain.index(head)) + len(":effect (and ")
+    domain = f"{domain[:start]}(increase (c) (* #t 1)) {domain[start:]}"
+    return domain, problem.replace("(:init ", "(:init (= (c) 0) ", 1)
+
+
+@pytest.mark.parametrize(
+    ("brackets", "timed_networks", "windows"),
+    [
+        (["()", "<>"], False, False),
+        (["()", "<>"], True, False),
+        (["()", "<>"], True, True),
+        (["()", "<>", "[]", "[]"], False, False),
+        (["()", "<>", "[]", "[]"], True, False),
+    ],
+    ids=["orden", "restricciones", "ventanas", "solapes", "solapes y restricciones"],
+)
+def test_random_hpdl_plus_plans_pass_the_catalog_checker(
+    brackets: list[str], timed_networks: bool, windows: bool
+) -> None:
+    # Con un efecto continuo, es HPDL+: el comprobador del catálogo (S0, S1 y S3, con los
+    # instantes que escribe el plan) no encuentra nada mal. Comparte con el planificador la
+    # semántica, pero no el código: ni el lector ni la idea de qué cambia algo.
+    found = 0
+    for seed in range(150):
+        texts = with_continuous_effects(random_problem(seed, brackets, timed_networks, windows))
+        task = temporal_task(*texts)
+        assert task.plus, seed
+        plan = solved(task)
+        if plan is None:
+            continue
+        result = check_hierarchy(*texts, plan.to_ipc())
+        assert result.conditions["S0"] == "valid", (seed, result.problems)
+        assert result.verdict != "invalid", (seed, result.problems)
+        found += 1
     assert found > 20
 
 

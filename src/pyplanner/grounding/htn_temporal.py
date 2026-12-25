@@ -76,6 +76,7 @@ import math
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
+from itertools import islice
 from typing import Any, TypeGuard, cast
 
 from pyplanner.errors import UnsupportedFeatureError
@@ -84,6 +85,7 @@ from pyplanner.grounding.htn import (
     ROOT,
     GroundInlineLeaf,
     GroundNetwork,
+    GroundOverlap,
     GroundRunningLeaf,
     GroundSequence,
     GroundSpan,
@@ -131,6 +133,10 @@ from pyplanner.loader.calendar import Calendar
 
 #: El margen de una comparación estricta de una restricción de tiempo.
 STRICT = EPSILON
+
+#: La clave de la línea temporal (``Timeline.changer``) del último paso que ha cambiado algo, en
+#: HPDL+: negativa, como las de las variables, pero fuera de ellas.
+CHANGES = -(1 << 30)
 
 
 class TemporalHTNState(HTNState, TemporalState):  # type: ignore[misc]  # las dos son State
@@ -195,6 +201,8 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             que cambian con el tiempo (ver :mod:`pyplanner.grounding.htn_windows`).
         stored: las variables que guardan instantes (ver :mod:`pyplanner.grounding.htn_points`).
         calendar: el calendario del problema (``:customization``).
+        plus: si es HPDL+ (efectos continuos en el dominio): los pasos que cambian algo van en
+            orden total, a ``epsilon``, y ``[ ]`` ordena también en el tiempo (ver el módulo).
     """
 
     ends: dict[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -205,6 +213,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
     doubt: str | None = None
     stored: frozenset[int] = frozenset()
     calendar: Calendar = field(default_factory=Calendar)
+    plus: bool = False
 
     # --- Pasos ------------------------------------------------------------------------------
 
@@ -220,11 +229,18 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         return self.snaps[action % len(self.actions)].kind == TIL_SNAP
 
     def applicable(self, state: State) -> Iterator[GroundAction]:
-        """Como en :class:`HTNTask`, y el siguiente literal temporizado."""
+        """Como en :class:`HTNTask`, y el siguiente literal temporizado. Con la red vacía, solo
+        si no va después del último paso: el plan acaba con él, y lo que pase luego no cuenta
+        para el objetivo."""
         yield from super().applicable(state)
         done = (state.facts & self.til_done_mask).bit_count()
         if done < len(self.literals):
-            yield self.actions[self.literals[done]]
+            literal = self.actions[self.literals[done]]
+            if isinstance(state, HTNState) and state.network == EMPTY:
+                timeline = state.timeline if isinstance(state, TemporalState) else Timeline()
+                if self.snaps[literal.index].time > max(timeline.earliest) + 1e-9:
+                    return
+            yield literal
 
     @cached_property
     def literals(self) -> tuple[int, ...]:
@@ -315,6 +331,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         points = timeline.points
         instance = self.instances.get(base.index)
         if instance is not None:  # un método: no cambia los hechos
+            behind = _overlapping(state.network, path, (step, 0.0)) if self.plus else state.network
             placed = (
                 self.placed(leaf, instance.network, base.index)
                 if isinstance(leaf, GroundTaskLeaf)
@@ -340,8 +357,10 @@ class TemporalHTNTask(HTNTask, TemporalTask):
                 placed = _scoped(placed, self._scope_values(base.index), (begin, closing))
             elif base.index in self.storing:
                 placed = _scoped(placed, self._scope_values(base.index), (begin, -1))
-            if placed == EMPTY and self._ends_matter:
-                edges += _closed(state.network, path, final)
+            if placed == EMPTY:
+                edges += self._not_before_the_literals(state, timeline, step)
+                if self._ends_matter:
+                    edges += _closed(state.network, path, final)
             extended = self._extend(
                 timeline, state, state, base.index, None, edges, reads, pins, points, closing >= 0
             )
@@ -358,13 +377,14 @@ class TemporalHTNTask(HTNTask, TemporalTask):
                 )
             passed = None
             if closing >= 0 and limits.stretch:
-                passed = Passed(((step, 0.0), (closing, 0.0)), ((closing, 0.0),))
+                passed = Passed(((step, 0.0), (closing, 0.0)), ((closing, self.epsilon),))
             elif placed == EMPTY or limits.stretch:
                 passed = Passed(
-                    ((step, 0.0), *limits.after(step)), limits.since(step, _just_before(leaf))
+                    ((step, 0.0), *limits.after(step)),
+                    limits.since(step, _just_before(leaf), self.epsilon),
                 )
             network = advanced(
-                state.network,
+                behind,
                 path,
                 preceded(placed, Passed(((step, 0.0),), _just_before(leaf))),
                 passed,
@@ -388,6 +408,11 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         remainder = self.remainder(leaf, base.index)
         own = (step, step)  # el principio y el fin de la acción
         closing = -1
+        changing = self.writes(base)
+        separation = self.epsilon if changing else 0.0
+        behind = state.network
+        if self.plus and snap.kind != END_SNAP:  # en [ ], lo de detrás, después del paso
+            behind = _overlapping(behind, path, (step, separation))
         if snap.kind == START_SNAP:
             lengths = _bounds(
                 self.durative[snap.durative].start_bounds, before.values, self.epsilon
@@ -435,8 +460,10 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             edges += _inside(step, spans, 0.0)
             for node, after, before_ in limits.relative_end:
                 edges += _related(node, step, after, before_)
-        if remainder == EMPTY and self._ends_matter:
-            edges += _closed(state.network, path, step)
+        if remainder == EMPTY:
+            edges += self._not_before_the_literals(state, timeline, step)
+            if self._ends_matter:
+                edges += _closed(state.network, path, step)
         if storing:
             if isinstance(leaf, GroundInlineLeaf):
                 own = leaf.scope
@@ -446,7 +473,7 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             points = stored
         extended = self._extend(
             timeline, before, successor, base.index, applied, edges, reads, pins, points,
-            closing >= 0,
+            closing >= 0, (CHANGES,) if self.plus and changing else (),
         )  # fmt: skip
         if extended is None:
             return None
@@ -459,14 +486,37 @@ class TemporalHTNTask(HTNTask, TemporalTask):
             values = tuple(updated)
         done = None
         if remainder == EMPTY:
-            here: tuple[StepBound, ...] = ((step, 0.0),)
-            done = Passed(here, _just_before(leaf) if isinstance(leaf, GroundInlineLeaf) else here)
-        network = advanced(state.network, path, remainder, done)
+            # Lo de detrás va después, con la separación si el paso cambia algo, y una tarea
+            # inmediata, como mucho a ``epsilon``. Una inline que no la deja es un instante, y
+            # pasa lo que acaba justo antes de ella.
+            here: tuple[StepBound, ...] = ((step, separation),)
+            if isinstance(leaf, GroundInlineLeaf) and not (changing and self.epsilon > 0):
+                done = Passed(here, _just_before(leaf))
+            else:
+                done = Passed(here, ((step, self.epsilon),))
+        network = advanced(behind, path, remainder, done)
         order = self._next_order(state, view, base, successor.facts, extra)
         values = _emptied(values, leaf)
         if storing:
             values = tuple(None if i in self.scope_variables else v for i, v in enumerate(values))
         return HTNState(successor.facts, values, network, order), new
+
+    def _not_before_the_literals(
+        self, state: HTNState, timeline: Timeline, step: int
+    ) -> list[Edge]:
+        """Si el paso, que no deja nada en su lugar, es el último de la red, que la red no acabe
+        antes del último literal temporizado aplicado: el plan acaba con ella, y el objetivo se
+        mira entonces (ver :meth:`applicable`). Si nada de lo de antes llega hasta él, el paso
+        va después."""
+        done = (state.facts & self.til_done_mask).bit_count() if self.literals else 0
+        if not done or next(islice(leaves(state.network), 1, None), None) is not None:
+            return []
+        time = self.snaps[self.literals[done - 1]].time - 1e-9
+        reached = sum(1 for t in timeline.earliest if t >= time)
+        literals = sum(1 for k in range(done) if self.snaps[self.literals[k]].time >= time)
+        if reached > literals:  # un paso o un fin de la red ya llega
+            return []
+        return [(0, step, time + 1e-9)]
 
     def _literal(
         self, state: HTNState, base: GroundAction, timeline: Timeline
@@ -731,16 +781,21 @@ class TemporalHTNTask(HTNTask, TemporalTask):
 
     def tightened(self, plan: tuple[int, ...]) -> tuple[int, ...]:
         """El mismo plan sin dejar pasar el tiempo de más: cada literal temporizado se aplica solo
-        cuando el paso siguiente no se puede dar sin él. Si así no sale, ``plan``."""
+        cuando el paso siguiente no se puede dar sin él, salvo los que van antes del último paso
+        (el plan acaba con él, y el objetivo se mira entonces). Si así no sale, ``plan``."""
         if not self.literals:
             return plan
         state: State = self.init
         steps = [index for index in plan if not self.is_timed_literal(index)]
+        literal = [self.is_timed_literal(index) for index in plan]
+        last = max((k for k, is_literal in enumerate(literal) if not is_literal), default=0)
+        before_last = sum(literal[:last])
         found: list[int] = []
         used = 0
         while steps or not self.is_goal(state):
             successor = None
-            if steps and any(a.index == steps[0] for a in self.applicable(state)):
+            ready = len(steps) > 1 or used >= before_last
+            if steps and ready and any(a.index == steps[0] for a in self.applicable(state)):
                 successor = self.apply(state, self.action_at(steps[0]))
             if successor is not None:
                 found.append(steps.pop(0))
@@ -839,8 +894,14 @@ class TemporalHTNTask(HTNTask, TemporalTask):
         return times, bounds
 
 
-def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> TemporalHTNTask:
-    """La tarea de búsqueda de un grounding jerárquico con acciones durativas."""
+def temporal_htn_task(
+    grounding: HTNGrounding, temporal: TemporalTask, separation: float = 0.0
+) -> TemporalHTNTask:
+    """La tarea de búsqueda de un grounding jerárquico con acciones durativas. Sin efectos
+    continuos en el dominio, los pasos que dependen uno de otro van a ``separation`` (0, como
+    en SIADEX); con ellos, es HPDL+, con la separación de PDDL 2.1 (ver el módulo)."""
+    if separation < 0:
+        raise ValueError("la separación entre pasos no puede ser negativa")
     values: dict[str, Any] = {f.name: getattr(temporal, f.name) for f in fields(TemporalTask)}
     assert len(temporal.actions) == len(grounding.task.actions)
     if temporal.linear is not None and any(
@@ -869,9 +930,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
             _hierarchical_snap(grounding, temporal, action, snap)
             for action, snap in zip(grounding.task.actions, temporal.snaps, strict=True)
         ),
-        # Sin separación, como en SIADEX; con efectos continuos en el dominio (HPDL+), la de
-        # PDDL 2.1.
-        epsilon=temporal.epsilon if grounding.continuous else 0.0,
+        epsilon=temporal.epsilon if grounding.continuous else separation,
     )
     values.update(_by_windows(grounding, temporal))
     return TemporalHTNTask(
@@ -880,6 +939,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         methods=grounding.methods,
         instances=grounding.instances,
         inlines=grounding.inlines,
+        writing=grounding.writing,
         spelling=grounding.spelling,
         cut=grounding.cut,
         control=control,
@@ -889,6 +949,7 @@ def temporal_htn_task(grounding: HTNGrounding, temporal: TemporalTask) -> Tempor
         doubt=grounding.doubt,
         stored=stored,
         calendar=grounding.calendar,
+        plus=grounding.continuous,
     )
 
 
@@ -1049,12 +1110,15 @@ class Limits:
         """Los límites inferiores del fin de una tarea compuesta que empieza en ``step``."""
         return tuple(b for b in ((step, self.duration[0]), (0, self.end[0])) if b[1] > 0)
 
-    def since(self, step: int, before: tuple[StepBound, ...]) -> tuple[StepBound, ...]:
+    def since(
+        self, step: int, before: tuple[StepBound, ...], epsilon: float = 0.0
+    ) -> tuple[StepBound, ...]:
         """Cuándo acaba, como tarde, una tarea compuesta sin acciones, o alargada: con lo que la
-        precede (``before``) o, si se puede alargar, con sus límites superiores."""
+        precede (``before``) o, si se puede alargar, con sus límites superiores (más
+        ``epsilon``, lo que puede ir detrás una tarea inmediata)."""
         if not self.stretch:
             return before
-        bounds = ((step, self.duration[1]), (0, self.end[1]))
+        bounds = ((step, self.duration[1] + epsilon), (0, self.end[1] + epsilon))
         return tuple(b for b in bounds if b[1] < math.inf)
 
 
@@ -1193,6 +1257,21 @@ def _advanced(
             # Lo de detrás va justo detrás del intervalo, no de lo que hay dentro.
             passed = Passed(passed.after, ())
     return rebuilt(network, children), passed
+
+
+def _overlapping(network: GroundNetwork, path: tuple[int, ...], bound: StepBound) -> GroundNetwork:
+    """La red con ``bound`` en las primeras tareas del elemento siguiente de cada ``[ ]`` que
+    contiene la tarea de ``path``: en HPDL+, lo de detrás en ``[ ]`` empieza después de los pasos
+    de lo de delante, salvo los fines de las durativas. En la búsqueda ya va después."""
+    if not path:
+        return network
+    assert not isinstance(network, (GroundTaskLeaf, GroundInlineLeaf))
+    i = path[0]
+    children = list(network.children)
+    children[i] = _overlapping(children[i], path[1:], bound)
+    if isinstance(network, GroundOverlap) and i + 1 < len(children):
+        children[i + 1] = preceded(children[i + 1], Passed((bound,), ()))
+    return replace(network, children=tuple(children))
 
 
 def preceded(network: GroundNetwork, passed: Passed) -> GroundNetwork:

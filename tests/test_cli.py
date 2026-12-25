@@ -150,6 +150,21 @@ def test_solve_limit(task: tuple[Path, Path]) -> None:
     assert code == EXIT_NO_PLAN
 
 
+def test_the_time_limit_counts_the_grounding(
+    task: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # La instanciación no se interrumpe, pero cuenta: si agota el límite, no se busca.
+    code = main(["solve", "-c", "astar-blind", "-t", "0.000000001", *map(str, task)])
+    assert code == EXIT_NO_PLAN
+    err = capsys.readouterr().err
+    assert "Resultado: limit_reached\n" in err
+    assert "el límite de tiempo se ha agotado al instanciar" in err
+
+
+def test_a_negative_separation_is_an_error(task: tuple[Path, Path]) -> None:
+    assert main(["solve", "-q", "--separation", "-1", *map(str, task)]) == EXIT_INVALID_INPUT
+
+
 def test_configs_lists_presets(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["configs"]) == 0
     out = capsys.readouterr().out

@@ -208,6 +208,17 @@ class Plan:
             {ident: _clean(value) for ident, value in found.ends.items()},
             {ident: _clean(value) for ident, value in found.inlines.items()},
         )
+        # El plan acaba con su red, también con lo que va detrás de la última acción: una inline
+        # que espera (al objetivo, por ejemplo), un método o una tarea compuesta que alargan sus
+        # restricciones. Un comprobador mira ahí el objetivo.
+        makespan = max(
+            [
+                makespan,
+                *instants.methods.values(),
+                *instants.ends.values(),
+                *instants.inlines.values(),
+            ]
+        )
         steps = []
         for item in timed:
             start, duration = item.step.time, item.step.duration

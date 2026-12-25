@@ -1097,6 +1097,7 @@ class TemporalTask(GroundTask):
         pins: tuple[Pin, ...] = (),
         points: dict[int, tuple[int, float]] | None = None,
         ending: bool = False,
+        extra_writes: Iterable[int] = (),
     ) -> tuple[Timeline, dict[int, float]] | None:
         """Añade el paso a la línea temporal. Devuelve la nueva línea y los valores de las
         variables lineales según el programa lineal, o ``None`` si es inconsistente.
@@ -1105,8 +1106,10 @@ class TemporalTask(GroundTask):
         de la tarea (con los ``when`` que aplica la búsqueda); ``edges``, aristas entre pasos,
         en cualquier sentido, contando el nuevo; ``extra_reads``, lo que lee el paso además de lo
         que lee su acción; ``pins``, todo lo que tiene que caer en una ventana; ``points``, los
-        instantes guardados después del paso, y ``ending``, si se añade además un punto detrás del
-        paso (el siguiente número), que es un fin que todavía no ha llegado."""
+        instantes guardados después del paso; ``ending``, si se añade además un punto detrás del
+        paso (el siguiente número), que es un fin que todavía no ha llegado, y ``extra_writes``,
+        claves que el paso cambia además de lo que escribe su acción (negativas, fuera de las de
+        las variables), para ordenar con ``epsilon`` los pasos que las comparten."""
         snap = self.snaps[action]
         epsilon = self.epsilon
         step = len(timeline.earliest)
@@ -1154,7 +1157,7 @@ class TemporalTask(GroundTask):
             for effect in step_action.conditional:
                 if effect.condition.holds(before):
                     written |= effect.add | effect.delete
-        for key in snap.writes:
+        for key in (*snap.writes, *extra_writes) if extra_writes else snap.writes:
             previous = changer.get(key)
             if previous is not None:
                 after_step(previous, epsilon)

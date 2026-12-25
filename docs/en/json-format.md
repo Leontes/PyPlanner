@@ -505,8 +505,9 @@ version of the format:
 - `violated` (optional, v6): instances of goal and constraint preferences that the plan
   violates, as `"name arg1 arg2"` (see
   [search-engine.md](search-engine.md#preferences-and-anytime-search)).
-- `makespan` (optional, v4): in a plan with time, its total duration. Each step then carries
-  its instant, `time`, and, if it is a durative action, its duration, `duration`:
+- `makespan` (optional, v4): in a plan with time, its total duration (in a hierarchical one,
+  until its network ends, see [HPDL](hpdl.md)). Each step then carries its instant, `time`, and,
+  if it is a durative action, its duration, `duration`:
   `{"name": "drive", "args": ["t1", "a", "b"], "time": 0, "duration": 12.5}`.
 
 A hierarchical plan (HPDL, v9) also carries the identifier of each action (`id`) and the

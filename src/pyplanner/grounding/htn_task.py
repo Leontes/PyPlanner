@@ -136,6 +136,7 @@ class HTNTask(GroundTask):
             orden en que están escritos.
         instances: cada método, por el índice de su pseudoacción.
         inlines: los índices de las pseudoacciones de las inlines.
+        writing: los de las inlines con un efecto escrito (ver :meth:`writes`).
         spelling: la grafía declarada de los nombres que no están en minúsculas.
         cut: las tareas con corte de métodos: de ellas solo se usa el primer método, en el
             orden de ``methods``, con alguna instancia aplicable (y todas sus ligaduras).
@@ -149,15 +150,18 @@ class HTNTask(GroundTask):
     methods: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
     instances: Mapping[int, MethodInstance] = field(default_factory=dict)
     inlines: frozenset[int] = frozenset()
+    writing: frozenset[int] = frozenset()
     spelling: Mapping[str, str] = field(default_factory=dict)
     cut: frozenset[str] = frozenset()
     control: Control | None = None
     when_effects: Mapping[int, GroundAction] = field(default_factory=dict)
 
     @classmethod
-    def from_grounding(cls, grounding: HTNGrounding) -> "HTNTask":
+    def from_grounding(cls, grounding: HTNGrounding, separation: float = 0.0) -> "HTNTask":
         """La tarea de búsqueda de un grounding jerárquico: empieza con la tarea raíz. Con
-        acciones durativas, una :class:`~pyplanner.grounding.htn_temporal.TemporalHTNTask`."""
+        acciones durativas, una :class:`~pyplanner.grounding.htn_temporal.TemporalHTNTask`, con
+        ``separation`` entre los pasos que dependen uno de otro si el dominio no tiene efectos
+        continuos (ver :func:`~pyplanner.grounding.htn_temporal.temporal_htn_task`)."""
         if grounding.world is not None:
             from pyplanner.grounding.htn_discrete import discrete_htn_task
 
@@ -165,7 +169,7 @@ class HTNTask(GroundTask):
         if grounding.temporal is not None:
             from pyplanner.grounding.htn_temporal import temporal_htn_task
 
-            return temporal_htn_task(grounding, grounding.temporal)
+            return temporal_htn_task(grounding, grounding.temporal, separation)
         task = grounding.task
         values: dict[str, Any] = {f.name: getattr(task, f.name) for f in fields(GroundTask)}
         control = grounding.control
@@ -179,6 +183,7 @@ class HTNTask(GroundTask):
             methods=grounding.methods,
             instances=grounding.instances,
             inlines=grounding.inlines,
+            writing=grounding.writing,
             spelling=grounding.spelling,
             cut=grounding.cut,
             control=control,
@@ -186,6 +191,25 @@ class HTNTask(GroundTask):
         )
 
     # --- Pasos ------------------------------------------------------------------------------
+
+    def writes(self, action: GroundAction) -> bool:
+        """Si el paso cambia algo, para la separación que lo sigue: una acción (el inicio o el
+        fin de una durativa), siempre; un método, nunca; una inline, si su efecto escrito no es
+        vacío, aunque la instanciación le haya quitado lo que nadie lee."""
+        index = action.index % len(self.actions)
+        if index in self.instances:
+            return False
+        if index not in self.inlines:
+            return True
+        base = self.actions[index]
+        return bool(
+            index in self.writing
+            or base.add_facts
+            or base.del_facts
+            or base.numeric
+            or base.conditional
+            or index in self.when_effects
+        )
 
     def is_step(self, action: GroundAction) -> bool:
         """``True`` si el paso sale en el plan: una acción primitiva, no un método ni una

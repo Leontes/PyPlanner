@@ -119,6 +119,7 @@ pyplanner solve --delta 0.5 domain.pddl problem.pddl       # PDDL+: time step of
 pyplanner solve --improve -t 60 domain.pddl problem.pddl   # improves the plan for 60 s
 pyplanner solve domain.hpdl problem.hpdl                   # HPDL: the plan and its decomposition
 pyplanner solve --python domain.hpdl problem.hpdl          # HPDL with Python code: if asked
+pyplanner solve --separation 0.01 domain.hpdl problem.hpdl  # HPDL with time, for VAL
 pyplanner configs                                            # configurations and portfolios
 
 # Phase 1: PDDL → JSON

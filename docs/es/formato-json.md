@@ -502,8 +502,9 @@ versión actual del formato:
 - `violated` (opcional, v6): instancias de preferencias del objetivo y de las restricciones
   que el plan incumple, como `"nombre arg1 arg2"` (ver
   [motor-busqueda.md](motor-busqueda.md#preferencias-y-búsqueda-anytime)).
-- `makespan` (opcional, v4): en un plan con tiempo, su duración total. Cada paso lleva entonces
-  su instante, `time`, y, si es una acción durativa, su duración, `duration`:
+- `makespan` (opcional, v4): en un plan con tiempo, su duración total (en uno jerárquico, hasta
+  que acaba su red, ver [HPDL](hpdl.md)). Cada paso lleva entonces su instante, `time`, y, si es
+  una acción durativa, su duración, `duration`:
   `{"name": "drive", "args": ["t1", "a", "b"], "time": 0, "duration": 12.5}`.
 
 Un plan jerárquico (HPDL, v9) lleva además el identificador de cada acción (`id`) y la

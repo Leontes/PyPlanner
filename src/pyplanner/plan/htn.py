@@ -151,6 +151,9 @@ def decompose(task: HTNTask, indices: Iterable[int]) -> Decomposition:
         assert isinstance(leaf, GroundTaskLeaf)
         sub = _tagged(instance.network, idents)
         subtasks = tuple(item.ident for item in leaves(sub) if isinstance(item, GroundTaskLeaf))
+        if instance.written:  # en el orden escrito
+            placed = sorted(zip(instance.written, subtasks, strict=True))
+            subtasks = tuple(ident for _, ident in placed)
         owner = None if leaf.ident == root_leaf.ident else leaf.ident
         parent.update((item.ident, owner) for item in leaves(sub))
         name, args = leaf.key

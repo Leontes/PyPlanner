@@ -103,8 +103,9 @@ PyPlanner añade a HPDL los procesos y los eventos de PDDL+, con su sintaxis tal
   distinto de 0), ni con la red vacía: **el plan acaba con la red**. Si el objetivo de estado
   necesita esperar, una inline al final.
 - **Separación:** las acciones y las inlines con efectos dejan pasar ε = 0,01 detrás, como en
-  PDDL+, porque VAL no admite dos acciones en el mismo instante. Los métodos y las inlines sin
-  efectos son un instante.
+  PDDL+, porque VAL no admite dos acciones en el mismo instante. Cuenta el efecto escrito: una
+  inline que cambia algo que nadie lee también la deja. Los métodos y las inlines sin efectos son
+  un instante.
 - Tras cada cambio, los eventos se disparan en cascada, y un evento no puede romper una
   protección de `:maintain`: si lo hace, ese camino no vale.
 - La precondición de un método solo se exige al aplicarlo, aunque los procesos la cambien
@@ -283,16 +284,23 @@ principio a fin. La duración puede ser 0. En el tiempo:
   SIADEX: cada uno empieza a buscarse cuando ha empezado todo lo de los anteriores. Ese orden
   no es el del tiempo: si no dependen uno de otro, pueden empezar a la vez;
 - una acción puede empezar en el mismo instante en que acaba otra de la que depende, sin
-  separación, como en SIADEX. En PDDL 2.1 hace falta una separación, y VAL la exige: un dominio
-  con efectos continuos (`#t`), que es HPDL+, deja la de PDDL 2.1, 0,01;
+  separación, como en SIADEX. En PDDL 2.1 hace falta una separación, y VAL la exige.
+  `--separation 0.01` (`solve(..., separation=0.01)`) la deja entre los pasos que dependen uno
+  de otro y detrás de las acciones y las inlines con efectos, para que VAL acepte el plan; lo
+  demás no cambia;
+- un dominio con efectos continuos (`#t`) es HPDL+, y sigue su semántica, como con procesos:
+  detrás de cada paso que cambia algo (una acción, el inicio o el fin de una durativa, una inline
+  con efectos) va ε = 0,01, también detrás de lo que va antes en la red, y dos pasos que cambian
+  algo nunca coinciden. En `[ ]`, cada elemento empieza después de los pasos de los anteriores,
+  salvo los fines de sus durativas. La opción no cambia esta separación;
 - una acción no se solapa consigo misma, con los mismos argumentos, como en PDDL 2.1: dos tareas
   iguales de `[ ]` van una detrás de otra (SIADEX las hace a la vez);
 - un método se aplica en un instante, cuando ya se cumple su precondición, y sus tareas no
   empiezan antes; una inline, igual. SIADEX no los ordena en el tiempo, y una tarea puede
   empezar antes de que exista el hecho del que depende su método;
-- una tarea inmediata, `! t`, empieza en el instante en que acaba lo anterior, que se retrasa si
-  hace falta. Si lo anterior es un bloque, todo lo último de él acaba a la vez. Al principio del
-  plan, `t` empieza en 0.
+- una tarea inmediata, `! t`, empieza en el instante en que acaba lo anterior (con separación,
+  como mucho a esa distancia), que se retrasa si hace falta. Si lo anterior es un bloque, todo lo
+  último de él acaba a la vez. Al principio del plan, `t` empieza en 0.
 
 **Restricciones de tiempo.** `((<= ?end 10) (t))` limita el inicio (`?start`), el fin (`?end`) o
 la duración (`?duration`) de una tarea, y con `and`, varios. Sus valores pueden usar funciones, y
@@ -337,6 +345,8 @@ repite, y 16 es lo que pasa entre el fin de una ventana y el principio de la sig
 - `(not p)` vale fuera de las ventanas, con sus extremos (en SIADEX, nunca).
 - Si además lo cambia una acción, `p` es cierto por la acción o por la ventana: que se cierre la
   ventana no borra lo que ha hecho la acción. Una acción que lo borra la cierra hasta la siguiente.
+- El plan acaba con su red, y el objetivo de estado se mira entonces: lo último de la red no va
+  antes de los literales temporizados que ha usado la búsqueda, y uno que llega después no cuenta.
 
 **`:customization`.** `:time-unit`, `:time-format` (el de `strftime` de C) y `:time-start` dan
 sentido a las fechas, que van entre comillas donde va un instante del estado inicial. Los meses y
@@ -359,7 +369,8 @@ detalle dice cuál es:
 
 **El plan** sale en el formato de la competición jerárquica de las IPC: las acciones con su
 identificador, `root` con las tareas de la red objetivo y una línea por cada tarea compuesta,
-con el método que la descompone y sus subtareas. Los nombres van con su grafía declarada:
+con el método que la descompone y sus subtareas, en el orden en que están escritas en la red.
+Los nombres van con su grafía declarada:
 
 ```text
 ==>
@@ -374,9 +385,11 @@ root 1
 ```
 
 Con tiempo (acciones durativas, o procesos y eventos), cada acción lleva su instante y su
-duración, y el plan, su duración total. Detrás de `<==` va además una sección de comentarios,
-que pandaPIparser y VAL ignoran, con los instantes de la descomposición: con ellos, un
-comprobador externo puede comprobar las precondiciones de los métodos y las condiciones de las
+duración, y el plan, su duración total: hasta que acaba su red, también con lo que va detrás de
+la última acción (una inline que espera, un método o una tarea compuesta que alargan sus
+restricciones), porque el objetivo se mira entonces. Detrás de `<==` va además una sección de
+comentarios, que pandaPIparser y VAL ignoran, con los instantes de la descomposición: con ellos,
+un comprobador externo puede comprobar las precondiciones de los métodos y las condiciones de las
 inlines.
 
 ```text

@@ -103,8 +103,9 @@ as PDDL+ is PDDL with processes and events. They are not in the manual nor in SI
   processes with a rate other than 0), nor with an empty network: **the plan ends with the
   network**. If the state goal needs waiting, an inline at the end.
 - **Separation:** actions and inlines with effects let ε = 0.01 pass after them, as in PDDL+,
-  because VAL does not accept two actions at the same instant. Methods and inlines without
-  effects are an instant.
+  because VAL does not accept two actions at the same instant. The written effect counts: an
+  inline that changes something nobody reads leaves it too. Methods and inlines without effects
+  are an instant.
 - After each change, events fire in cascade, and an event cannot break a `:maintain` protection:
   if it does, that path is not valid.
 - A method precondition is only required when the method is applied, even if processes change
@@ -285,16 +286,23 @@ time:
   SIADEX: each one starts being searched when everything in the previous ones has started. That
   is not the order in time: if they do not depend on each other, they can start together;
 - an action can start at the very instant another one it depends on ends, with no separation,
-  as in SIADEX. PDDL 2.1 needs a separation, and VAL requires it: a domain with continuous effects
-  (`#t`), which is HPDL+, leaves that of PDDL 2.1, 0.01;
+  as in SIADEX. PDDL 2.1 needs a separation, and VAL requires it. `--separation 0.01`
+  (`solve(..., separation=0.01)`) leaves it between the steps that depend on each other and after
+  the actions and the inlines with effects, so that VAL accepts the plan; nothing else changes;
+- a domain with continuous effects (`#t`) is HPDL+, and follows its semantics, as with
+  processes: after each step that changes something (an action, the start or the end of a
+  durative one, an inline with effects) goes ε = 0.01, also after what goes before in the
+  network, and two steps that change something never coincide. In `[ ]`, each element starts
+  after the steps of the previous ones, except the ends of their durative actions. The option
+  does not change this separation;
 - an action does not overlap itself, with the same arguments, as in PDDL 2.1: two equal tasks of
   `[ ]` go one after the other (SIADEX runs them at the same time);
 - a method is applied at an instant, when its precondition already holds, and its tasks do not
   start before it; an inline, likewise. SIADEX does not order them in time, and a task can start
   before the fact its method depends on exists;
-- an immediate task, `! t`, starts at the instant what goes before it ends, which is delayed if
-  needed. If what goes before it is a block, everything last in it ends at the same time. At the
-  beginning of the plan, `t` starts at 0.
+- an immediate task, `! t`, starts at the instant what goes before it ends (with a separation,
+  at most that far), which is delayed if needed. If what goes before it is a block, everything
+  last in it ends at the same time. At the beginning of the plan, `t` starts at 0.
 
 **Time constraints.** `((<= ?end 10) (t))` bounds the start (`?start`), the end (`?end`) or the
 duration (`?duration`) of a task, and several of them with `and`. Their values can use functions,
@@ -339,6 +347,9 @@ the time between the end of a window and the beginning of the next one.
 - `(not p)` holds outside the windows, with their ends (in SIADEX, never).
 - If an action changes it too, `p` is true because of the action or of the window: closing the
   window does not delete what the action did. An action that deletes it closes it until the next one.
+- The plan ends with its network, and the state goal is checked then: the last step of the
+  network does not go before the timed literals the search has used, and one that comes later
+  does not count.
 
 **`:customization`.** `:time-unit`, `:time-format` (that of C's `strftime`) and `:time-start` give
 meaning to dates, which go between quotes wherever an instant of the initial state goes. Months and
@@ -361,7 +372,8 @@ detail says which one it is:
 
 **The plan** is written in the format of the IPC hierarchical track: the actions with their
 identifier, `root` with the tasks of the goal network and one line per compound task, with the
-method that decomposes it and its subtasks. Names keep their declared spelling:
+method that decomposes it and its subtasks, in the order they are written in the network. Names
+keep their declared spelling:
 
 ```text
 ==>
@@ -376,7 +388,9 @@ root 1
 ```
 
 With time (durative actions, or processes and events), each action carries its time and its
-duration, and the plan, its total duration. After `<==` there is also a section of comments,
+duration, and the plan, its total duration: until its network ends, also with what goes after
+the last action (an inline that waits, a method or a compound task its constraints stretch),
+because the goal is checked then. After `<==` there is also a section of comments,
 which pandaPIparser and VAL ignore, with the instants of the decomposition: with them, an
 external checker can check the preconditions of the methods and the conditions of the inlines.
 

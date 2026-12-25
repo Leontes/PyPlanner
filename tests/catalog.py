@@ -17,6 +17,8 @@ import os
 import resource
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -25,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pddldomains import Catalog
     from pddldomains.catalog import Task
+    from pddldomains.hpdl.checker import CheckResult
     from pddldomains.val import ValResult
 
 REPO = Path(__file__).resolve().parent.parent
@@ -34,9 +37,10 @@ CATALOG_REPO = REPO / "vendor" / "PDDLDomains"
 DATASET_FILE = Path(__file__).resolve().with_name("dataset.toml")
 #: VAL, compilado con ``scripts/build_val.sh``.
 VALIDATE = REPO / "tools" / "bin" / "Validate"
-#: Las colecciones HTN (HDDL) del catálogo: las 38 de las IPC 2020 y 2023, las dos de HDDL 2.1 y
-#: ``propios/satellite-hddl21``. Un test lo comprueba, para que ninguna desaparezca en silencio.
-HTN_COLLECTIONS = 41
+#: Las colecciones HTN (HDDL) del catálogo: las 38 de las IPC 2020 y 2023, las dos de HDDL 2.1,
+#: ``propios/satellite-hddl21`` y las cuatro de ``klimax``. Un test lo comprueba, para que ninguna
+#: desaparezca en silencio.
+HTN_COLLECTIONS = 45
 
 
 @dataclass(frozen=True)
@@ -146,29 +150,69 @@ def translated_problem(
     return translation.files[domain], translation.files[f"{task.name}.hpdl"]
 
 
-def validate_primitive(plan: str, domain: Path, problem: Path) -> "ValResult":
-    """Valida con VAL (el de ``tools/bin``) la parte primitiva de un plan de HPDL (sus acciones,
-    con su instante y su duración) en un dominio y un problema PDDL, con el validador del
-    catálogo: como ``pddldomains validate --task`` en una colección HPDL+, contra su base."""
+@contextmanager
+def _our_val() -> Iterator[int]:
+    """El VAL de PyPlanner (el de ``tools/bin``), no el del catálogo, para lo que lo llame el
+    paquete del catálogo; da la memoria que puede usar cada llamada (MB)."""
     catalog()  # importa pddldomains del submódulo
     from pddldomains import val
 
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
     memory = 2048 if hard == resource.RLIM_INFINITY else min(2048, hard // 2**20 - 256)
-    with tempfile.TemporaryDirectory(prefix="pyplanner-val-") as temporary:
+    previous = os.environ.get(val.ENV_VAR)
+    os.environ[val.ENV_VAR] = str(VALIDATE.parent)
+    try:
+        yield memory
+    finally:
+        if previous is None:
+            del os.environ[val.ENV_VAR]
+        else:
+            os.environ[val.ENV_VAR] = previous
+
+
+def validate_primitive(plan: str, domain: Path, problem: Path) -> "ValResult":
+    """Valida con VAL (el de ``tools/bin``) la parte primitiva de un plan de HPDL (sus acciones,
+    con su instante y su duración) en un dominio y un problema PDDL, con el validador del
+    catálogo: como ``pddldomains validate --task`` en una colección HPDL+, contra su base."""
+    with _our_val() as memory, tempfile.TemporaryDirectory(prefix="pyplanner-val-") as temporary:
+        from pddldomains import val
+
         path = Path(temporary) / "plan"
         path.write_text(plan, encoding="utf-8")
-        previous = os.environ.get(val.ENV_VAR)
-        os.environ[val.ENV_VAR] = str(VALIDATE.parent)  # el VAL de PyPlanner, no el del catálogo
-        try:
-            return val.validate_hpdl(
-                domain, problem, path, base=(domain, problem), memory_mb=memory
-            )
-        finally:
-            if previous is None:
-                del os.environ[val.ENV_VAR]
-            else:
-                os.environ[val.ENV_VAR] = previous
+        return val.validate_hpdl(domain, problem, path, base=(domain, problem), memory_mb=memory)
+
+
+def validate_hpdl(plan: str, domain: str, problem: str) -> "ValResult":
+    """Valida con VAL la parte primitiva de un plan de HPDL contra el dominio y el problema HPDL
+    aplanados (sin la jerarquía), con el validador del catálogo: como ``pddldomains validate
+    --hierarchy none DOMINIO PROBLEMA PLAN``."""
+    with _our_val() as memory, tempfile.TemporaryDirectory(prefix="pyplanner-val-") as temporary:
+        from pddldomains import val
+
+        folder = Path(temporary)
+        paths = [folder / "domain.hpdl", folder / "problem.hpdl", folder / "plan"]
+        for path, text in zip(paths, (domain, problem, plan), strict=True):
+            path.write_text(text, encoding="utf-8")
+        return val.validate_hpdl(*paths, memory_mb=memory)
+
+
+def check_hierarchy(domain: str, problem: str, plan: str, observe: bool = False) -> "CheckResult":
+    """El comprobador de HPDL+ del catálogo (``pddldomains validate --hierarchy``) con un plan de
+    PyPlanner y los instantes que escribe: estructura, orden y tiempo (S0, S1 y S3) y, con
+    ``observe``, lo que observan los métodos y las inlines, la protección de ``:maintain`` y el
+    plan aplanado entero, con VAL (S2, S4 y S5)."""
+    with _our_val() as memory:
+        from pddldomains.hpdl import read_hpdl_domain, read_hpdl_problem
+        from pddldomains.hpdl.checker import check_plan
+        from pddldomains.hpdl.plans import read_timed_plan
+
+        return check_plan(
+            read_hpdl_domain(domain),
+            read_hpdl_problem(problem),
+            read_timed_plan(plan),
+            observe=observe,
+            memory_mb=memory,
+        )
 
 
 @dataclass(frozen=True)

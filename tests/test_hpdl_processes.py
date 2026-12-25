@@ -33,6 +33,7 @@ from tests.catalog import (
     base_of,
     catalog,
     catalog_task,
+    check_hierarchy,
     translated_problem,
     validate_primitive,
 )
@@ -476,6 +477,17 @@ def test_the_plan_writes_the_instants_of_its_decomposition() -> None:
     assert pasos(plan) == [(0, "servir", None), (4, "abrir", None)]
 
 
+def test_an_inline_that_changes_what_nobody_reads_leaves_a_separation() -> None:
+    # Nadie lee (inicio), y la instanciación quita el efecto de la inline; pero la inline cambia
+    # algo, y lo de detrás va ε después, como pide la semántica de HPDL+ (y su comprobador).
+    plan = resuelve("((abrir) (:inline () (assign (inicio) 3)) (servir))")
+    assert pasos(plan) == [(0, "abrir", None), (0.02, "servir", None)]
+    assert "; inline 2 root 0 0.010000" in cast(Plan, plan).to_ipc()
+    # Sin efecto, la inline es un instante.
+    plan = resuelve("((abrir) (:inline () ()) (servir))")
+    assert pasos(plan) == [(0, "abrir", None), (0.01, "servir", None)]
+
+
 def test_a_second_pass_out_of_budget_says_so() -> None:
     # Sin límite de tiempo, la segunda pasada (la de la tarea ampliada) tiene un presupuesto de
     # nodos. Si lo agota, no está demostrado que no haya plan con ese δ, y lo dice.
@@ -758,13 +770,29 @@ def test_stored_instants_with_continuous_effects_fall_back_to_discrete_time() ->
 #: Las colecciones HPDL+ del catálogo: jerarquías que guían, cada una sobre una colección PDDL+.
 HPDL_PLUS = [
     "car-nodrag",
+    "convoys",
     "drones",
     "generator-events",
     "generator-linear",
     "generator-nonlinear",
     "generator-toricelli",
+    "greenhouse",
+    "planetary",
+    "powered-descent",
+    "series-drones",
+    "series-generator-events",
+    "series-generator-linear",
+    "series-generator-nonlinear",
+    "series-generator-toricelli",
     "settlers",
+    "solar-rover",
+    "solar-rover-nonlinear",
 ]
+#: Las que no tienen planes de referencia: ningún planificador jerárquico con la semántica de
+#: PDDL+ ha resuelto aún ninguno de sus problemas en 60 s (lo dice su ficha).
+WITHOUT_PLANS = {"powered-descent"}
+#: Las que VAL no puede validar: no admite la ecuación diferencial de la carga (lo dice su ficha).
+WITHOUT_VAL = {"solar-rover-nonlinear"}
 
 
 def test_the_catalog_has_the_hpdl_plus_collections() -> None:
@@ -772,13 +800,20 @@ def test_the_catalog_has_the_hpdl_plus_collections() -> None:
     assert sorted(c.name for c in catalog() if c.origin == "hpdl+") == HPDL_PLUS
 
 
-@pytest.mark.parametrize("collection", HPDL_PLUS)
+@pytest.mark.parametrize("collection", sorted(set(HPDL_PLUS) - WITHOUT_PLANS))
 def test_hpdl_plus_collections(collection: str) -> None:
     # El primer problema de cada una, con un plan cuya parte primitiva vale para VAL en la
     # colección sobre la que va (``[origin] base`` en su ficha): ``pddldomains validate --task``.
+    # Y el comprobador de HPDL+ del catálogo no encuentra nada mal en su estructura, su orden ni
+    # su tiempo, con los instantes que escribe el plan (S0, S1 y S3).
     result = solve(*hpdl_plus(collection, "p01"), [PRESETS["gbfs-tff-pref-tb"]], time_limit=60)
     assert result.plan is not None, result.search.message
-    assert_valid(result.plan, base_of(f"hpdl+/{collection}"), "p01")
+    if collection not in WITHOUT_VAL:
+        assert_valid(result.plan, base_of(f"hpdl+/{collection}"), "p01")
+    task = catalog_task(f"hpdl+/{collection}", "p01")
+    texts = (task.domain.read_text(encoding="utf-8"), task.problem.read_text(encoding="utf-8"))
+    found = check_hierarchy(*texts, result.plan.to_ipc())
+    assert found.verdict != "invalid", found.problems
 
 
 def test_a_start_at_zero_is_not_negative() -> None:
@@ -887,6 +922,7 @@ def test_random_plans_on_the_clock_are_valid_and_none_is_missed(til_event: bool)
             grid, indices = oracle
             oracle_plan = Plan.from_indices(grid, indices)
             assert check_times(domain, problem, oracle_plan, written=True) is None, seed
+            assert_hierarchy(domain_text, problem_text, oracle_plan, seed)
             assert result.plan is not None, seed
             found += 1
         if result.plan is not None:
@@ -894,8 +930,21 @@ def test_random_plans_on_the_clock_are_valid_and_none_is_missed(til_event: bool)
             plan = Plan.from_indices(searched, result.plan)
             # Con los instantes que escribe el plan, no con unos que busque el comprobador.
             assert check_times(domain, problem, plan, written=True) is None, seed
+            assert_hierarchy(domain_text, problem_text, plan, seed)
             assert searched.check(result.plan, task.delta / 10) is None, seed
     assert found >= SEEDS // 8
+
+
+def assert_hierarchy(domain: str, problem: str, plan: Plan, seed: int) -> None:
+    """El comprobador de HPDL+ del catálogo (``pddldomains validate``) no encuentra nada mal en la
+    estructura, el orden ni el tiempo del plan, con los instantes que escribe (S0, S1 y S3). El de
+    estas pruebas comparte con el planificador el lector y la idea de qué cambia algo: el del
+    catálogo, no. Puede dejar algo sin comprobar: las restricciones con funciones que cambian con
+    el mundo. Con VAL (S2, S4 y S5) no se puede: su aplanado no traduce ``?start`` en una inline
+    que no es la primera de su método, ni ``?end`` en una durativa."""
+    found = check_hierarchy(domain, problem, plan.to_ipc())
+    assert found.conditions["S0"] == "valid", (seed, found.problems)
+    assert found.verdict != "invalid", (seed, found.problems)
 
 
 #: Problemas al azar sin restricciones de tiempo (rápidos: unos 75 por segundo).
@@ -943,7 +992,7 @@ def test_random_plans_without_time_constraints_none_is_missed(generator: str) ->
     # los recupera. Con el amanecer, la relajación tiene que ver el nivel que da el evento que
     # dispara un literal temporizado: si no, daba por perdidos problemas con solución. El
     # comprobador de la red no admite acciones repetidas en una red: en las de dos magnitudes,
-    # solo el mundo con un paso menor.
+    # solo el mundo con un paso menor. El del catálogo, en todas.
     found = widened = 0
     for seed in range(SEEDS_WITHOUT_CONSTRAINTS):
         if generator != "dos magnitudes":
@@ -964,8 +1013,9 @@ def test_random_plans_without_time_constraints_none_is_missed(generator: str) ->
         if result.plan is not None:
             searched = cast(DiscreteHTNTask, planned_task(task, result))
             widened += result.widened
+            plan = Plan.from_indices(searched, result.plan)
             if generator != "dos magnitudes":
-                plan = Plan.from_indices(searched, result.plan)
                 assert check_times(domain, problem, plan, written=True) is None, seed
+            assert_hierarchy(domain_text, problem_text, plan, seed)
             assert searched.check(result.plan, task.delta / 10) is None, seed
     assert found >= SEEDS_WITHOUT_CONSTRAINTS // 8 and widened > 0
