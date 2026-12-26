@@ -45,7 +45,8 @@ El grounder (`grounding/grounder.py`) normaliza cada instancia de acción con
   átomos, los de alguno de sus disyuntos. Las igualdades de la conjunción exterior juntan
   los parámetros iguales o los fijan a una constante. El punto fijo es **semi-ingenuo**:
   en cada vuelta, un esquema solo busca los candidatos que usan algún hecho nuevo (ver
-  `grounding/grounder.py`).
+  `grounding/grounder.py`). Los átomos sin variables no entran en el join: se mira si son
+  alcanzables (una red objetivo con una inline de cientos de hechos lo hacía cúbico).
 
 ## Tarea instanciada y estados
 
@@ -1012,7 +1013,8 @@ y su efecto; la red objetivo, el método de una tarea raíz. Se instancian en cu
    los argumentos con que alguien la pide (`@want`): la red objetivo pide sus tareas, y cada
    método pide sus subtareas con lo que ligan sus argumentos, sus constantes y las
    **consultas** de su precondición (los átomos estáticos con algún argumento ya ligado, como
-   los vecinos de una casilla). Así una variable que solo recibe su valor desde arriba (el
+   los vecinos de una casilla, y los estáticos de un solo argumento, como `(es-base ?b)`,
+   que nunca dan más valores que los objetos de su tipo). Así una variable que solo recibe su valor desde arriba (el
    destino de un camino en minecraft, la constante que pasa un método en woodworking) no se
    prueba con todos los objetos de su tipo. Lo que no liga una consulta se instancia de abajo
    arriba: un átomo que cambia con el estado es cierto casi siempre en la relajación, y pedir
@@ -1158,17 +1160,16 @@ lleva la red pendiente y el estado del motor discretizado.
   hasta poder parar el coche antes de elegir pararlo; en una que guía, solo lo que importa.
   Las condiciones con valores capturados por un método no cuentan: no tienen valor en el
   estado.
-- **Con restricciones de tiempo**, `_wait-until` se fija en lo que puede llevar cualquier tarea
-  de la red, no solo las elegibles, y también se ofrece la espera de δ. Con un plazo, hay que
-  actuar en cuanto lo de detrás se pueda hacer, y a veces retrasar algo un poco (que un evento
-  llegue después) sin un instante que lo marque. Sin restricciones, no: multiplicaría los estados.
-  A cambio, mirando solo lo elegible se pierden los planes
-  que tienen que esperar, antes de una acción, a algo que pide una tarea de detrás: en
+- **Mirar toda la red**, y no solo las tareas elegibles, y ofrecer la espera de δ multiplica los
+  estados, también con restricciones de tiempo: un plazo que el plan sin él ya cumple podía
+  hacer que no saliera. Los instantes que piden las restricciones (una cota inferior, un plazo)
+  los da `_wait-until` de todas formas. A cambio, mirando solo lo elegible se pierden los planes
+  que tienen que esperar, antes de una acción, a algo que pide una tarea de detrás (en
   `((abrir) (cerrar) (:inline (>= (nivel) 1) ()))`, cerrar no tiene nada que esperar, y cerrar
-  enseguida deja la inline sin cumplir.
+  enseguida deja la inline sin cumplir), o actuar en cuanto lo de detrás se puede hacer, o
+  retrasar algo un poco sin un instante que lo marque, para no pasarse de un plazo.
 - **Segunda pasada con la tarea ampliada.** Por eso, si la búsqueda agota la cola sin plan, se
-  repite con la tarea ampliada (`DiscreteHTNTask.widened`), que espera como con restricciones:
-  toda la red y δ. Tiene el mismo límite que la segunda pasada del motor temporal: con un límite
+  repite con la tarea ampliada (`DiscreteHTNTask.widened`), que mira toda la red y espera δ. Tiene el mismo límite que la segunda pasada del motor temporal: con un límite
   de tiempo, solo ese; si no, un presupuesto de nodos, y si lo agota, el detalle dice que puede
   haber plan con ese δ. Donde la primera encuentra plan, nada cambia. Los pasos son los mismos,
   pero la espera hasta el siguiente cambio no llega siempre al mismo instante: el plan se
@@ -1232,6 +1233,15 @@ pyplanner solve -t 30 dominio.pddl preferencias.pddl  # el mejor plan en 30 s
   instanciación, y la búsqueda tiene lo que queda. La instanciación no se interrumpe: si agota
   el límite, no se busca, y el resultado es `limit_reached`, con el tiempo que ha tardado en el
   detalle.
+- **Semilla** (`--seed`, o `seed` en `solve`): la de todas las configuraciones; la usan las que
+  tienen azar (desempate aleatorio, exploración por tipos, paseos aleatorios). Con la misma, la
+  búsqueda expande los mismos nodos. Sale en las estadísticas.
+- **Ablaciones** (`--ablation`, repetible, o `ablation` en `solve`), solo para experimentos:
+  apagan algo de la búsqueda con procesos y eventos para medir lo que aporta. `waits`: la espera
+  hasta el siguiente cambio mira las condiciones de todas las acciones, no solo de lo que alcanza
+  la red; `second-pass`: sin la segunda pasada con la tarea ampliada; `projection`: la heurística
+  no suma lo que falta de las invariantes ni usa sus acciones útiles. Las que se usan salen en
+  las estadísticas, y las que no se aplican a la tarea, en una nota.
 - **Límite de memoria** (`-m`, o `memory_limit` en `solve`): se reparte a partes iguales
   entre los miembros del portfolio. Por defecto es el 80% de la memoria disponible, así
   que una búsqueda larga nunca agota la de la máquina (una búsqueda voraz puede generar

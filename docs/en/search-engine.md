@@ -45,7 +45,9 @@ The grounder (`grounding/grounder.py`) normalizes each action instance with
   atoms, those of one of its disjuncts. Equalities in the outer conjunction join equal
   parameters or fix them to a constant. The fixpoint is **semi-naive**: in each round, a
   schema only looks for the candidates that use some new fact (see
-  `grounding/grounder.py`).
+  `grounding/grounder.py`). The atoms without variables do not go into the join: whether they
+  are reachable is looked up (a goal network with an inline of hundreds of facts made it
+  cubic).
 
 ## Ground task and states
 
@@ -1005,7 +1007,8 @@ four steps:
    the arguments someone asks for (`@want`): the goal network asks for its tasks, and each
    method asks for its subtasks with what its arguments, its constants and the **lookups** of
    its precondition bind (the static atoms with some argument already bound, such as the
-   neighbours of a cell). So a variable that only gets its value from above (the destination
+   neighbours of a cell, and the static ones with a single argument, such as `(es-base ?b)`,
+   which never give more values than the objects of their type). So a variable that only gets its value from above (the destination
    of a path in minecraft, the constant a method passes in woodworking) is not tried with
    every object of its type. What no lookup binds is grounded bottom-up: an atom that changes
    with the state is almost always true in the relaxation, and asking for all its
@@ -1148,17 +1151,17 @@ carries the pending network and the state of the discretized engine.
   the events. In a hierarchy that restricts nothing, it waits until the car can be stopped before
   choosing to stop it; in one that guides, only what matters. Conditions with values captured by
   a method do not count: they have no value in the state.
-- **With time constraints**, `_wait-until` looks at what any task of the network can lead to,
-  not only the eligible ones, and the δ wait is offered too. With a deadline, it has to act as
-  soon as what comes later can be done, and sometimes delay something a little (so that an event
-  comes later) with no instant marking it. Without constraints, it does not: it would multiply the
-  states. In exchange, looking only at the eligible tasks loses the
-  plans that have to wait, before an action, for something a later task asks for: in
+- **Looking at the whole network**, not only the eligible tasks, and offering the δ wait
+  multiplies the states, also with time constraints: a deadline that the plan without it already
+  meets could make it not come out. The instants the constraints ask for (a lower bound, a
+  deadline) are given by `_wait-until` anyway. In exchange, looking only at the eligible tasks
+  loses the plans that have to wait, before an action, for something a later task asks for (in
   `((abrir) (cerrar) (:inline (>= (nivel) 1) ()))`, cerrar has nothing to wait for, and closing
-  right away leaves the inline unsatisfied.
+  right away leaves the inline unsatisfied), or act as soon as what comes later can be done, or
+  delay something a little with no instant marking it, so as not to miss a deadline.
 - **Second pass with the widened task.** So, if the search exhausts the queue without a plan, it
-  starts again with the widened task (`DiscreteHTNTask.widened`), which waits as with
-  constraints: the whole network and δ. It has the same limit as the second pass of the temporal
+  starts again with the widened task (`DiscreteHTNTask.widened`), which looks at the whole
+  network and waits δ. It has the same limit as the second pass of the temporal
   engine: with a time limit, only that one; otherwise a node budget, and if it runs out, the
   detail says that there may be a plan with that δ. Where the first pass finds a plan, nothing
   changes. The steps are the same, but the wait
@@ -1224,6 +1227,15 @@ pyplanner solve -t 30 domain.pddl preferences.pddl  # the best plan in 30 s
   grounding, and the search gets what is left. The grounding is not interrupted: if it uses up
   the limit, there is no search, and the result is `limit_reached`, with the time it took in the
   detail.
+- **Seed** (`--seed`, or `seed` in `solve`): that of every configuration; those with randomness
+  use it (random tie-breaking, type-based exploration, random walks). With the same one, the
+  search expands the same nodes. It is shown in the statistics.
+- **Ablations** (`--ablation`, repeatable, or `ablation` in `solve`), only for experiments: they
+  turn something off in the search with processes and events to measure what it brings. `waits`:
+  the wait until the next change looks at the conditions of every action, not only of what the
+  network reaches; `second-pass`: no second pass with the widened task; `projection`: the
+  heuristic does not add what the invariants lack nor use their helpful actions. Those used are
+  shown in the statistics, and those that do not apply to the task, in a note.
 - **Memory limit** (`-m`, or `memory_limit` in `solve`): it is split equally among the
   portfolio members. By default it is 80% of the available memory, so a long search never
   exhausts the machine's (a greedy search can generate hundreds of thousands of states per

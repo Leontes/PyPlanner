@@ -101,8 +101,8 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         instance_of: la acción durativa instanciada de cada tarea primitiva durativa.
         start_point: la variable del ``?start`` de las inlines (-1 si no se guarda): el instante
             del método de su tarea compuesta, que la red lleva como un valor capturado.
-        wide: las esperas de la tarea ampliada (:meth:`widened`): las de una con restricciones de
-            tiempo, aunque no las tenga.
+        wide: las esperas de la tarea ampliada (:meth:`widened`): ``_wait-until`` mira toda la red
+            y se ofrece la espera de δ.
     """
 
     ends: Mapping[TaskKey, tuple[int, ...]] = field(default_factory=dict)
@@ -325,9 +325,9 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
         """Los pasos de la red, como en :class:`HTNTask`, y las esperas si algo puede cambiar:
         hasta el siguiente cambio y, si el flujo no es exacto (y ese no se puede calcular), la
         de δ. Con un flujo exacto, esperar δ solo daría estados intermedios en los que no ha
-        pasado nada que importe, salvo con restricciones de tiempo: puede hacer falta retrasar
-        algo un poco (que un evento llegue después de lo que lo necesita antes), sin un instante
-        que lo marque, y no tanto como para pasarse de un plazo."""
+        pasado nada que importe, salvo en la tarea ampliada (:meth:`widened`): puede hacer falta
+        retrasar algo un poco (que un evento llegue después de lo que lo necesita antes), sin un
+        instante que lo marque, y no tanto como para pasarse de un plazo."""
         yield from HTNTask.applicable(self, state)
         if self.may_wait(state):
             yield self.jump
@@ -337,16 +337,18 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
 
     @property
     def _waits_widely(self) -> bool:
-        """Si ``_wait-until`` mira toda la red y se ofrece la espera de δ: con restricciones de
-        tiempo, y en la tarea ampliada (ver :meth:`_watched_conditions`)."""
-        return bool(self.timings) or self.wide
+        """Si ``_wait-until`` mira toda la red y se ofrece la espera de δ: en la tarea ampliada
+        (ver :meth:`_watched_conditions`)."""
+        return self.wide
 
     def widened(self) -> "DiscreteHTNTask | None":
-        """Sin restricciones de tiempo, la misma tarea con las esperas de cuando las hay:
-        ``_wait-until`` mira toda la red y se ofrece la espera de δ (ver
-        :meth:`_watched_conditions`). La búsqueda la usa si agota la cola sin plan (ver
-        :func:`pyplanner.search.engine.search`). ``None`` si ya espera así."""
-        return None if self._waits_widely else replace(self, wide=True)
+        """La misma tarea con más esperas: ``_wait-until`` mira toda la red y se ofrece la espera
+        de δ (ver :meth:`_watched_conditions`). La búsqueda la usa si agota la cola sin plan (ver
+        :func:`pyplanner.search.engine.search`). ``None`` si ya espera así, o con la ablación
+        ``second-pass`` (ver :data:`~pyplanner.grounding.discrete.ABLATIONS`)."""
+        if self._waits_widely or "second-pass" in self.ablation:
+            return None
+        return replace(self, wide=True)
 
     def _watched_conditions(self, state: State) -> set[int]:
         """Las condiciones en las que se fija ``_wait-until``: las de los pasos a los que puede
@@ -356,19 +358,26 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
 
         Como en el motor discretizado, que mira las de todas las acciones: esperar sirve para
         llegar a algo que la red todavía no tiene elegible (en una jerarquía que no restringe,
-        esperar hasta poder parar el coche antes de elegir pararlo). Con restricciones de tiempo,
-        desde todas sus tareas: hay que actuar en cuanto lo de detrás se pueda hacer, porque
-        esperar de más puede pasarse de un plazo. Sin ellas, mirar toda la red multiplica los
-        estados, y se miran solo las elegibles; a cambio, se pierden los planes que tienen que
-        esperar, antes de una acción, a algo que pide lo de detrás (abrir, esperar a que el
-        nivel llegue a 1 y cerrar, si una inline posterior lo pide). Por eso, si la búsqueda
-        agota la cola sin plan, se repite con la tarea ampliada (:meth:`widened`), que mira toda
-        la red."""
+        esperar hasta poder parar el coche antes de elegir pararlo). Mirar toda la red, y la
+        espera de δ, multiplican los estados, también con restricciones de tiempo (un plazo que
+        el plan sin él ya cumple puede hacer que no salga), y se miran solo las elegibles. A
+        cambio, se pierden los planes que tienen que esperar, antes de una acción, a algo que
+        pide lo de detrás (abrir, esperar a que el nivel llegue a 1 y cerrar, si una inline
+        posterior lo pide), o actuar en cuanto lo de detrás se puede hacer para no pasarse de un
+        plazo. Por eso, si la búsqueda agota la cola sin plan, se repite con la tarea ampliada
+        (:meth:`widened`), que mira toda la red y espera δ. Los instantes que piden las
+        restricciones de tiempo los da :meth:`_time_targets` en las dos.
+
+        Con la ablación ``waits`` (ver :data:`~pyplanner.grounding.discrete.ABLATIONS`), las de
+        todas las acciones, como el motor discretizado."""
         assert isinstance(state, HTNState)
         conditions, variables, _ = self._jump_watch
         by_action, events = self._watched_by_action
         facts, values = state.facts, state.values
         groups = list(events)
+        if "waits" in self.ablation:
+            groups += by_action.values()
+            return self._holding(groups, facts, values, variables)
         actions: set[int] = set()
         watched = (
             leaves(state.network)
@@ -381,6 +390,16 @@ class DiscreteHTNTask(HTNTask, DiscreteTask):
             else:
                 actions.update(self.options(leaf))
         groups += (by_action[i] for i in actions if i in by_action)
+        return self._holding(groups, facts, values, variables)
+
+    @staticmethod
+    def _holding(
+        groups: list[tuple[int, int, tuple[int, ...]]],
+        facts: int,
+        values: tuple[float | None, ...],
+        variables: Sequence[frozenset[int]],
+    ) -> set[int]:
+        """Las condiciones numéricas de los grupos cuyos hechos se cumplen y que tienen valor."""
         return {
             i
             for pos, neg, indices in groups

@@ -168,3 +168,31 @@ def test_disjunctions_and_equalities_prune_the_candidates(monkeypatch: pytest.Mo
     turns = [f"(turn t{i} west)" for i in range(4)]
     assert names == sorted(drives + jumps + turns)
     assert len(normalized) == len(names)
+
+
+def test_atoms_without_variables_are_looked_up_not_joined(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Una precondición con cientos de hechos sin variables (la inline final de una red objetivo
+    que pide cada punto visitado) daba un join cúbico: ahora solo se mira si son alcanzables."""
+    sizes: list[int] = []
+    original = grounder._Schema._join_plan
+
+    def spy(self: Any, necessary: Any, *args: Any) -> Any:
+        sizes.append(len(necessary))
+        return original(self, necessary, *args)
+
+    monkeypatch.setattr(grounder._Schema, "_join_plan", spy)
+    points = [f"p{i}" for i in range(60)]
+    domain = f"""
+    (define (domain ronda) (:requirements :strips :typing)
+      (:types punto)
+      (:constants {" ".join(points)} - punto)
+      (:predicates (visitado ?p - punto) (hecho))
+      (:action visitar :parameters (?p - punto) :precondition () :effect (visitado ?p))
+      (:action acabar :parameters ()
+        :precondition (and {" ".join(f"(visitado {p})" for p in points)})
+        :effect (hecho)))
+    """
+    problem = "(define (problem uno) (:domain ronda) (:init) (:goal (hecho)))"
+    task = build(domain, problem)
+    assert any(a.name == "acabar" for a in task.actions)
+    assert max(sizes) <= 1  # solo el átomo de visitar, con su variable

@@ -126,6 +126,7 @@ pyplanner solve --improve -t 60 dominio.pddl problema.pddl # mejora el plan dura
 pyplanner solve dominio.hpdl problema.hpdl                 # HPDL: el plan y su descomposición
 pyplanner solve --python dominio.hpdl problema.hpdl        # HPDL con código Python: si se pide
 pyplanner solve --separation 0.01 dominio.hpdl problema.hpdl  # HPDL con tiempo, para VAL
+pyplanner solve --seed 3 -c gbfs-goalcount-rnd dominio.pddl problema.pddl  # otra semilla
 pyplanner configs                                            # configuraciones y portfolios
 
 # Fase 1: PDDL → JSON

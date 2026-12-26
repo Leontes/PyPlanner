@@ -15,12 +15,13 @@ interna del plan. Es el punto de entrada para usar el planificador como librerí
 
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 
 from pyplanner.grounding import GroundTask, ground
-from pyplanner.grounding.discrete import DELTA, DiscreteTask
+from pyplanner.grounding.discrete import ABLATIONS, DELTA, DiscreteTask
 from pyplanner.grounding.htn import ground_htn
+from pyplanner.grounding.htn_discrete import DiscreteHTNTask
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.loader.ast import Domain, Problem
 from pyplanner.plan import Plan, simulate
@@ -67,6 +68,9 @@ class PlanningResult:
         portfolio: resultados de todas las configuraciones, si se usó un portfolio.
         task: la tarea instanciada.
         grounding_time: tiempo del grounding, en segundos.
+        ablation: lo que se ha apagado de verdad (ver
+            :data:`~pyplanner.grounding.discrete.ABLATIONS`).
+        seed: la semilla de las configuraciones, si se ha dado.
     """
 
     status: SearchStatus
@@ -75,6 +79,8 @@ class PlanningResult:
     portfolio: PortfolioResult | None
     task: GroundTask
     grounding_time: float
+    ablation: tuple[str, ...] = ()
+    seed: int | None = None
 
 
 def default_memory_limit() -> float | None:
@@ -94,6 +100,8 @@ def solve(
     python: bool = False,
     improve: bool = False,
     separation: float = 0.0,
+    ablation: Collection[str] = (),
+    seed: int | None = None,
 ) -> PlanningResult:
     """Resuelve una tarea con una configuración o, si hay varias, con un portfolio paralelo.
 
@@ -124,6 +132,10 @@ def solve(
             que dependen uno de otro: 0, como SIADEX, o la de PDDL 2.1 (0,01), para que VAL
             acepte el plan (ver :func:`pyplanner.grounding.htn_temporal.temporal_htn_task`).
             En lo demás no cuenta.
+        ablation: lo que se apaga, para medir lo que aporta (solo para experimentos; ver
+            :data:`~pyplanner.grounding.discrete.ABLATIONS`). Lo que no se aplica a la tarea
+            (sin procesos ni eventos, o sin jerarquía) sale en una nota.
+        seed: la semilla de todas las configuraciones (la usan las que tienen azar).
 
     Si es HPDL, la búsqueda es jerárquica (:mod:`pyplanner.grounding.htn_task`), y el plan
     lleva su descomposición.
@@ -136,16 +148,24 @@ def solve(
         raise ValueError("hace falta al menos una configuración de búsqueda")
     if separation < 0:
         raise ValueError("la separación entre pasos no puede ser negativa")
+    unknown = sorted(set(ablation) - set(ABLATIONS))
+    if unknown:
+        raise ValueError(
+            f"ablación desconocida: {', '.join(unknown)} (se admiten: {', '.join(ABLATIONS)})"
+        )
+    if seed is not None:
+        configs = [c.with_changes(seed=seed) for c in configs]
     start = time.perf_counter()
     hierarchical = domain.language == "hpdl" or problem.language == "hpdl"
 
     def grounded(step: float | None) -> GroundTask:
         if hierarchical:
             found = ground_htn(domain, problem, python, DELTA if step is None else step)
-            return HTNTask.from_grounding(found, separation)
-        return ground(domain, problem, step)
+            return _ablated(HTNTask.from_grounding(found, separation), ablation)
+        return _ablated(ground(domain, problem, step), ablation)
 
     task = grounded(delta)
+    applied = tuple(sorted(task.ablation)) if isinstance(task, DiscreteTask) else ()
     grounding_time = time.perf_counter() - start
 
     if memory_limit is None:
@@ -164,7 +184,9 @@ def solve(
     if left is not None and left <= 0:
         message = f"el límite de tiempo se ha agotado al instanciar ({grounding_time:.1f} s)"
         stopped = SearchResult(SearchStatus.LIMIT_REACHED, message=message)
-        return PlanningResult(stopped.status, None, stopped, None, task, grounding_time)
+        return PlanningResult(
+            stopped.status, None, stopped, None, task, grounding_time, applied, seed
+        )
     result, portfolio = _search(task, configs, left, anytime)
     task = planned_task(task, result)  # la ampliada, si el plan es suyo
     notes: list[str] = []
@@ -203,7 +225,26 @@ def solve(
         if error is not None:
             raise InvalidPlanError(f"{result.config_name} ha devuelto un plan inválido: {error}")
         plan = Plan.from_indices(task, result.plan)
-    return PlanningResult(result.status, plan, result, portfolio, task, grounding_time)
+    return PlanningResult(
+        result.status, plan, result, portfolio, task, grounding_time, applied, seed
+    )
+
+
+def _ablated(task: GroundTask, ablation: Collection[str]) -> GroundTask:
+    """La tarea con lo que se puede apagar de ``ablation`` apagado, y una nota con lo que no."""
+    if not ablation:
+        return task
+    possible = set(ablation) if isinstance(task, DiscreteHTNTask) else set()
+    if isinstance(task, DiscreteTask) and "projection" in ablation:
+        possible.add("projection")
+    if possible:
+        task = replace(task, ablation=frozenset(possible))  # type: ignore[call-arg]
+    notes = [
+        f"la ablación {name} no se aplica: solo "
+        + ("con procesos o eventos" if name == "projection" else "en HPDL con procesos o eventos")
+        for name in sorted(set(ablation) - possible)
+    ]
+    return replace(task, notes=(*task.notes, *notes)) if notes else task
 
 
 def _search(

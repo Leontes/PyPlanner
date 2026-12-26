@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -159,6 +162,29 @@ def test_the_time_limit_counts_the_grounding(
     err = capsys.readouterr().err
     assert "Resultado: limit_reached\n" in err
     assert "el límite de tiempo se ha agotado al instanciar" in err
+
+
+def test_the_same_seed_expands_the_same_nodes(tmp_path: Path) -> None:
+    # En procesos distintos, con otro orden de los conjuntos de textos (PYTHONHASHSEED): la
+    # búsqueda solo depende de la semilla.
+    from tests.catalog import catalog_task
+
+    found = catalog_task("hpdl+/drones", "p05")
+
+    def statistics(hash_seed: str, seed: str) -> list[str]:
+        environment = {**os.environ, "PYTHONHASHSEED": hash_seed}
+        command = [sys.executable, "-m", "pyplanner", "solve", "-c", "gbfs-goalcount-rnd"]
+        command += ["--seed", seed, "-o", str(tmp_path / "plan"), str(found.domain)]
+        output = subprocess.run(
+            [*command, str(found.problem)], capture_output=True, text=True, env=environment
+        )
+        assert output.returncode == 0, output.stderr
+        lines = output.stderr.splitlines()
+        return [line for line in lines if line.startswith(("Semilla", "Expandidos"))]
+
+    first = statistics("1", "5")
+    assert first[0] == "Semilla: 5"
+    assert statistics("2", "5")[1].split(", tiempo")[0] == first[1].split(", tiempo")[0]
 
 
 def test_a_negative_separation_is_an_error(task: tuple[Path, Path]) -> None:

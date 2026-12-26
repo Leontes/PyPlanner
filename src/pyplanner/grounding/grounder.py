@@ -1260,6 +1260,15 @@ class _Schema:
             for alternative in _necessary_alternatives(action.precondition)
         )
         self._alternatives = list(dict.fromkeys(alternatives))
+        #: Cada alternativa partida en sus átomos sin variables, que solo hay que mirar (una red
+        #: objetivo con una inline de cientos de hechos daba un join cúbico), y los demás.
+        self._split = [
+            (
+                tuple((a.predicate, _ground_args(a)) for a in alternative if _ground(a)),
+                tuple(a for a in alternative if not _ground(a)),
+            )
+            for alternative in self._alternatives
+        ]
         #: Los predicados de los átomos necesarios: los únicos que mira el join.
         self.predicates = frozenset(a.predicate for alt in self._alternatives for a in alt)
 
@@ -1305,8 +1314,11 @@ class _Schema:
             if len(values) < everything
         }
         repeated: set[tuple[str, ...]] | None = set() if len(self._alternatives) > 1 else None
-        for necessary in self._alternatives:
-            if delta is None:
+        for fixed, necessary in self._split:
+            if not all(args in reachable.get(name, ()) for name, args in fixed):
+                continue
+            # Si alguno de los átomos sin variables es nuevo, todas las del resto son nuevas.
+            if delta is None or any(args in delta.get(name, ()) for name, args in fixed):
                 plans = [self._join_plan(necessary, reachable)]
             else:
                 plans = [
@@ -1503,6 +1515,14 @@ def _necessary_equalities(
     elif isinstance(formula, And):
         for part in formula.args:
             yield from _necessary_equalities(part)  # type: ignore[arg-type]
+
+
+def _ground(atom: Atom) -> bool:
+    return all(isinstance(t, Constant) for t in atom.args)
+
+
+def _ground_args(atom: Atom) -> tuple[str, ...]:
+    return tuple(t.name for t in atom.args)
 
 
 #: Máximo de alternativas de átomos necesarios de un esquema (ver _necessary_alternatives).

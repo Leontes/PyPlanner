@@ -296,6 +296,13 @@ class RunningAction:
         return max(0.0, min(remaining)) if remaining else None
 
 
+#: Lo que se puede apagar para medir lo que aporta (solo para experimentos; ver
+#: :attr:`DiscreteTask.ablation`): ``waits``, que ``_wait-until`` de la búsqueda jerárquica mire
+#: solo lo que alcanza la red; ``second-pass``, la segunda pasada con la tarea ampliada;
+#: ``projection``, lo que la heurística suma de las invariantes y sus acciones útiles.
+ABLATIONS = ("waits", "second-pass", "projection")
+
+
 @dataclass(frozen=True)
 class DiscreteTask(GroundTask):
     """Tarea con procesos y eventos, con el tiempo discretizado (ver la documentación del
@@ -312,6 +319,7 @@ class DiscreteTask(GroundTask):
         metric_is_makespan: ``True`` si la métrica es ``(minimize (total-time))``.
         til_clock: variable del reloj de los literales iniciales temporizados (-1 si no hay).
         til_times: instantes de los literales iniciales temporizados.
+        ablation: lo que está apagado, de :data:`ABLATIONS` (solo para experimentos).
     """
 
     delta: float = DELTA
@@ -324,6 +332,7 @@ class DiscreteTask(GroundTask):
     metric_is_makespan: bool = False
     til_clock: int = -1
     til_times: tuple[float, ...] = ()
+    ablation: frozenset[str] = frozenset()
 
     @cached_property
     def continuous_variables(self) -> frozenset[int]:

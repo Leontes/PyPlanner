@@ -416,6 +416,54 @@ def test_demand_binds_what_only_the_caller_knows(monkeypatch: pytest.MonkeyPatch
     assert {key[1][1] for key in grounding.methods if key[0] == "ir"} == {"s7"}
 
 
+BASES = """
+(define (domain Bases)
+  (:requirements :typing :htn-expansion :negative-preconditions)
+  (:types sitio)
+  (:predicates (en ?s - sitio) (es-base ?s - sitio))
+  (:action volar :parameters (?a ?b - sitio) :precondition (en ?a)
+    :effect (and (not (en ?a)) (en ?b)))
+  (:task Visitar :parameters (?l - sitio)
+    (:method desde-la-base :precondition (and (es-base ?b) (en ?b))
+      :tasks ((volar ?b ?l) (volar ?l ?b)))))
+"""
+
+
+def test_a_static_predicate_of_one_argument_binds_the_demand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # (es-base ?b) no tiene nada ligado, pero sus valores son pocos (nunca más que los sitios):
+    # liga ?b, y volar solo se pide entre la base y cada punto. Antes se instanciaba de abajo
+    # arriba con todos los pares (en series-drones, cientos de miles de instancias).
+    from pyplanner.grounding import htn
+    from pyplanner.grounding.grounder import relaxed_instances as original
+
+    composed: list[tuple[str, tuple[str, ...]]] = []
+
+    def spy(*args: Any) -> set[tuple[str, tuple[str, ...]]]:
+        result = original(*args)
+        composed.extend(result)
+        return result
+
+    monkeypatch.setattr(htn, "relaxed_instances", spy)
+    sites = " ".join(f"S{i}" for i in range(8))
+    problem = f"""
+    (define (problem Ronda) (:domain Bases)
+      (:objects {sites} - sitio)
+      (:init (en S0) (es-base S0))
+      (:tasks-goal :tasks ((Visitar S3) (Visitar S5))))
+    """
+    grounding = ground_htn(*load(BASES, problem))
+    flights = {args for name, args in composed if name.startswith("volar")}
+    assert flights and all("s0" in args for args in flights)
+    assert {a.args for a in grounding.task.actions if a.name == "volar"} == {
+        ("s0", "s3"),
+        ("s3", "s0"),
+        ("s0", "s5"),
+        ("s5", "s0"),
+    }
+
+
 def test_inline_effects_reach_the_tasks_after_them() -> None:
     """Lo que añade una inline puede hacer falta en una tarea que va detrás: la relajación
     tiene que dejar aplicar la inline antes de realizar esa tarea."""

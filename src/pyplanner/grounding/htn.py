@@ -2162,7 +2162,7 @@ def _demands(schema: _Schema, bound: Adornment, static: frozenset[str]) -> Itera
                 variables = {v.name for v in _variables_of(atom)}
                 if not variables <= bound_here | component or variables <= bound_here:
                     continue
-                if _has_constant(atom) or variables & bound_here:
+                if _has_constant(atom) or variables & bound_here or _generates(atom, static):
                     chosen.append(atom)
                     bound_here |= variables
                     changed = True
@@ -2172,6 +2172,14 @@ def _demands(schema: _Schema, bound: Adornment, static: frozenset[str]) -> Itera
             if isinstance(arg, Constant) or arg.name in bound_here
         )
         yield _Demand(index, call, tuple(chosen), call_bound)
+
+
+def _generates(formula: Formula, static: frozenset[str]) -> bool:
+    """Si un átomo estático de una sola variable la liga, sin nada ligado: sus valores son los
+    de sus hechos, nunca más que los objetos de su tipo (``(es-base ?b)``)."""
+    if not isinstance(formula, Atom) or formula.predicate not in static:
+        return False
+    return len(formula.args) == 1 and isinstance(formula.args[0], Variable)
 
 
 def _has_constant(formula: Formula) -> bool:

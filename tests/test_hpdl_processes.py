@@ -3,8 +3,9 @@ resuelve con el tiempo discretizado, también con el tiempo de HPDL (en el reloj
 
 import random
 import re
+from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -22,7 +23,7 @@ from pyplanner.loader import load_domain, load_problem
 from pyplanner.loader.ast import ContinuousEffect, Domain, Problem
 from pyplanner.pddl import parse_pddl
 from pyplanner.plan import Plan
-from pyplanner.planner import solve
+from pyplanner.planner import PlanningResult, solve
 from pyplanner.schema import SCHEMA_VERSION, validate_document
 from pyplanner.search.anytime import path_cost
 from pyplanner.search.config import PRESETS
@@ -524,8 +525,9 @@ def test_waiting_for_what_a_later_task_needs() -> None:
     wide = planned_task(task, result)
     assert isinstance(wide, DiscreteHTNTask) and wide.wide and wide.widened() is None
     assert wide.check(result.plan, wide.delta / 10) is None
-    # Con restricciones de tiempo ya espera así: no hay tarea ampliada.
-    assert tarea_banera("((abrir) ((<= ?start 100) (cerrar)))").widened() is None
+    # Con restricciones de tiempo, igual: la primera pasada mira solo lo elegible.
+    timed = tarea_banera("((abrir) ((<= ?start 100) (cerrar)))")
+    assert not timed.wide and cast(DiscreteHTNTask, timed.widened()).wide
 
 
 TALLER = """
@@ -814,6 +816,90 @@ def test_hpdl_plus_collections(collection: str) -> None:
     texts = (task.domain.read_text(encoding="utf-8"), task.problem.read_text(encoding="utf-8"))
     found = check_hierarchy(*texts, result.plan.to_ipc())
     assert found.verdict != "invalid", found.problems
+
+
+def drones_p05(deadline: float | None = None) -> tuple[str, str]:
+    """``hpdl+/drones`` p05, con un plazo para cada visita si se da (su plan sin él dura
+    201,83)."""
+    task = catalog_task("hpdl+/drones", "p05")
+    domain = task.domain.read_text(encoding="utf-8")
+    problem = task.problem.read_text(encoding="utf-8")
+    if deadline is not None:
+        visits = [f"(Visitar punto{i})" for i in range(1, 6)]
+        before = f"(:tasks-goal :tasks ([ {' '.join(visits)} ]"
+        after = " ".join(f"((<= ?end {deadline}) {visit})" for visit in visits)
+        assert before in problem
+        problem = problem.replace(before, f"(:tasks-goal :tasks ([ {after} ]")
+    return domain, problem
+
+
+def solve_texts(texts: tuple[str, str], **options: Any) -> PlanningResult:
+    domain = load_domain(parse_hpdl(texts[0]))
+    problem = load_problem(parse_hpdl(texts[1]), domain)
+    return solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], time_limit=60, **options)
+
+
+def test_a_deadline_the_plan_already_meets_does_not_multiply_the_states() -> None:
+    # La primera pasada mira solo lo elegible, también con restricciones de tiempo; antes miraba
+    # toda la red y esperaba δ, y con un plazo del 10 % no salía en 15 s (en 36, con 106 191
+    # nodos). Si agota la cola, la segunda pasada lo hace.
+    free = solve_texts(drones_p05())
+    assert free.plan is not None and free.plan.makespan == pytest.approx(201.83)
+    texts = drones_p05(222.02)
+    timed = solve_texts(texts)
+    assert timed.plan is not None, timed.search.message
+    assert timed.search.statistics.expanded <= 3 * free.search.statistics.expanded
+    assert_valid(timed.plan, base_of("hpdl+/drones"), "p05")
+    found = check_hierarchy(*texts, timed.plan.to_ipc())
+    assert found.verdict != "invalid", found.problems
+
+
+def test_the_ablation_of_the_waits() -> None:
+    # _wait-until mira las condiciones de todas las acciones, no solo de lo que alcanza la red.
+    texts = drones_p05(222.02)
+    normal, ablated = solve_texts(texts), solve_texts(texts, ablation=["waits"])
+    assert normal.ablation == () and ablated.ablation == ("waits",)
+    assert ablated.plan is not None
+    expanded = normal.search.statistics.expanded, ablated.search.statistics.expanded
+    assert expanded[0] != expanded[1]
+
+
+def test_the_ablation_of_the_second_pass() -> None:
+    task = tarea_banera("((abrir) (cerrar) (:inline (>= (nivel) 1) ()))")
+    assert search(task, PRESETS["gbfs-tff-pref-tb"]).plan is not None
+    ablated = replace(task, ablation=frozenset({"second-pass"}))
+    assert ablated.widened() is None
+    assert search(ablated, PRESETS["gbfs-tff-pref-tb"]).status is SearchStatus.FAILED
+
+
+def test_the_ablation_of_the_projection() -> None:
+    # La heurística ya no suma lo que falta de las invariantes de generate.
+    domain, problem = flat("smtplan/generator-events", "p01")
+    config = [PRESETS["gbfs-tff-pref-tb"]]
+    normal = solve(domain, problem, config, time_limit=60)
+    ablated = solve(domain, problem, config, time_limit=60, ablation=["projection"])
+    assert normal.plan is not None and ablated.plan is not None
+    assert ablated.ablation == ("projection",)
+    expanded = normal.search.statistics.expanded, ablated.search.statistics.expanded
+    assert expanded[0] != expanded[1]
+
+
+def test_an_ablation_that_does_not_apply_says_so() -> None:
+    # Sin procesos ni eventos no hay esperas que apagar.
+    domain = load_domain(
+        parse_hpdl(
+            "(define (domain d) (:requirements :htn-expansion) (:predicates (p))"
+            " (:action a :parameters () :precondition () :effect (p)))"
+        )
+    )
+    problem = load_problem(
+        parse_hpdl("(define (problem q) (:domain d) (:init) (:tasks-goal :tasks ((a))))"), domain
+    )
+    result = solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], ablation=["waits"])
+    assert result.ablation == ()
+    assert any("la ablación waits no se aplica" in note for note in result.task.notes)
+    with pytest.raises(ValueError, match="ablación desconocida"):
+        solve(domain, problem, [PRESETS["gbfs-tff-pref-tb"]], ablation=["todo"])
 
 
 def test_a_start_at_zero_is_not_negative() -> None:

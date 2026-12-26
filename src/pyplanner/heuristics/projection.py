@@ -127,5 +127,8 @@ def _guarded(task: DiscreteTask, durative: int) -> bool:
 
 
 def needs_projection(task: DiscreteTask) -> bool:
-    """``True`` si alguna acción durativa tiene invariantes que vigilar."""
+    """``True`` si alguna acción durativa tiene invariantes que vigilar (salvo con la
+    ablación ``projection``: ver :data:`~pyplanner.grounding.discrete.ABLATIONS`)."""
+    if "projection" in task.ablation:
+        return False
     return any(r.invariant is not None for r in task.durative)

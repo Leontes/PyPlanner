@@ -31,7 +31,7 @@ from pathlib import Path
 from pyplanner import __version__
 from pyplanner.errors import PDDLError
 from pyplanner.frontend import read_domain, read_problem
-from pyplanner.grounding.discrete import DiscreteTask
+from pyplanner.grounding.discrete import ABLATIONS, DiscreteTask
 from pyplanner.grounding.htn_task import HTNTask
 from pyplanner.grounding.temporal import TemporalTask
 from pyplanner.heuristics import DEVICES
@@ -128,6 +128,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="en HPDL con tiempo sin efectos continuos, la separación entre los pasos que "
         "dependen uno de otro (por defecto, 0, como SIADEX; con 0.01, la de PDDL 2.1, y VAL "
         "acepta los planes). Con efectos continuos (HPDL+), siempre 0.01",
+    )
+    solve_cmd.add_argument(
+        "--ablation",
+        action="append",
+        choices=ABLATIONS,
+        default=[],
+        help="solo para experimentos: apaga algo, para medir lo que aporta (repetible): waits "
+        "(la espera mira las condiciones de todas las acciones, no solo de lo que alcanza la "
+        "red), second-pass (sin la segunda pasada con la tarea ampliada) o projection (la "
+        "heurística no suma lo que falta de las invariantes). Con procesos o eventos",
+    )
+    solve_cmd.add_argument(
+        "--seed",
+        type=int,
+        help="semilla de las búsquedas con azar (desempate aleatorio, exploración por tipos, "
+        "paseos aleatorios)",
     )
     solve_cmd.add_argument(
         "--improve",
@@ -290,6 +306,8 @@ def _solve(args: argparse.Namespace) -> int:
             python=args.python,
             improve=args.improve,
             separation=args.separation,
+            ablation=args.ablation,
+            seed=args.seed,
         )
     except MemoryError:
         limit = "" if total is None else f" ({total:.0f} MB)"
@@ -345,6 +363,10 @@ def _report(result: PlanningResult) -> None:
     )
     for note in task.notes:
         err(f"Nota: {note}")
+    if result.ablation:
+        err(f"Ablación: {', '.join(result.ablation)}")
+    if result.seed is not None:
+        err(f"Semilla: {result.seed}")
     if result.portfolio is not None:
         for name, member in result.portfolio.results.items():
             mark = "*" if name == search.config_name else " "
